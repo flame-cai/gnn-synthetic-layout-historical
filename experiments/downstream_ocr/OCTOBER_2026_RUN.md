@@ -660,7 +660,12 @@ are identical.
 - Figure 3 (`figures/oct2026_recipe_iteration.tex`): the LLM + verifier iteration, on
   Experiment B's 24-page folds. The joint curve of each recipe (current, improved 1; later
   revisions append to `RECIPE_BUNDLES` in `scripts/oct2026_outputs.py`, each darker than
-  the last) and the best VLM.
+  the last) and the best VLM. Its vertical axis is broken (decided 2026-10-26, after the
+  first render): on one scale the VLM level (0.22 Page CER) put the recipe curves
+  (0.065-0.108) in the bottom quarter and their ~0.005 gap at about 2 mm. A thin strip
+  above each metric's panel holds the VLM level and its value; the panel below zooms in
+  on the curves. `make_figures.py --figure3-axis full` renders the single-scale version.
+  Figures 1 and 2 keep one scale.
 - Tables 2, 3 and 4 hold Figures 1, 2 and 3's numbers with 95% intervals.
 - `moderate_layout` moves from the Easy to the Hard group, in Figure 1 and in Table 1's
   pooled rows; the names Easy and Hard stay. This regrouping was decided after the
@@ -715,9 +720,9 @@ run-to-run noise.
 | Paper outputs | none | 2026-10-26 | 2026-10-26 | written | `figures/oct2026_finetuning_by_layout.tex`, `figures/oct2026_extended_finetuning_dvadasha.tex`, `tables/oct2026_vlm_results.tex`, `tables/oct2026_finetuning_by_layout.tex`, `tables/oct2026_extended_finetuning_dvadasha.tex`; compiled and checked at a 12.2 cm text width. Without Gemini and OpenAI; re-render after they are added |
 | OpenAI e2e | none (API) | | | | deferred |
 | Checkpoint cleanup | none | 2026-10-26 14:40 | 2026-10-26 14:41 | 232.5 GB freed | all 1,440 `.pth`/`.pt` files under the six `oct2026_*` roots and the three July `ft_*` roots (user-approved), list in `_launch/oct2026_checkpoint_cleanup_*.txt`; predictions, metrics, reports kept. Re-predicting a deleted run needs retraining |
-| Improved recipe, A joint | 0 | 2026-10-26 14:44 | | | `oct2026_improved_recipe_1_joint_5fold`, `--ocr-recipe improved_recipe_1`; stacked with the B joint rerun on GPU 0, which other users' jobs also share, see [Improved recipe](#improved-recipe-added-2026-10-26) |
-| Improved recipe, B joint | 0 | 2026-10-26 14:48 | | | `oct2026_improved_recipe_1_ext24_joint_5fold`, `--train-size 24` |
-| Improved recipe bundle and outputs | none | | | | automatic after both runs (`oct2026_improved_orchestrate`, log `_launch/improved_recipe_orchestrate.log`) |
+| Improved recipe, A joint | 0 | 2026-10-26 14:44 | 2026-10-26 19:24 | 0 | `oct2026_improved_recipe_1_joint_5fold`, `--ocr-recipe improved_recipe_1`; stacked with the B joint rerun on GPU 0, which other users' jobs also shared, see [Improved recipe](#improved-recipe-added-2026-10-26). Untuned rows equal the current-recipe run's within 0.00024 Page CER (check 1). Improved minus current, joint runs, pooled over all 77 pages (paired page-clustered bootstrap, p < 0.0001 each), Page CER at 1, 2, 3 pages: predicted layout -0.0061, -0.0064, -0.0055; perfect layout -0.0065, -0.0079, -0.0073. 29 of 30 manuscript x depth x layout cells favour the improved recipe; the exception is `dense_layout`, 3 pages, predicted layout (+0.0018, within noise). `mahavakyartha` at 1 page: +0.0066 from untuned with the current recipe, -0.0034 with the improved one (predicted layout); +0.0053 and -0.0066 with perfect layout |
+| Improved recipe, B joint | 0 | 2026-10-26 14:48 | 2026-10-26 18:33 | 0 | `oct2026_improved_recipe_1_ext24_joint_5fold`, `--train-size 24`. Untuned rows equal the current-recipe run's within 0.00003 Page CER (check 1). Improved minus current, joint run, predicted layout, Page CER at 1, 2, 3, 4, 8, 16, 24 pages: -0.0054, -0.0063, -0.0068, -0.0050, -0.0052, -0.0055, -0.0044 (paired page-clustered bootstrap, p = 0.010, 0.001, 0.0003, 0.004, 0.0006, <0.0001, 0.0001); perfect layout the same within 0.0007. At 24 pages: 0.0648 against 0.0692. Best VLM unchanged (Claude, 0.218). A single-manuscript gap of ~0.005 is near the run-to-run noise measured in the investigation (0.004-0.005); its sign is the same at all 7 depths |
+| Improved recipe bundle and outputs | none | 2026-10-26 19:25 | 2026-10-26 19:40 | written | collected and rendered by `oct2026_improved_orchestrate` (log `_launch/improved_recipe_orchestrate.log`), then Figure 3 (broken axis) and Table 4 (best-VLM row as two lines) re-rendered by hand after inspection. `results/oct2026_improved_recipe_1/`; outputs `figures/oct2026_{finetuning_by_layout,extended_finetuning_dvadasha,recipe_iteration}.tex`, `tables/oct2026_{vlm_results,finetuning_by_layout,extended_finetuning_dvadasha,recipe_iteration}.tex`; all compiled together at a 12.2 cm text width (`figures/oct2026_preview_all_outputs.pdf`). Remaining LaTeX warnings: Figure 1/2 legend 4 pt wide and Table 2 11 pt tall at that test width. Best VLMs unchanged (Claude: dvadasha, dense, circular; Sarvam: moderate, mahavakyartha; B: Claude). Without Gemini and OpenAI |
 
 **GPU note (2026-10-25).** At launch only GPU 2 was free: GPUs 0 and 1 were at 100% with
 another project's 600-epoch training (`w4c25_pollution`, running since 2026-10-23/24).
