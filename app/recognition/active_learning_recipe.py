@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 
 SUPPORTED_SIBLING_CHECKPOINT_STRATEGIES = {
@@ -32,6 +32,13 @@ class OcrActiveLearningRecipe:
     background_plus_rotation_variant_count: int = 10
     shuffle_train_each_epoch: bool = True
     sibling_checkpoint_strategy: str = "page_cer_selector"
+    # Keep BatchNorm layers in eval mode while fine-tuning, so their running
+    # statistics stay those of the parent checkpoint instead of being re-estimated
+    # from one page at batch size 1.
+    freeze_batchnorm: bool = False
+    # Fraction of each fine-tuning step's weight change that is kept:
+    # parent + update_retention * (fine-tuned - parent). 1.0 keeps all of it.
+    update_retention: float = 1.0
 
     def __post_init__(self):
         object.__setattr__(
@@ -39,6 +46,8 @@ class OcrActiveLearningRecipe:
             "sibling_checkpoint_strategy",
             normalize_sibling_checkpoint_strategy(self.sibling_checkpoint_strategy),
         )
+        if not 0.0 < float(self.update_retention) <= 1.0:
+            raise ValueError(f"update_retention must be in (0, 1], got {self.update_retention}")
 
     def to_training_overrides(self) -> dict:
         return {
@@ -56,3 +65,21 @@ DEFAULT_OCR_ACTIVE_LEARNING_RECIPE = OcrActiveLearningRecipe()
 
 def get_default_ocr_active_learning_recipe() -> OcrActiveLearningRecipe:
     return DEFAULT_OCR_ACTIVE_LEARNING_RECIPE
+
+
+# Named revisions of the recipe, each a set of field changes applied on top of the
+# recipe in use (the GUI runtime recipe, for the experiment harness). Each later
+# revision is meant to do better than the one before it; none is the production
+# default until explicitly adopted. improved_recipe_1 comes from
+# experiments/ocr_ft1_investigation (2026-10-26): one corrected page made the
+# current recipe worse on low-error manuscripts.
+OCR_RECIPE_REVISIONS = {
+    "current_recipe": {},
+    "improved_recipe_1": {"freeze_batchnorm": True, "update_retention": 0.75},
+}
+
+
+def apply_ocr_recipe_revision(recipe: OcrActiveLearningRecipe, name: str) -> OcrActiveLearningRecipe:
+    if name not in OCR_RECIPE_REVISIONS:
+        raise ValueError(f"Unknown OCR recipe revision {name!r}; known: {sorted(OCR_RECIPE_REVISIONS)}")
+    return replace(recipe, **OCR_RECIPE_REVISIONS[name])

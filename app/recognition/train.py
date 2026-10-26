@@ -109,6 +109,16 @@ def _build_scheduler(optimizer, opt):
     raise ValueError(f"Unsupported lr scheduler: {scheduler_name}")
 
 
+def _train_mode(model, opt):
+    """Switch to training mode; with opt.freeze_batchnorm, BatchNorm layers stay in
+    eval mode, so their running statistics remain the parent checkpoint's."""
+    model.train()
+    if getattr(opt, "freeze_batchnorm", False):
+        for module in model.modules():
+            if isinstance(module, torch.nn.modules.batchnorm._BatchNorm):
+                module.eval()
+
+
 def train(opt):
     device = get_device()
     experiment_dir = _prepare_options(opt)
@@ -160,7 +170,7 @@ def train(opt):
                 param.data.fill_(1)
 
     model = torch.nn.DataParallel(model).to(device)
-    model.train()
+    _train_mode(model, opt)
     if opt.saved_model:
         print(f"loading pretrained model from {opt.saved_model}")
         load_state_dict_compat(model, opt.saved_model, map_location=device, strict=not opt.FT)
@@ -263,7 +273,7 @@ def train(opt):
                         infer_time,
                         length_of_data,
                     ) = validation(model, criterion, valid_loader, converter, opt)
-                model.train()
+                _train_mode(model, opt)
 
                 loss_log = (
                     f"[{iteration + 1}/{opt.num_iter}] Train loss: {loss_avg.val():0.5f}, "

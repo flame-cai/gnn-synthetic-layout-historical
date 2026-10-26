@@ -1247,6 +1247,8 @@ def _train_candidate_step(job_payload: dict) -> dict:
             optimizer_name=recipe.optimizer,
             background_plus_rotation_variant_count=int(recipe.background_plus_rotation_variant_count),
             shuffle_train_each_epoch=bool(recipe.shuffle_train_each_epoch),
+            freeze_batchnorm=bool(recipe.freeze_batchnorm),
+            update_retention=float(recipe.update_retention),
             **recipe.to_training_overrides(),
         )
 

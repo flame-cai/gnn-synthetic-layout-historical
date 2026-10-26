@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import cv2
 import numpy as np
+import torch
 
 try:
     from .active_learning_recipe import normalize_sibling_checkpoint_strategy
@@ -25,6 +26,7 @@ try:
     from .lmdb_tools import create_lmdb_dataset
     from .ocr_defaults import (
         SANSKRIT_OCR_CHARACTER_SET,
+        _unwrap_checkpoint_payload,
         get_device,
         load_inference_model,
         run_line_image_inference_from_loaded_model,
@@ -50,6 +52,7 @@ except ImportError:  # pragma: no cover - script execution fallback
     from lmdb_tools import create_lmdb_dataset
     from ocr_defaults import (
         SANSKRIT_OCR_CHARACTER_SET,
+        _unwrap_checkpoint_payload,
         get_device,
         load_inference_model,
         run_line_image_inference_from_loaded_model,
@@ -118,6 +121,10 @@ class FineTuneRunResult:
     dataset_manifest: dict
     train_options: dict
     training_summary: dict
+    freeze_batchnorm: bool = False
+    update_retention: float = 1.0
+    # the selected sibling checkpoint before update_retention scaled it (None at 1.0)
+    unscaled_checkpoint: str | None = None
 
 
 @dataclass
@@ -245,6 +252,7 @@ def _build_finetune_options(base_checkpoint, lmdb_root, experiment_dir, **overri
         "optimizer_name": "adadelta",
         "background_plus_rotation_variant_count": 1,
         "shuffle_train_each_epoch": True,
+        "freeze_batchnorm": False,
         "Transformation": None,
         "FeatureExtraction": "ResNet",
         "SequenceModeling": "BiLSTM",
@@ -1123,6 +1131,33 @@ def prepare_incremental_finetune_dataset(
     }
 
 
+def retain_checkpoint_update(
+    parent_checkpoint: str | Path,
+    tuned_checkpoint: str | Path,
+    retention: float,
+    output_path: str | Path,
+) -> Path:
+    """Write parent + retention * (tuned - parent), tensor by tensor.
+
+    Integer buffers (BatchNorm's num_batches_tracked) are copied from the tuned
+    checkpoint. Keys are matched with or without the DataParallel "module." prefix,
+    and written in the tuned checkpoint's form.
+    """
+    strip = lambda key: key[len("module."):] if key.startswith("module.") else key  # noqa: E731
+    load = lambda path: _unwrap_checkpoint_payload(torch.load(str(path), map_location="cpu"))  # noqa: E731
+    parent = {strip(key): value for key, value in load(parent_checkpoint).items()}
+    tuned = load(tuned_checkpoint)
+    if set(parent) != {strip(key) for key in tuned}:
+        raise ValueError(f"{parent_checkpoint} and {tuned_checkpoint} hold different parameters")
+    mixed = {}
+    for key, value in tuned.items():
+        base = parent[strip(key)]
+        mixed[key] = base + retention * (value - base) if value.is_floating_point() else value
+    output_path = Path(output_path)
+    torch.save(mixed, output_path)
+    return output_path
+
+
 def fine_tune_checkpoint_on_pages(
     prepared_pages: list[PreparedPageDataset],
     base_checkpoint: str | Path,
@@ -1135,8 +1170,12 @@ def fine_tune_checkpoint_on_pages(
     history_source_pages: list[PreparedPageDataset] | None = None,
     history_sample_line_count: int = 0,
     sibling_checkpoint_strategy: str = "page_cer_selector",
+    update_retention: float = 1.0,
     **training_overrides,
 ):
+    update_retention = float(update_retention)
+    if not 0.0 < update_retention <= 1.0:
+        raise ValueError(f"update_retention must be in (0, 1], got {update_retention}")
     output_root = Path(output_root)
     if output_root.exists():
         shutil.rmtree(output_root)
@@ -1196,6 +1235,15 @@ def fine_tune_checkpoint_on_pages(
         selector_output_path=selector_metrics_path,
         width_policy=width_policy,
     )
+    unscaled_checkpoint = None
+    if update_retention < 1.0:
+        unscaled_checkpoint = selected_checkpoint
+        selected_checkpoint = retain_checkpoint_update(
+            base_checkpoint,
+            selected_checkpoint,
+            update_retention,
+            experiment_dir / "retained_update.pth",
+        )
 
     training_page_ids = list(dataset_bundle["manifest"]["page_ids"])
     metadata = FineTuneRunResult(
@@ -1233,6 +1281,9 @@ def fine_tune_checkpoint_on_pages(
         dataset_manifest=dataset_bundle["manifest"],
         train_options={key: value for key, value in vars(options).items()},
         training_summary=training_summary,
+        freeze_batchnorm=bool(getattr(options, "freeze_batchnorm", False)),
+        update_retention=update_retention,
+        unscaled_checkpoint=str(unscaled_checkpoint.resolve()) if unscaled_checkpoint else None,
     )
 
     metadata_path = output_root / "fine_tune_metadata.json"

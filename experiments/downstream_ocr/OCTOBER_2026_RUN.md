@@ -603,6 +603,92 @@ When a working key is in `app/.env`: run one `prepredict-vlms --provider-id open
 `--method-id openai_e2e`, for Experiment A and for Experiment B. Then re-collect the
 results bundle and re-render. Nothing else is rerun. Until then, Table 1 has no ChatGPT row.
 
+## Improved recipe (added 2026-10-26)
+
+Added after the results above were read. It does not change them: the current-recipe
+run, its bundle `results/oct2026/` and its outputs stay as they are (commit `1922fe4`).
+
+**Why.** With the current recipe, one corrected page made OCR worse on the two
+low-error manuscripts (`mahavakyartha` 0.124 to 0.130 Page CER with human layout, all 5
+folds), while it helped the three July manuscripts. An LLM-led investigation,
+scored by the experiment's own evaluator (`experiments/ocr_ft1_investigation/`,
+README there), found the cause in the OCR fine-tuning step: batch-1 training on one
+page's ~10 lines, with no replay at step 1, a checkpoint chosen on those same lines,
+and BatchNorm statistics re-estimated from that one page. 11 variants were compared at
+1 page on all five manuscripts' folds, the best three at 1-3 pages and on Experiment B's
+24-page folds (1-8 pages).
+
+**The recipe.** `improved_recipe_1` = the current recipe with two changes
+(`app/recognition/active_learning_recipe.py`, `OCR_RECIPE_REVISIONS`):
+`freeze_batchnorm=True` (BatchNorm layers keep the parent checkpoint's statistics during
+fine-tuning) and `update_retention=0.75` (each step keeps 75% of its weight change:
+parent + 0.75 x (fine-tuned - parent)). It is a named option, selected in the harness by
+`run-methods --ocr-recipe improved_recipe_1`. The GUI's default recipe is unchanged
+until explicitly adopted (user decision 2026-10-26). Unit tests:
+`app/tests/test_ocr_recipe_revisions_unit.py`.
+
+**Evidence and its limits** (investigation, OCR fine-tuning with human layout):
+pooled over all 77 pages the improved recipe lowers Page CER by a further 0.0065, 0.0083
+and 0.0073 at 1, 2 and 3 pages (paired page-clustered bootstrap, p < 0.0001 each), never
+leaves a manuscript worse than untuned, and keeps its lead on the 24-page folds through 8
+pages. Its one loss is `dense_layout` at 1 page (+0.0097 against the current recipe; tied
+by 2-3 pages). Two caveats belong with any use of it: two runs of the same recipe differ by
+up to 0.004-0.005 Page CER on one manuscript (GPU nondeterminism), and the recipe was
+chosen on these same folds. A leave-one-manuscript-out check (choose on four, score the
+fifth) picks the same recipe every time and beats the current one on 4 of 5 held-out
+manuscripts (not `dense_layout`). Later revisions (`improved_recipe_2`, ...) should be
+chosen on data the paper does not report.
+
+**What is rerun.** Only the two joint runs, with everything else identical (folds, GNN
+recipe, methods, evaluator): `oct2026_improved_recipe_1_joint_5fold` (Experiment A) and
+`oct2026_improved_recipe_1_ext24_joint_5fold` (Experiment B), launched by
+`scripts/run_improved_recipe_october.sh`. The figures no longer show the single-model
+ablations, so the GNN-only and OCR-only runs are not repeated. Both remaining curves come
+from the joint run: predicted layout (`annotation_tool_pred_layout_ft_N`) and human layout
+(`annotation_tool_gt_layout_ft_N`, the recogniser fine-tuned with perfect test layout;
+the current-recipe bundle took this column from its OCR-only run, which check 4 found
+within 0.0038 Page CER of the joint run's). The VLM rows are recipe-independent and are
+taken from the current-recipe joint roots; the collector refuses them unless the folds
+are identical.
+
+**Presentation (user decisions, 2026-10-26).**
+
+- Table 1: the VLMs on all five manuscripts.
+- Figure 1 (two subfigures, depths 0-3) and Figure 2 (`dvadasha`, depths 0-24), both with
+  the improved recipe. Series: GNN + OCR fine-tuned on predicted layout, OCR fine-tuned
+  with perfect layout, and the best VLM. No GNN-only or OCR-only curves.
+- Figure 3 (`figures/oct2026_recipe_iteration.tex`): the LLM + verifier iteration, on
+  Experiment B's 24-page folds. The joint curve of each recipe (current, improved 1; later
+  revisions append to `RECIPE_BUNDLES` in `scripts/oct2026_outputs.py`, each darker than
+  the last) and the best VLM.
+- Tables 2, 3 and 4 hold Figures 1, 2 and 3's numbers with 95% intervals.
+- `moderate_layout` moves from the Easy to the Hard group, in Figure 1 and in Table 1's
+  pooled rows; the names Easy and Hard stay. This regrouping was decided after the
+  results were read; it replaces the [Layout groups](#layout-groups) table for the paper
+  outputs. Easy: `dvadasha_mahavakyartha_vicara`, `mahavakyartha` (human-checked
+  layouts). Hard: `moderate_layout`, `dense_layout`, `circular_layout` (human-corrected
+  layouts).
+
+**Bundle and rendering.** `collect_oct2026_results.py --recipe improved_recipe_1` writes
+`results/oct2026_improved_recipe_1/` with the new grouping and `checks.json` check 1
+(untuned rows of the improved joint runs against the current-recipe joint runs; the
+recipe does not touch them). `--recipe current_recipe` (the default) still reproduces
+`results/oct2026/` byte for byte apart from `manifest.json` (checked 2026-10-26).
+`make_figures.py` and `make_ablation_tables.py --run-set oct2026` now default to the
+improved bundle and render Figures 1-3 and Tables 1-4.
+
+**Harness and production changes** (all defaults unchanged): `freeze_batchnorm` and
+`update_retention` in `OcrActiveLearningRecipe`; `recognition/train.py` keeps BatchNorm in
+eval mode when asked; `recognition/active_learning.py` writes `retained_update.pth` and
+records the unscaled checkpoint; the GUI runtime passes both fields through. Harness:
+`--ocr-recipe` on `run-methods`, the revision recorded in every
+`ocr_active_learning_recipe.json`. Harness tests 85/85, app tests
+(active-learning backend 32, registry 11, OCR batch size 4, new recipe tests 10) pass.
+Equivalence smoke (`app/tests/logs/_smoke_improved1_mahavakyartha_fold1`): `mahavakyartha`
+fold_1, 1 page, human layout: 0.1153 Page CER through the harness against 0.1209 and
+0.1197 in the investigation's two runs (base 0.1278 in both), within that recipe's
+run-to-run noise.
+
 ## Run record
 
 | Step | GPU | Started | Finished | Exit / outcome | Notes |
@@ -625,9 +711,13 @@ results bundle and re-render. Nothing else is rerun. Until then, Table 1 has no 
 | B OCR-only, 24 pages | 2 | 2026-10-25 20:31 | 2026-10-25 21:35 | 0 | stacked with B joint |
 | B Scoring | none (CPU) | 2026-10-26 00:44 | 2026-10-26 00:44 | 0 | `claude_e2e`, `sarvam_e2e` into `oct2026_ext24_joint_5fold` with `--train-size 24`; per-manuscript cache validation confirmed by this run |
 | Results bundle collected | none | 2026-10-26 00:44 | 2026-10-26 00:44 | 0 | `results/oct2026/`, 820 KB, 293 source files hashed in `manifest.json`. `checks.json`: A checks 1-4 all pass (max spreads 0.00024 and 0.0038); B checks 1-4 all pass (0.00003, 0.0010); check 5 as above; check 6 max abs Page CER change vs July 0.0071 (joint), 0.0046 (OCR-only), 0.0094 (GNN-only), i.e. training noise. Best VLM (TextEdit): A: Claude on dvadasha, dense, circular; Sarvam on moderate, mahavakyartha. B: Claude |
-| Results bundle committed | none | 2026-10-26 | 2026-10-26 | committed | with this specification on `circular-layout-attempt-2`, not pushed; `.gitignore`, `AGENTS.md`, `METRICS.md` updated |
+| Results bundle committed | none | 2026-10-26 | 2026-10-26 14:34 | committed | `1922fe4`, by the user (the `claude` account has no git identity), with this specification; on `circular-layout-attempt-2` and `ISCLS`; not pushed; `.gitignore`, `AGENTS.md`, `METRICS.md` updated. Further work is on `ISCLS` |
 | Paper outputs | none | 2026-10-26 | 2026-10-26 | written | `figures/oct2026_finetuning_by_layout.tex`, `figures/oct2026_extended_finetuning_dvadasha.tex`, `tables/oct2026_vlm_results.tex`, `tables/oct2026_finetuning_by_layout.tex`, `tables/oct2026_extended_finetuning_dvadasha.tex`; compiled and checked at a 12.2 cm text width. Without Gemini and OpenAI; re-render after they are added |
 | OpenAI e2e | none (API) | | | | deferred |
+| Checkpoint cleanup | none | 2026-10-26 14:40 | 2026-10-26 14:41 | 232.5 GB freed | all 1,440 `.pth`/`.pt` files under the six `oct2026_*` roots and the three July `ft_*` roots (user-approved), list in `_launch/oct2026_checkpoint_cleanup_*.txt`; predictions, metrics, reports kept. Re-predicting a deleted run needs retraining |
+| Improved recipe, A joint | 0 | 2026-10-26 14:44 | | | `oct2026_improved_recipe_1_joint_5fold`, `--ocr-recipe improved_recipe_1`; stacked with the B joint rerun on GPU 0, which other users' jobs also share, see [Improved recipe](#improved-recipe-added-2026-10-26) |
+| Improved recipe, B joint | 0 | 2026-10-26 14:48 | | | `oct2026_improved_recipe_1_ext24_joint_5fold`, `--train-size 24` |
+| Improved recipe bundle and outputs | none | | | | automatic after both runs (`oct2026_improved_orchestrate`, log `_launch/improved_recipe_orchestrate.log`) |
 
 **GPU note (2026-10-25).** At launch only GPU 2 was free: GPUs 0 and 1 were at 100% with
 another project's 600-epoch training (`w4c25_pollution`, running since 2026-10-23/24).
