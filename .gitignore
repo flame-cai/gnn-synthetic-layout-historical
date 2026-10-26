@@ -86,6 +86,13 @@ experiments/downstream_ocr/configs/*
 experiments/downstream_ocr/tests/*
 !experiments/downstream_ocr/tests/__init__.py
 !experiments/downstream_ocr/tests/test_pagexml_textedit.py
+# Second exception, data rather than code: the October 2026 run's specification
+# and its frozen results bundle (JSON and CSV, under 1 MB), from which every
+# October figure and table is redrawn. See OCTOBER_2026_RUN.md, "Results archive".
+!experiments/downstream_ocr/OCTOBER_2026_RUN.md
+!experiments/downstream_ocr/results/
+experiments/downstream_ocr/results/*
+!experiments/downstream_ocr/results/oct2026/
 newar_sanskrit_dataset/*
 
 # Legacy text-only manuscript annotations, and the conversion of them into the

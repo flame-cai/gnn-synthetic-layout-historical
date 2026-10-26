@@ -20,7 +20,9 @@ to score the multi-modal LLM baselines shipped in
 
 The rest of `experiments/` stays untracked (see `.gitignore`). Only the
 evaluation code is committed, which is the import closure of
-`experiments/downstream_ocr/metrics.py`:
+`experiments/downstream_ocr/metrics.py`. The one other exception is data, not
+code: the October 2026 run's specification (`OCTOBER_2026_RUN.md`) and its frozen
+results bundle (`results/oct2026/`).
 
 | Path under `experiments/downstream_ocr/` | Role |
 | --- | --- |
