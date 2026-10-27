@@ -52,3 +52,12 @@ inflated by three jobs sharing one GPU.)
 equivalence smoke (`app/tests/logs/_smoke_improved3_dvadasha_ext24_fold1`): 0.0827 Page CER
 on fold 1 at 1 page, against 0.0818, 0.0807, 0.0818 for `run.py`'s three seeds. Paper runs
 launched 2026-10-27 06:38 (`oct2026_improved_recipe_3_*`).
+
+**Paper runs** (harness, Experiment A and B joint, finished 2026-10-27 10:09). Recipe 3
+minus recipe 2, all five manuscripts pooled, Page CER at 1, 2, 3 pages: predicted layout
+-0.0059, -0.0070, -0.0059; perfect layout -0.0063, -0.0065, -0.0064 (all 95% intervals
+below 0). On Figure 3's folds, lower at every depth (-0.0012 to -0.0051). The gain is
+largest on the harder manuscripts (`moderate_layout` up to -0.021). One exception to
+report: on `mahavakyartha`, the lowest-error manuscript, recipe 3 is slightly behind
+recipe 2 at 1-2 pages (+0.003 to +0.005, at the edge of run-to-run noise), though still
+better than its untuned model. A larger learning rate helps where there is more to learn.
