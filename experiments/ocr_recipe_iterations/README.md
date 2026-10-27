@@ -159,6 +159,14 @@ recipe is still the original one (adopting a recipe in production is the user's 
 
 **Operating rules learned so far**
 
+- Run every long job (search workers, paper runs, orchestrators, VLM acquisition) in its
+  own detached tmux session, logging to a file, so nothing depends on the interactive
+  session staying open. Close a session once its job has finished and its log is written.
+- Use the GPUs that are free, as many as possible. The machine's three cards are shared
+  with other users and projects, so check `nvidia-smi` (utilisation, memory, and the owners
+  of `--query-compute-apps` processes) immediately before launching. Treat a card as free
+  only when it has near-zero use and no one else's process. Use every free card, but never
+  take one someone else is using.
 - Never edit `app/recognition` while sweep workers run (each job imports it at start);
   develop in a scratch copy and apply after the sweep.
 - Keep search jobs off GPUs that run paper runs: a search job's inference once peaked at

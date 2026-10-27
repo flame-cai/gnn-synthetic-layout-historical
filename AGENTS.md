@@ -2,6 +2,11 @@
 
 To work with the repository use conda environment "gnn_layout"
 
+Long-running jobs (training, experiment runs, VLM acquisition, sweeps) run in detached
+tmux sessions that log to a file, never in the interactive shell. They use the GPUs that
+are free at launch, as many as possible: the machine is shared, so check `nvidia-smi`
+first and never use a card that another user's or project's process is on.
+
 This file is for coding agents working in this repository. It explains the repository layout, maps the papers to the codebase, and documents the current verification and OCR fine-tuning research state so future agents can work from the actual source of truth instead of older assumptions.
 
 ## Repository Structure
