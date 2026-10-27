@@ -50,7 +50,10 @@ from recognition.active_learning_recipe import apply_ocr_recipe_revision  # noqa
 
 LOGS = REPO / "app" / "tests" / "logs"
 OUT = LOGS / "ft1_investigation"  # iteration 1; main() repoints it for later iterations
-FOLDS_FROM = LOGS / "oct2026_ocr_only_5fold"
+# The paper's folds, tracked: <manuscript>.json (Experiment A, 3 training pages) and
+# <manuscript>__ext24.json (Experiment B, 24). Copies of the October runs' folds.json,
+# which regenerate exactly from splits.make_three_folds(seed=42).
+FOLDS_DIR = Path(__file__).resolve().parent / "folds"
 ANCHOR_MANUSCRIPT = REPO / "app" / "input_manuscripts" / "vadakautuhala"
 BASE = runners.BASE_OCR_CHECKPOINT
 
@@ -277,12 +280,13 @@ def main() -> None:
     parser.add_argument("--depths", type=int, nargs="+", default=[1])
     parser.add_argument("--folds", nargs="*")
     parser.add_argument("--keep-checkpoints", action="store_true")
-    parser.add_argument("--folds-file", help="folds.json to use (default: the October OCR-only run's, for this manuscript)")
+    parser.add_argument("--folds-file", help="folds.json to use (default: folds/<manuscript>__<tag>.json if it exists, else folds/<manuscript>.json)")
     parser.add_argument("--tag", default="", help="suffix for the output directory, e.g. ext24")
     args = parser.parse_args()
 
     paths = default_manuscript_paths(REPO / "app" / "input_manuscripts" / args.manuscript)
-    folds_file = Path(args.folds_file) if args.folds_file else FOLDS_FROM / args.manuscript / "folds.json"
+    tagged = FOLDS_DIR / f"{args.manuscript}__{args.tag}.json"
+    folds_file = Path(args.folds_file) if args.folds_file else (tagged if args.tag and tagged.exists() else FOLDS_DIR / f"{args.manuscript}.json")
     folds = json.loads(folds_file.read_text())["folds"]
     folds = [f for f in folds if not args.folds or f["fold_id"] in args.folds]
     global OUT

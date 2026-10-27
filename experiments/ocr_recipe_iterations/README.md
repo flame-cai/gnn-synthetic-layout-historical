@@ -16,11 +16,22 @@ paper outputs (`experiments/downstream_ocr/OCTOBER_2026_RUN.md`, "Improved recip
 
 ## Shared tools
 
-- `run.py`: replays the harness's OCR fine-tuning ladder (human test layout) for one
-  variant and manuscript; `--base-recipe` picks the named revision the variant changes.
-- `worker.sh`: queue worker. `summarize.py`, `significance.py`: tables and statistics.
+- `run.py --iteration N --variant V --manuscript M [--tag ext24|ladder3] [--depths ...]
+  [--seed S]`: replays the harness's OCR fine-tuning ladder (human test layout) for one
+  variant of iteration N's base recipe (`BASE_RECIPE_BY_ITERATION`, variants in
+  `ITERATION_<N>_VARIANTS`), through the production fine-tuning code. `--variant base`
+  scores the untuned model.
+- `folds/`: the paper's folds, tracked (`<manuscript>.json`: Experiment A;
+  `<manuscript>__ext24.json`: Experiment B). `run.py` uses `__<tag>` when it exists.
+- `worker.sh <queue dir> <gpu> <name>`: pops `variant manuscript [args]` lines from
+  `<queue dir>/queue.txt` under a lock, logs to `events.log`, retries a failed job once.
+- `compare.py --iteration N --tag ext24|ladder3`: every variant against `control`
+  (seed-averaged), plus `gate()` for acceptance criterion 2. `summarize.py`,
+  `significance.py`: iteration 1's tables and statistics (`significance.paired()` is the
+  paired page-clustered bootstrap used throughout).
 - Outputs: iteration 1 in `app/tests/logs/ft1_investigation/`; later iterations in
-  `app/tests/logs/recipe_iterations/iteration_<n>/`.
+  `app/tests/logs/recipe_iterations/iteration_<n>/` (untracked run outputs; the
+  write-ups here carry the numbers).
 
 ## Protocol for iteration 2 (fixed 2026-10-26, before any iteration-2 result)
 
@@ -72,3 +83,106 @@ equivalence smoke against `run.py`, and the Experiment A and B joint runs throug
 harness (`scripts/run_improved_recipe_october.sh`), collected into
 `results/oct2026_improved_recipe_2/` and rendered (Figures 1-2 from it, Figure 3 gaining
 its curve).
+
+## Runbook: running iteration N (written 2026-10-27, after iteration 3)
+
+State after iteration 3: newest accepted recipe `improved_recipe_3`; its paper bundle is
+`experiments/downstream_ocr/results/oct2026_improved_recipe_3/`. The GUI's default OCR
+recipe is still the original one (adopting a recipe in production is the user's decision).
+
+1. **Write the iteration's README first**: `iteration_<N>/README.md` with the diagnosis
+   and the candidate table (variant, change, why), before any result.
+2. **Define the variants** in `run.py`: `ITERATION_<N>_BASE = "improved_recipe_<N-1>"`,
+   `ITERATION_<N>_VARIANTS = {"control": {}, ...}` (knobs: `history_lines`, `epochs` +
+   `max_iter`, `num_iter`, `batch_size`, `augmentation`, `retention`, `lr`; add a knob in
+   `recipe_kwargs` if a new recipe field is needed), and register both in
+   `VARIANTS_BY_ITERATION` and `BASE_RECIPE_BY_ITERATION`. Write `run.py` atomically
+   (temp file + `os.replace`) if workers are running: every job re-reads it.
+3. **Reuse the reference.** `control` of iteration N is the accepted variant of iteration
+   N-1, so link instead of rerunning (iteration 3 example; for N = 4 the accepted variant is
+   `iteration_3/lr04`):
+
+       I=app/tests/logs/recipe_iterations; mkdir -p $I/iteration_4/_queue
+       ln -sfn ../iteration_2/base $I/iteration_4/base
+       for s in "" __s2222 __s3333; do ln -sfn ../iteration_3/lr04$s $I/iteration_4/control$s; done
+
+   (Only valid if the new base recipe equals that variant exactly; check the knobs.)
+4. **Screen** (Experiment B folds, one seed), one queue line per variant, then start
+   workers, at most 3 per free GPU:
+
+       Q=app/tests/logs/recipe_iterations/iteration_4/_queue
+       echo "<variant> dvadasha_mahavakyartha_vicara --iteration 4 --depths 1 2 3 4 8 --tag ext24" >> $Q/queue.txt
+       tmux new-session -d -s it4_g0a "bash experiments/ocr_recipe_iterations/worker.sh $Q 0 g0a; exec bash"
+       python experiments/ocr_recipe_iterations/compare.py --iteration 4 --tag ext24
+
+5. **Finalists** (better at every depth): add `--seed 2222` and `--seed 3333` runs on ext24,
+   and the guard (`<variant> <manuscript> --iteration 4 --depths 1 2 3 --tag ladder3` for
+   all five manuscripts). Gate: `compare.gate(root, "<variant>", "control", "ext24",
+   (1, 2, 3, 4, 8))`; guard: `compare.py --tag ladder3` (pooled change, and
+   worst-vs-untuned < 0).
+6. **Accept** (all four criteria above; the largest seed-averaged gain wins ties), then edit:
+   - `app/recognition/active_learning_recipe.py`: `OCR_RECIPE_REVISIONS["improved_recipe_<N>"]`,
+     cumulative (every field changed from the runtime recipe), with a comment;
+   - `app/tests/test_ocr_recipe_revisions_unit.py`: a test that it differs from
+     recipe N-1 in exactly the intended fields;
+   - `experiments/downstream_ocr/scripts/collect_oct2026_results.py`: add N to the
+     `for _n in (2, 3)` loop;
+   - `experiments/downstream_ocr/scripts/oct2026_outputs.py`: append to `RECIPE_BUNDLES`
+     and add the caption text to `RECIPE_CHANGES` (extend `_WORDS_ITER` past 4);
+   - `.gitignore`: `!experiments/downstream_ocr/results/oct2026_improved_recipe_<N>/`.
+   Run the unit tests (`python -m unittest app/tests/test_ocr_recipe_revisions_unit.py`;
+   `python -m unittest discover -s experiments/downstream_ocr/tests -t .`).
+7. **Equivalence smoke** through the harness (one fold, one page; compare with the
+   finalist's three seeds on fold 1, depth 1):
+
+       python -m experiments.downstream_ocr.cli run-methods \
+         --manuscript-root app/input_manuscripts/dvadasha_mahavakyartha_vicara \
+         --output-root app/tests/logs/_smoke_improved<N>_dvadasha_ext24_fold1 --train-size 24 \
+         --fold-id fold_1 --method-id annotation_tool_gt_layout --method-id annotation_tool_gt_layout_ft_1 \
+         --no-gnn-finetuning --ocr-recipe improved_recipe_<N> \
+         --gnn-finetuning-config experiments/downstream_ocr/configs/gnn_finetuning_no_deleted_nodes.yaml
+
+8. **Paper runs** (about 3.5-5 h each, one per GPU, nothing else on those GPUs), and the
+   orchestrator, run from a read-only copy so edits cannot derail it:
+
+       RECIPE=improved_recipe_<N> GPU_A=0 GPU_B=1 bash experiments/downstream_ocr/scripts/run_improved_recipe_october.sh
+       F=app/tests/logs/_launch/improved_recipe_<N>_orchestrate.running.sh
+       cp experiments/downstream_ocr/scripts/improved_recipe_orchestrate.sh $F; chmod a-w $F
+       tmux new-session -d -s oct2026_improved<N>_orchestrate "RECIPE=improved_recipe_<N> GPU=0 bash $F 2>&1 | tee -a app/tests/logs/_launch/improved_recipe_<N>_orchestrate.log; exec bash"
+
+   It collects `results/oct2026_improved_recipe_<N>/` and re-renders Figures 1-3 and
+   Tables 1-4 (the renderer uses only collected bundles, newest last).
+9. **Record**: results in `iteration_<N>/README.md` and the table at the top of this file;
+   run-record rows in `experiments/downstream_ocr/OCTOBER_2026_RUN.md`; check Figure 3
+   visually (compile the outputs, e.g. with `pgfplots, subcaption, multirow, booktabs,
+   graphicx, makecell`). The `claude` account has no git identity: the user commits.
+
+**Operating rules learned so far**
+
+- Never edit `app/recognition` while sweep workers run (each job imports it at start);
+  develop in a scratch copy and apply after the sweep.
+- Keep search jobs off GPUs that run paper runs: a search job's inference once peaked at
+  33 GB and crashed a neighbour with CUDA out-of-memory.
+- Three workers on one GPU roughly triple each job's wall time; 180-iteration screening of
+  six variants on one GPU took 3 h.
+- Single-run, single-manuscript differences under ~0.005 Page CER are within run-to-run
+  noise; decide on seed-averaged and pooled numbers.
+
+**Evidence for iteration 4** (where to look next; none of this is a result of iteration 4)
+
+- Done and no longer helping on top of recipe 3's predecessors: more iterations
+  (`iter240` on recipe 2: no gain), batch size 4 (worse), 30 history lines (mixed),
+  augmentation (worse on recipe 1).
+- Partially promising: replaying all history (`histall`) helped at 8 pages in iterations
+  2 and 3 but costs 5-7x the time; a budget-matched version (e.g. all history, fewer
+  iterations per line) is untested. `ret060` helped early depths in iterations 2 and 3.
+- Recipe 3's weak spot: on `mahavakyartha`, the lowest-error manuscript, it is slightly
+  behind recipe 2 at 1-2 pages (larger learning rate). A rule that does not depend on the
+  manuscript (e.g. a learning-rate warm-up over the first pages, or retention that grows
+  with the number of corrected pages) could address it.
+- Untried: re-estimating BatchNorm statistics on the corrected lines before freezing
+  (freezing helped low-error manuscripts but cost `dense_layout` at 1 page in iteration 1);
+  learning-rate schedules within a step; the line-crop and width policies at inference.
+- GNN changes do not show in Figure 3 (`dvadasha`'s layout gap is 0.002 Page CER) but would
+  help `dense_layout` and `circular_layout` (layout gaps 0.06 and 0.13 at 3 pages); the
+  user allowed any part of the image-to-PAGE-XML pipeline to change.
