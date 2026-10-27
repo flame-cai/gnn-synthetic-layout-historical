@@ -125,6 +125,10 @@ class FineTuneRunResult:
     update_retention: float = 1.0
     # the selected sibling checkpoint before update_retention scaled it (None at 1.0)
     unscaled_checkpoint: str | None = None
+    serve_retention: float | None = None
+    # the checkpoint predictions use: output_checkpoint, or with serve_retention the
+    # parent plus that share of the update (the next step continues from output_checkpoint)
+    served_checkpoint: str | None = None
 
 
 @dataclass
@@ -972,6 +976,21 @@ def choose_sibling_checkpoint(
         )
 
     experiment_dir = Path(experiment_dir)
+    if strategy == "iterate_average":
+        chosen_checkpoint = experiment_dir / "iterate_average.pth"
+        if not chosen_checkpoint.exists():
+            raise FileNotFoundError(f"No iterate average was written to {experiment_dir}")
+        payload = {
+            "selection_strategy": strategy,
+            "selector_metric": None,
+            "candidates": {"iterate_average.pth": {"checkpoint_path": str(chosen_checkpoint.resolve())}},
+            "chosen_file": "iterate_average.pth",
+            "chosen_checkpoint": str(chosen_checkpoint.resolve()),
+            "reason": "Configured sibling checkpoint strategy uses the mean of the late iterates.",
+        }
+        _write_selector_metrics(selector_output_path, payload)
+        return chosen_checkpoint, "iterate_average.pth", payload
+
     candidate_files = _list_sibling_checkpoint_candidates(experiment_dir)
     candidate_lookup = {filename: checkpoint_path for filename, checkpoint_path in candidate_files}
     chosen_filename = "best_norm_ED.pth" if "best_norm_ED.pth" in candidate_lookup else candidate_files[0][0]
@@ -1171,11 +1190,16 @@ def fine_tune_checkpoint_on_pages(
     history_sample_line_count: int = 0,
     sibling_checkpoint_strategy: str = "page_cer_selector",
     update_retention: float = 1.0,
+    average_iterates_from: float = 0.5,
+    serve_retention: float | None = None,
     **training_overrides,
 ):
     update_retention = float(update_retention)
     if not 0.0 < update_retention <= 1.0:
         raise ValueError(f"update_retention must be in (0, 1], got {update_retention}")
+    if serve_retention is not None and not 0.0 < float(serve_retention) <= 1.0:
+        raise ValueError(f"serve_retention must be in (0, 1] or None, got {serve_retention}")
+    sibling_checkpoint_strategy = normalize_sibling_checkpoint_strategy(sibling_checkpoint_strategy)
     output_root = Path(output_root)
     if output_root.exists():
         shutil.rmtree(output_root)
@@ -1196,6 +1220,8 @@ def fine_tune_checkpoint_on_pages(
     training_overrides["adam"] = optimizer_name == "adam"
     training_overrides["background_plus_rotation_variant_count"] = background_plus_rotation_variant_count
     training_overrides["shuffle_train_each_epoch"] = shuffle_train_each_epoch
+    if sibling_checkpoint_strategy == "iterate_average":
+        training_overrides["average_iterates_from"] = float(average_iterates_from)
 
     dataset_bundle = prepare_incremental_finetune_dataset(
         prepared_pages,
@@ -1227,7 +1253,6 @@ def fine_tune_checkpoint_on_pages(
     train_seconds = time.perf_counter() - start_time
 
     selector_metrics_path = output_root / "selector_metrics.json"
-    sibling_checkpoint_strategy = normalize_sibling_checkpoint_strategy(sibling_checkpoint_strategy)
     selected_checkpoint, selected_best_model, selector_metrics = choose_sibling_checkpoint(
         experiment_dir,
         prepared_pages,
@@ -1243,6 +1268,14 @@ def fine_tune_checkpoint_on_pages(
             selected_checkpoint,
             update_retention,
             experiment_dir / "retained_update.pth",
+        )
+    served_checkpoint = selected_checkpoint
+    if serve_retention is not None and float(serve_retention) != update_retention:
+        served_checkpoint = retain_checkpoint_update(
+            base_checkpoint,
+            unscaled_checkpoint or selected_checkpoint,
+            float(serve_retention),
+            experiment_dir / "served_update.pth",
         )
 
     training_page_ids = list(dataset_bundle["manifest"]["page_ids"])
@@ -1284,6 +1317,8 @@ def fine_tune_checkpoint_on_pages(
         freeze_batchnorm=bool(getattr(options, "freeze_batchnorm", False)),
         update_retention=update_retention,
         unscaled_checkpoint=str(unscaled_checkpoint.resolve()) if unscaled_checkpoint else None,
+        serve_retention=float(serve_retention) if serve_retention is not None else None,
+        served_checkpoint=str(Path(served_checkpoint).resolve()),
     )
 
     metadata_path = output_root / "fine_tune_metadata.json"

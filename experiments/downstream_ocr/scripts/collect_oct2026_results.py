@@ -142,7 +142,7 @@ RECIPE_SETS = {
     },
 }
 # Each later recipe repeats improved_recipe_1's set-up with its own joint runs.
-for _n in (2, 3):
+for _n in (2, 3, 4):
     _name = f"improved_recipe_{_n}"
     RECIPE_SETS[_name] = {
         **RECIPE_SETS["improved_recipe_1"],

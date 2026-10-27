@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, replace
 SUPPORTED_SIBLING_CHECKPOINT_STRATEGIES = {
     "page_cer_selector",
     "best_norm_ed",
+    "iterate_average",
 }
 
 
@@ -39,6 +40,13 @@ class OcrActiveLearningRecipe:
     # Fraction of each fine-tuning step's weight change that is kept:
     # parent + update_retention * (fine-tuned - parent). 1.0 keeps all of it.
     update_retention: float = 1.0
+    # With sibling_checkpoint_strategy "iterate_average", the step's result is the mean
+    # of the iterates at the validation checks after this fraction of num_iter.
+    average_iterates_from: float = 0.5
+    # Fraction of the newest step's update that predictions use: parent +
+    # serve_retention * (fine-tuned - parent), while the next step still continues from
+    # the update_retention checkpoint. None: predictions use that checkpoint.
+    serve_retention: float | None = None
 
     def __post_init__(self):
         object.__setattr__(
@@ -48,6 +56,10 @@ class OcrActiveLearningRecipe:
         )
         if not 0.0 < float(self.update_retention) <= 1.0:
             raise ValueError(f"update_retention must be in (0, 1], got {self.update_retention}")
+        if not 0.0 <= float(self.average_iterates_from) < 1.0:
+            raise ValueError(f"average_iterates_from must be in [0, 1), got {self.average_iterates_from}")
+        if self.serve_retention is not None and not 0.0 < float(self.serve_retention) <= 1.0:
+            raise ValueError(f"serve_retention must be in (0, 1] or None, got {self.serve_retention}")
 
     def to_training_overrides(self) -> dict:
         return {
@@ -82,6 +94,19 @@ OCR_RECIPE_REVISIONS = {
     # iteration 3 (experiments/ocr_recipe_iterations/iteration_3, 2026-10-27): at 180
     # iterations a larger learning rate helped where more iterations no longer did
     "improved_recipe_3": {"freeze_batchnorm": True, "update_retention": 0.75, "num_iter": 180, "lr": 0.4},
+    # iteration 4 (experiments/ocr_recipe_iterations/iteration_4, 2026-10-27): the kept
+    # checkpoint was a noisy draw from the constant-step iterates, and predictions do best
+    # with less of the newest update than the training chain keeps. The step's result is
+    # the mean of the second half's iterates (360 iterations), and predictions use half
+    # of the newest update while training continues from the 75% checkpoint.
+    "improved_recipe_4": {
+        "freeze_batchnorm": True,
+        "update_retention": 0.75,
+        "num_iter": 360,
+        "lr": 0.4,
+        "sibling_checkpoint_strategy": "iterate_average",
+        "serve_retention": 0.5,
+    },
 }
 
 

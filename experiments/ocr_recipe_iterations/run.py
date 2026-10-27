@@ -120,8 +120,37 @@ ITERATION_3_VARIANTS = {
     "lr04": {"lr": 0.4},
     "bs4": {"batch_size": 4},
 }
-VARIANTS_BY_ITERATION = {1: VARIANTS, 2: ITERATION_2_VARIANTS, 3: ITERATION_3_VARIANTS}
-BASE_RECIPE_BY_ITERATION = {1: "current_recipe", 2: ITERATION_2_BASE, 3: ITERATION_3_BASE}
+# Iteration 4: every variant changes improved_recipe_3 (recipe 2 with lr 0.4). control has
+# exactly iteration 3's lr04 configuration (iteration_4/control* link to iteration_3/lr04*).
+# New knobs (iteration_4/README.md):
+#   serve_retention  predictions after a step use parent + serve_retention x (step's update);
+#                    the chain still continues from parent + update_retention x update
+#   average_from     the step's result is the mean of the iterates at the validation checks
+#                    (every valInterval iterations) from this fraction of num_iter on,
+#                    instead of best_norm_ED
+ITERATION_4_BASE = "improved_recipe_3"
+ITERATION_4_VARIANTS = {
+    "control": {},
+    "serve050": {"serve_retention": 0.5},
+    "serve060": {"serve_retention": 0.6},
+    "swa": {"average_from": 0.5},
+    "swa_serve050": {"average_from": 0.5, "serve_retention": 0.5},
+    "swa_i360": {"average_from": 0.5, "num_iter": 360},
+    "lr06": {"lr": 0.6},
+    # screening round 2 (added after round 1: swa_i360, swa_serve050 and serve050 beat control)
+    "swa_i360_serve050": {"average_from": 0.5, "num_iter": 360, "serve_retention": 0.5},
+}
+# Iteration 5: every variant changes improved_recipe_4, whose averaging and served
+# checkpoint now run through the production code (iterate_average, serve_retention).
+# control has exactly iteration 4's swa_i360_serve050 configuration.
+ITERATION_5_BASE = "improved_recipe_4"
+ITERATION_5_VARIANTS = {
+    "control": {},
+}
+VARIANTS_BY_ITERATION = {1: VARIANTS, 2: ITERATION_2_VARIANTS, 3: ITERATION_3_VARIANTS, 4: ITERATION_4_VARIANTS,
+                         5: ITERATION_5_VARIANTS}
+BASE_RECIPE_BY_ITERATION = {1: "current_recipe", 2: ITERATION_2_BASE, 3: ITERATION_3_BASE, 4: ITERATION_4_BASE,
+                            5: ITERATION_5_BASE}
 
 
 def recipe_kwargs(recipe, knobs: dict, *, seed: int = 1111, num_iter: int | None = None) -> dict:
@@ -130,7 +159,7 @@ def recipe_kwargs(recipe, knobs: dict, *, seed: int = 1111, num_iter: int | None
         # the production split seed for the reference seed, so seed 1111 is the recipe as used
         split_seed=42 + (seed - 1111) // 1111,
         manualSeed=seed,
-        oversampling_policy=recipe.oversampling_policy,
+        oversampling_policy=knobs.get("oversampling", recipe.oversampling_policy),
         augmentation_policy=knobs.get("augmentation", recipe.augmentation_policy),
         history_sample_line_count=knobs.get("history_lines", recipe.history_sample_line_count),
         sibling_checkpoint_strategy=recipe.sibling_checkpoint_strategy,
@@ -144,6 +173,10 @@ def recipe_kwargs(recipe, knobs: dict, *, seed: int = 1111, num_iter: int | None
         adam=recipe.optimizer == "adam",
         freeze_batchnorm=recipe.freeze_batchnorm,
         update_retention=knobs.get("retention", recipe.update_retention),
+        # production's iterate averaging and served checkpoint (improved_recipe_4 on); no
+        # effect for earlier bases (best_norm_ed, serve_retention None)
+        average_iterates_from=knobs.get("average_iterates_from", recipe.average_iterates_from),
+        serve_retention=recipe.serve_retention,
         batch_size=knobs.get("batch_size", 1),
         workers=0,
         valInterval=5,
@@ -204,6 +237,32 @@ def patched(knobs: dict, anchor_pool: list[dict]):
             return tuple(out)
 
         swap(rtrain, "validation", rising_validation)
+
+    if knobs.get("average_from") is not None:
+        validation, train = rtrain.validation, al.train
+        acc = {}
+
+        def averaging_validation(model, *args, **kwargs):
+            out = validation(model, *args, **kwargs)
+            done = 1 if acc["checks"] == 0 else acc["interval"] * acc["checks"]  # updates made so far
+            acc["checks"] += 1
+            if done > acc["start"]:
+                state = {key: value.detach().clone() for key, value in model.state_dict().items()}
+                acc["sum"] = state if acc["sum"] is None else {
+                    key: acc["sum"][key] + value if value.is_floating_point() else value for key, value in state.items()}
+                acc["n"] += 1
+            return out
+
+        def averaging_train(opt):
+            acc.update(checks=0, n=0, sum=None, interval=int(opt.valInterval), start=float(knobs["average_from"]) * opt.num_iter)
+            summary = train(opt)
+            # the mean replaces best_norm_ED.pth, which the recipe's sibling strategy selects
+            mean = {key: value / acc["n"] if value.is_floating_point() else value for key, value in acc["sum"].items()}
+            torch.save(mean, Path(opt.experiment_dir) / "best_norm_ED.pth")
+            return {**summary, "averaged_iterates": acc["n"]}
+
+        swap(rtrain, "validation", averaging_validation)
+        swap(al, "train", averaging_train)
     try:
         yield
     finally:
@@ -328,11 +387,15 @@ def main() -> None:
             tuned = Path(result.output_checkpoint)
             if knobs.get("wise_alpha") is not None:
                 tuned = interpolate(Path(checkpoint), tuned, float(knobs["wise_alpha"]), step_dir / "wise.pth")
+            served = Path(result.served_checkpoint) if recipe.serve_retention is not None else tuned
+            if knobs.get("serve_retention") is not None:
+                served = al.retain_checkpoint_update(checkpoint, result.unscaled_checkpoint or result.output_checkpoint,
+                                                     float(knobs["serve_retention"]), step_dir / "served_update.pth")
             checkpoint, train_seconds = tuned, time.time() - started
             history.append(prepared[page_id])
             if step in args.depths:
                 out_dir = fold_dir / f"depth_{step}"
-                pred = al.generate_prediction_pagexmls(checkpoint, test, out_dir / "prediction_page_xml", width_policy=recipe.width_policy)
+                pred = al.generate_prediction_pagexmls(served, test, out_dir / "prediction_page_xml", width_policy=recipe.width_policy)
                 s = write_result(out_dir, evaluate(paths, fold["fold_id"], fold["test_page_ids"], Path(pred.prediction_folder)),
                                  {"variant": args.variant, "knobs": knobs, "manuscript_id": args.manuscript, "fold_id": fold["fold_id"],
                                   "depth": step, "train_pages": fold["train_page_ids"][:step], "train_seconds": train_seconds,

@@ -17,14 +17,14 @@ if str(APP_ROOT) not in sys.path:
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from recognition.active_learning import fine_tune_checkpoint_on_pages, retain_checkpoint_update
+from recognition.active_learning import choose_sibling_checkpoint, fine_tune_checkpoint_on_pages, retain_checkpoint_update
 from recognition.active_learning_recipe import (
     DEFAULT_OCR_ACTIVE_LEARNING_RECIPE,
     OCR_RECIPE_REVISIONS,
     OcrActiveLearningRecipe,
     apply_ocr_recipe_revision,
 )
-from recognition.train import _train_mode
+from recognition.train import IterateAverage, _train_mode
 
 
 class OcrRecipeRevisionTests(unittest.TestCase):
@@ -60,6 +60,15 @@ class OcrRecipeRevisionTests(unittest.TestCase):
         self.assertEqual({k for k, v in three.to_dict().items() if two.to_dict()[k] != v}, {"lr"})
         self.assertEqual(three.lr, 0.4)
 
+    def test_improved_recipe_4_is_recipe_3_with_averaged_iterates_and_a_served_half_update(self):
+        recipe = replace(DEFAULT_OCR_ACTIVE_LEARNING_RECIPE, sibling_checkpoint_strategy="best_norm_ed")
+        three = apply_ocr_recipe_revision(recipe, "improved_recipe_3")
+        four = apply_ocr_recipe_revision(recipe, "improved_recipe_4")
+        changed = {k for k, v in four.to_dict().items() if three.to_dict()[k] != v}
+        self.assertEqual(changed, {"num_iter", "sibling_checkpoint_strategy", "serve_retention"})
+        self.assertEqual((four.num_iter, four.sibling_checkpoint_strategy, four.serve_retention), (360, "iterate_average", 0.5))
+        self.assertEqual((four.update_retention, four.average_iterates_from), (0.75, 0.5))
+
     def test_unknown_revision_and_bad_retention_are_refused(self):
         with self.assertRaisesRegex(ValueError, "Unknown OCR recipe revision"):
             apply_ocr_recipe_revision(DEFAULT_OCR_ACTIVE_LEARNING_RECIPE, "improved_recipe_0")
@@ -69,9 +78,22 @@ class OcrRecipeRevisionTests(unittest.TestCase):
 
     def test_recipe_payload_without_new_fields_still_loads(self):
         payload = DEFAULT_OCR_ACTIVE_LEARNING_RECIPE.to_dict()
-        payload.pop("freeze_batchnorm")
-        payload.pop("update_retention")
+        for field in ("freeze_batchnorm", "update_retention", "average_iterates_from", "serve_retention"):
+            payload.pop(field)
         self.assertEqual(OcrActiveLearningRecipe(**payload), DEFAULT_OCR_ACTIVE_LEARNING_RECIPE)
+
+    def test_default_recipe_serves_its_own_checkpoint(self):
+        self.assertIsNone(DEFAULT_OCR_ACTIVE_LEARNING_RECIPE.serve_retention)
+        self.assertNotEqual(DEFAULT_OCR_ACTIVE_LEARNING_RECIPE.sibling_checkpoint_strategy, "iterate_average")
+
+    def test_bad_serve_retention_and_average_start_are_refused(self):
+        for serve in (0.0, 1.5, -0.1):
+            with self.assertRaises(ValueError):
+                OcrActiveLearningRecipe(serve_retention=serve)
+        for start in (-0.1, 1.0, 2.0):
+            with self.assertRaises(ValueError):
+                OcrActiveLearningRecipe(average_iterates_from=start)
+        self.assertEqual(OcrActiveLearningRecipe(sibling_checkpoint_strategy="iterate_average").sibling_checkpoint_strategy, "iterate_average")
 
 
 class RetainCheckpointUpdateTests(unittest.TestCase):
@@ -99,9 +121,46 @@ class RetainCheckpointUpdateTests(unittest.TestCase):
 
     def test_fine_tune_refuses_bad_retention_before_doing_any_work(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(ValueError):
-                fine_tune_checkpoint_on_pages([], "unused.pth", Path(tmp) / "out", step_index=1, update_retention=0.0)
+            for bad in ({"update_retention": 0.0}, {"serve_retention": 0.0}, {"serve_retention": 1.2},
+                        {"sibling_checkpoint_strategy": "best_guess"}):
+                with self.assertRaises(ValueError):
+                    fine_tune_checkpoint_on_pages([], "unused.pth", Path(tmp) / "out", step_index=1, **bad)
             self.assertFalse((Path(tmp) / "out").exists())
+
+
+class IterateAverageTests(unittest.TestCase):
+    def test_floats_are_averaged_and_integer_buffers_are_the_latest(self):
+        average = IterateAverage()
+        for value, tracked in ((1.0, 3), (2.0, 4), (6.0, 5)):
+            average.add({"w": torch.full((2,), value), "bn.num_batches_tracked": torch.tensor(tracked)})
+        mean = average.mean()
+        self.assertEqual(average.count, 3)
+        self.assertTrue(torch.equal(mean["w"], torch.full((2,), 3.0)))
+        self.assertEqual(int(mean["bn.num_batches_tracked"]), 5)
+
+    def test_added_states_are_copies(self):
+        weights = torch.zeros(2)
+        average = IterateAverage()
+        average.add({"w": weights})
+        weights += 10.0  # the model keeps training after an iterate is added
+        average.add({"w": weights})
+        self.assertTrue(torch.equal(average.mean()["w"], torch.full((2,), 5.0)))
+
+    def test_an_empty_average_is_refused(self):
+        with self.assertRaises(ValueError):
+            IterateAverage().mean()
+
+    def test_iterate_average_strategy_selects_the_average(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            for name in ("best_norm_ED.pth", "best_accuracy.pth", "iterate_average.pth"):
+                torch.save({"w": torch.zeros(1)}, run / name)
+            chosen, name, payload = choose_sibling_checkpoint(run, [], strategy="iterate_average")
+            self.assertEqual((chosen, name), (run / "iterate_average.pth", "iterate_average.pth"))
+            self.assertEqual(payload["selection_strategy"], "iterate_average")
+            (run / "iterate_average.pth").unlink()
+            with self.assertRaises(FileNotFoundError):
+                choose_sibling_checkpoint(run, [], strategy="iterate_average")
 
 
 class FreezeBatchNormTests(unittest.TestCase):

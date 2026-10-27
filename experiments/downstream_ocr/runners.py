@@ -580,7 +580,7 @@ def run_local_ocr_with_gt_layout(
                 "sibling_checkpoint_strategy": recipe.sibling_checkpoint_strategy,
             },
         )
-        current_checkpoint = checkpoint
+        current_checkpoint = served_checkpoint = checkpoint
         history_pages = []
         for step_index, page_id in enumerate(selected_train, start=1):
             result = fine_tune_checkpoint_on_pages(
@@ -605,13 +605,18 @@ def run_local_ocr_with_gt_layout(
                 adam=recipe.optimizer == "adam",
                 freeze_batchnorm=recipe.freeze_batchnorm,
                 update_retention=recipe.update_retention,
+                average_iterates_from=recipe.average_iterates_from,
+                serve_retention=recipe.serve_retention,
                 batch_size=1,
                 workers=0,
                 valInterval=5,
             )
+            # the next step continues from output_checkpoint; predictions use the served
+            # checkpoint (the same file unless the recipe sets serve_retention)
             current_checkpoint = Path(result.output_checkpoint)
+            served_checkpoint = Path(getattr(result, "served_checkpoint", None) or result.output_checkpoint)
             history_pages.append(prepared_pages[page_id])
-        checkpoint = current_checkpoint
+        checkpoint = served_checkpoint
 
     test_pages = {page_id: prepared_pages[page_id] for page_id in fold.test_page_ids}
     prediction = generate_prediction_pagexmls(
@@ -823,12 +828,18 @@ def run_local_finetuning_ladder(
             adam=recipe.optimizer == "adam",
             freeze_batchnorm=recipe.freeze_batchnorm,
             update_retention=recipe.update_retention,
+            average_iterates_from=recipe.average_iterates_from,
+            serve_retention=recipe.serve_retention,
             batch_size=1,
             workers=0,
             valInterval=5,
         )
+        # the next step continues from output_checkpoint; predictions at this depth use
+        # the served checkpoint (the same file unless the recipe sets serve_retention)
         current_checkpoint = Path(result.output_checkpoint)
-        checkpoint_by_count[step_index] = current_checkpoint
+        checkpoint_by_count[step_index] = Path(
+            getattr(result, "served_checkpoint", None) or result.output_checkpoint
+        )
         history_pages.append(gt_layout_pages[page_id])
 
     prediction_dirs: dict[str, Path] = {}

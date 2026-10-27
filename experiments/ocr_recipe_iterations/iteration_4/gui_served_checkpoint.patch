@@ -1,0 +1,173 @@
+# GUI wiring for improved_recipe_4's served checkpoint (NOT applied; for review).
+#
+# improved_recipe_4 trains a chain (model.pth, 75% of each update, which the next step
+# continues from) and serves predictions from a separate checkpoint (parent + 50% of the
+# newest update). The experiment harness already uses both. Without this patch the GUI
+# runtime ignores serve_retention: a manuscript switched to improved_recipe_4 would
+# serve the chain checkpoint, i.e. behave like iteration 4's `swa_i360`.
+#
+# With it: the runtime keeps served.pth next to model.pth, the registry records it as
+# the candidate's inference_path, recognition (app.py) reads it, and training, rebase and
+# fallback keep using model.pth. Apply from the repository root with
+#   git apply experiments/ocr_recipe_iterations/iteration_4/gui_served_checkpoint.patch
+# then run python -m unittest app/tests/test_ocr_recipe_revisions_unit.py.
+--- a/app/app.py
++++ b/app/app.py
+@@ -364,7 +364,10 @@
+ 
+ def _get_manuscript_local_checkpoint(manuscript):
+     active_learning = _get_manuscript_active_learning_state(manuscript)
+-    return active_learning["active_checkpoint_path"], active_learning["active_checkpoint_id"], active_learning
++    # recognition uses the served checkpoint (recipe serve_retention), which is the
++    # active checkpoint itself unless the recipe sets one
++    checkpoint_path = active_learning.get("active_inference_checkpoint_path") or active_learning["active_checkpoint_path"]
++    return checkpoint_path, active_learning["active_checkpoint_id"], active_learning
+ 
+ def parse_page_xml_polygons(xml_path):
+     polygons = {}
+--- a/app/manuscript_ocr_registry.py
++++ b/app/manuscript_ocr_registry.py
+@@ -187,6 +187,17 @@
+                 return checkpoint_path
+         raise FileNotFoundError("No usable OCR checkpoint is available for this manuscript.")
+ 
++    def active_inference_checkpoint(self) -> Path:
++        """The checkpoint recognition uses: the active checkpoint's served variant when
++        its recipe wrote one (serve_retention), otherwise the active checkpoint itself,
++        which the next fine-tuning step continues from either way."""
++        active_path = self.active_checkpoint()
++        record = self._checkpoint_record(self.active_checkpoint_id()) or {}
++        inference_path = record.get("inference_path")
++        if inference_path and Path(inference_path).exists():
++            return Path(inference_path)
++        return active_path
++
+     def ensure_checkpoint_record(self, checkpoint_id: str, checkpoint_path: str | Path, **metadata) -> dict:
+         checkpoint_path = Path(checkpoint_path).resolve()
+         record = {
+@@ -400,6 +411,8 @@
+             "metadata_path": payload.get("metadata_path"),
+             "run_dir": payload.get("run_dir"),
+         }
++        if payload.get("inference_checkpoint_path"):
++            record["inference_path"] = str(Path(payload["inference_checkpoint_path"]).resolve())
+         self.data.setdefault("checkpoints", {})[checkpoint_id] = record
+         self.data["in_flight_candidate_id"] = checkpoint_id
+         self.save()
+--- a/app/ocr_active_learning_runtime.py
++++ b/app/ocr_active_learning_runtime.py
+@@ -182,6 +182,23 @@
+         )
+ 
+ 
++def _keep_served_checkpoint(candidate_root: Path, served_checkpoint_path: str | Path | None, summary: dict) -> str | None:
++    """Copy the served checkpoint (recipe serve_retention) out of training_run/ before
++    compaction removes that directory's checkpoints; None when there is none."""
++    if not served_checkpoint_path:
++        return None
++    served_checkpoint_path = Path(served_checkpoint_path)
++    kept_path = candidate_root / "served.pth"
++    try:
++        tmp_path = kept_path.with_name(f"{kept_path.name}.tmp")
++        shutil.copy2(served_checkpoint_path, tmp_path)
++        tmp_path.replace(kept_path)
++    except Exception as exc:
++        summary.setdefault("errors", []).append({"path": str(kept_path), "label": "served_checkpoint", "error": str(exc)})
++        return str(served_checkpoint_path.resolve())
++    return str(kept_path.resolve())
++
++
+ def _compact_candidate_artifacts(
+     registry: ManuscriptOcrRegistry,
+     candidate_id: str,
+@@ -448,6 +465,7 @@
+ def _build_status_payload(registry: ManuscriptOcrRegistry) -> dict:
+     status = registry.get_status()
+     active_checkpoint_path = str(registry.active_checkpoint())
++    active_inference_checkpoint_path = str(registry.active_inference_checkpoint())
+     return {
+         "code": status.get("code", "idle"),
+         "label": status.get("label", "Not updating right now"),
+@@ -455,6 +473,7 @@
+         "details": status.get("details", {}),
+         "active_checkpoint_id": registry.active_checkpoint_id(),
+         "active_checkpoint_path": active_checkpoint_path,
++        "active_inference_checkpoint_path": active_inference_checkpoint_path,
+         "needs_rebase": bool(registry.data.get("needs_rebase", False)),
+         "active_learning_enabled": bool(registry.data.get("active_learning_enabled", False)),
+         "pending_jobs": registry.pending_ocr_work(),
+@@ -1249,6 +1268,8 @@
+             shuffle_train_each_epoch=bool(recipe.shuffle_train_each_epoch),
+             freeze_batchnorm=bool(recipe.freeze_batchnorm),
+             update_retention=float(recipe.update_retention),
++            average_iterates_from=float(recipe.average_iterates_from),
++            serve_retention=recipe.serve_retention,
+             **recipe.to_training_overrides(),
+         )
+ 
+@@ -1272,6 +1293,12 @@
+     )
+     write_profile_summary(registry.profiling_root, "ocr_fine_tune", summary)
+ 
++    # predictions use the served checkpoint when the recipe sets serve_retention; the
++    # next step still continues from the output checkpoint (model.pth)
++    served_source = getattr(fine_tune_result, "served_checkpoint", None)
++    if served_source and Path(served_source).resolve() == Path(fine_tune_result.output_checkpoint).resolve():
++        served_source = None
++    served_checkpoint_path = _keep_served_checkpoint(candidate_root, served_source, {})
+     compacted_checkpoint_path, compaction_summary = _compact_candidate_artifacts(
+         registry,
+         candidate_id,
+@@ -1282,6 +1309,7 @@
+         {
+             "candidate_id": candidate_id,
+             "checkpoint_path": compacted_checkpoint_path,
++            "inference_checkpoint_path": served_checkpoint_path,
+             "parent_checkpoint_id": job_payload.get("parent_checkpoint_id"),
+             "page_id": training_revision_ref["page_id"],
+             "revision_number": training_revision_ref["revision_number"],
+--- a/app/tests/test_ocr_recipe_revisions_unit.py
++++ b/app/tests/test_ocr_recipe_revisions_unit.py
+@@ -17,6 +17,7 @@
+ if str(REPO_ROOT) not in sys.path:
+     sys.path.insert(0, str(REPO_ROOT))
+ 
++from manuscript_ocr_registry import load_registry
+ from recognition.active_learning import choose_sibling_checkpoint, fine_tune_checkpoint_on_pages, retain_checkpoint_update
+ from recognition.active_learning_recipe import (
+     DEFAULT_OCR_ACTIVE_LEARNING_RECIPE,
+@@ -163,6 +164,34 @@
+                 choose_sibling_checkpoint(run, [], strategy="iterate_average")
+ 
+ 
++class ServedCheckpointRegistryTests(unittest.TestCase):
++    def test_recognition_uses_the_served_checkpoint_and_training_the_chain(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            tmp = Path(tmp)
++            base, chain, served = tmp / "base.pth", tmp / "model.pth", tmp / "served.pth"
++            for path in (base, chain, served):
++                torch.save({"w": torch.zeros(1)}, path)
++            registry = load_registry(tmp / "manuscript", base_checkpoint_path=base)
++            self.assertEqual(registry.active_inference_checkpoint(), registry.active_checkpoint())
++            registry.mark_candidate({"candidate_id": "step_1", "checkpoint_path": chain, "inference_checkpoint_path": served})
++            registry.promote_candidate("step_1", {"passed": True})
++            self.assertEqual(registry.active_checkpoint(), chain.resolve())
++            self.assertEqual(registry.active_inference_checkpoint(), served.resolve())
++            served.unlink()  # a missing served file falls back to the checkpoint itself
++            self.assertEqual(registry.active_inference_checkpoint(), chain.resolve())
++
++    def test_a_candidate_without_a_served_checkpoint_serves_itself(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            tmp = Path(tmp)
++            base, chain = tmp / "base.pth", tmp / "model.pth"
++            for path in (base, chain):
++                torch.save({"w": torch.zeros(1)}, path)
++            registry = load_registry(tmp / "manuscript", base_checkpoint_path=base)
++            registry.mark_candidate({"candidate_id": "step_1", "checkpoint_path": chain})
++            registry.promote_candidate("step_1", {"passed": True})
++            self.assertEqual(registry.active_inference_checkpoint(), chain.resolve())
++
++
+ class FreezeBatchNormTests(unittest.TestCase):
+     def _model(self):
+         return torch.nn.Sequential(torch.nn.Conv2d(1, 2, 3), torch.nn.BatchNorm2d(2), torch.nn.Dropout(0.1))

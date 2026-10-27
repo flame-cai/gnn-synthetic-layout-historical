@@ -370,6 +370,8 @@ class DownstreamOcrMetricTests(unittest.TestCase):
             num_iter = 60
             freeze_batchnorm = False
             update_retention = 1.0
+            average_iterates_from = 0.5
+            serve_retention = None
 
             def to_dict(self):
                 return {
@@ -409,7 +411,12 @@ class DownstreamOcrMetricTests(unittest.TestCase):
                         "history_count": len(kwargs["history_source_pages"]),
                     }
                 )
-                return SimpleNamespace(output_checkpoint=str(root / f"checkpoint_{step_index}.pth"))
+                # the served checkpoint (recipe serve_retention) differs from the one
+                # the next step continues from
+                return SimpleNamespace(
+                    output_checkpoint=str(root / f"checkpoint_{step_index}.pth"),
+                    served_checkpoint=str(root / f"served_{step_index}.pth"),
+                )
 
             def fake_predict(checkpoint, test_pages, output_root, **kwargs):
                 output = Path(output_root)
@@ -459,7 +466,7 @@ class DownstreamOcrMetricTests(unittest.TestCase):
             self.assertEqual([call["history_count"] for call in train_calls], [0, 1, 2])
             self.assertEqual(Path(train_calls[1]["base_checkpoint"]).name, "checkpoint_1.pth")
             self.assertEqual(Path(train_calls[2]["base_checkpoint"]).name, "checkpoint_2.pth")
-            self.assertEqual([call["checkpoint"] for call in predict_calls], ["checkpoint_1.pth", "checkpoint_3.pth"])
+            self.assertEqual([call["checkpoint"] for call in predict_calls], ["served_1.pth", "served_3.pth"])
             self.assertEqual(set(prediction_dirs), {"annotation_tool_gt_layout_ft_1", "annotation_tool_gt_layout_ft_3"})
 
     def test_finetuning_ladder_reuses_checkpoints_across_test_layout_conditions(self):
@@ -477,6 +484,8 @@ class DownstreamOcrMetricTests(unittest.TestCase):
             num_iter = 60
             freeze_batchnorm = False
             update_retention = 1.0
+            average_iterates_from = 0.5
+            serve_retention = None
 
             def to_dict(self):
                 return {"width_policy": self.width_policy}
@@ -603,6 +612,8 @@ class DownstreamOcrMetricTests(unittest.TestCase):
             num_iter = 60
             freeze_batchnorm = False
             update_retention = 1.0
+            average_iterates_from = 0.5
+            serve_retention = None
 
             def to_dict(self):
                 return {"width_policy": self.width_policy}

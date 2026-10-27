@@ -80,6 +80,7 @@ experiments/downstream_ocr/results/*
 !experiments/downstream_ocr/results/oct2026_improved_recipe_1/
 !experiments/downstream_ocr/results/oct2026_improved_recipe_2/
 !experiments/downstream_ocr/results/oct2026_improved_recipe_3/
+!experiments/downstream_ocr/results/oct2026_improved_recipe_4/
 # the compiled preview of all outputs is regenerated from the .tex files
 experiments/downstream_ocr/figures/*.pdf
 !experiments/ocr_recipe_iterations/

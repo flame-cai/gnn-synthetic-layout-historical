@@ -33,6 +33,7 @@ RECIPE_BUNDLES = [
     ("improved_recipe_1", "Improved recipe 1", RESULTS / "oct2026_improved_recipe_1"),
     ("improved_recipe_2", "Improved recipe 2", RESULTS / "oct2026_improved_recipe_2"),
     ("improved_recipe_3", "Improved recipe 3", RESULTS / "oct2026_improved_recipe_3"),
+    ("improved_recipe_4", "Improved recipe 4", RESULTS / "oct2026_improved_recipe_4"),
 ]
 # only recipes whose bundle has been collected: a recipe still running is left out
 RECIPE_BUNDLES = [entry for entry in RECIPE_BUNDLES if (entry[2] / "manifest.json").exists()]
@@ -43,6 +44,8 @@ RECIPE_CHANGES = {
                          " fine-tuning step keeps 75\\% of its weight change",
     "improved_recipe_2": "each page step trains for 180 iterations instead of 60",
     "improved_recipe_3": "the learning rate is 0.4 instead of 0.2",
+    "improved_recipe_4": "each page step trains for 360 iterations and keeps the mean of its second half's"
+                         " iterates, and predictions use half of the newest step's weight change",
 }
 
 # Panel and row titles. Purely presentational: edit freely and re-render.
@@ -467,7 +470,7 @@ def figure2(bundle: Path = BUNDLE, *, intervals: bool = False, label_side: str =
 
 
 RECIPE_TITLES = {key: title for key, title, _ in RECIPE_BUNDLES}
-_WORDS_ITER = {1: "one iteration", 2: "two iterations", 3: "three iterations", 4: "four iterations"}
+_WORDS_ITER = {1: "one iteration", 2: "two iterations", 3: "three iterations", 4: "four iterations", 5: "five iterations"}
 
 
 def _recipe_name(bundle: Path) -> str:

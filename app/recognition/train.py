@@ -119,6 +119,30 @@ def _train_mode(model, opt):
                 module.eval()
 
 
+class IterateAverage:
+    """Running sum of a model's state at chosen iterations; mean() is their average.
+
+    Floating-point tensors are averaged; integer buffers (BatchNorm's
+    num_batches_tracked) are those of the latest state added.
+    """
+
+    def __init__(self):
+        self.total = None
+        self.count = 0
+
+    def add(self, state_dict) -> None:
+        state = {key: value.detach().clone() for key, value in state_dict.items()}
+        self.total = state if self.total is None else {
+            key: self.total[key] + value if value.is_floating_point() else value for key, value in state.items()
+        }
+        self.count += 1
+
+    def mean(self) -> dict:
+        if not self.count:
+            raise ValueError("No iterate was added to the average.")
+        return {key: value / self.count if value.is_floating_point() else value for key, value in self.total.items()}
+
+
 def train(opt):
     device = get_device()
     experiment_dir = _prepare_options(opt)
@@ -227,6 +251,10 @@ def train(opt):
     best_accuracy = -1.0
     best_norm_ed = -1.0
     iteration = start_iter
+    # With average_iterates_from set, the iterates at the validation checks after that
+    # fraction of num_iter are averaged into iterate_average.pth.
+    average_iterates_from = getattr(opt, "average_iterates_from", None)
+    iterate_average = IterateAverage() if average_iterates_from is not None else None
 
     train_log_path = experiment_dir / "log_train.txt"
     while True:
@@ -273,6 +301,8 @@ def train(opt):
                         infer_time,
                         length_of_data,
                     ) = validation(model, criterion, valid_loader, converter, opt)
+                if iterate_average is not None and iteration + 1 > float(average_iterates_from) * opt.num_iter:
+                    iterate_average.add(model.state_dict())
                 _train_mode(model, opt)
 
                 loss_log = (
@@ -320,7 +350,13 @@ def train(opt):
 
         if (iteration + 1) == opt.num_iter:
             print("end the training")
+            iterate_average_path = None
+            if iterate_average is not None:
+                iterate_average_path = experiment_dir / "iterate_average.pth"
+                torch.save(iterate_average.mean(), iterate_average_path)
             return {
+                "iterate_average_path": str(iterate_average_path.resolve()) if iterate_average_path else None,
+                "averaged_iterate_count": iterate_average.count if iterate_average is not None else 0,
                 "best_accuracy": best_accuracy,
                 "best_norm_ED": best_norm_ed,
                 "last_iteration": iteration + 1,
