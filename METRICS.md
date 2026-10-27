@@ -18,11 +18,14 @@ to score the multi-modal LLM baselines shipped in
 
 ## What Is Committed
 
-The rest of `experiments/` stays untracked (see `.gitignore`). Only the
-evaluation code is committed, which is the import closure of
-`experiments/downstream_ocr/metrics.py`. The one other exception is data, not
-code: the October 2026 run's specification (`OCTOBER_2026_RUN.md`) and its frozen
-results bundle (`results/oct2026/`).
+The evaluation code below is the import closure of
+`experiments/downstream_ocr/metrics.py`. Since 2026-10-27 the whole downstream-OCR
+harness around it is committed too (runners, CLI, VLM acquisition and cache,
+reporting, tests, configs, `scripts/`, the documents such as
+`OCTOBER_2026_RUN.md`, the rendered figure and table `.tex` files, and the frozen
+results bundles `results/oct2026*/`), as is `experiments/ocr_recipe_iterations/` (the
+LLM + verifier recipe iterations). The other folders of `experiments/` and all run
+outputs (`app/tests/logs/`) stay untracked (see `.gitignore`).
 
 | Path under `experiments/downstream_ocr/` | Role |
 | --- | --- |
