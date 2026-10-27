@@ -14,6 +14,21 @@ paper outputs (`experiments/downstream_ocr/OCTOBER_2026_RUN.md`, "Improved recip
 | 2 | `improved_recipe_2` | 180 training iterations per page step instead of 60 | `iteration_2/README.md` |
 | 3 | `improved_recipe_3` | learning rate 0.4 instead of 0.2 | `iteration_3/README.md` |
 
+Full settings of each recipe (cumulative):
+
+| Recipe | `freeze_batchnorm` | `update_retention` | `num_iter` | `lr` |
+| --- | --- | --- | ---: | ---: |
+| `current_recipe` | False | 1.0 | 60 | 0.2 |
+| `improved_recipe_1` | **True** | **0.75** | 60 | 0.2 |
+| `improved_recipe_2` | True | 0.75 | **180** | 0.2 |
+| `improved_recipe_3` | True | 0.75 | 180 | **0.4** |
+
+Bold marks what each recipe changed. Everything else is the same in all four (the GUI
+runtime recipe: Adadelta, batch size 1, 10 history lines replayed per step, `best_norm_ED`
+checkpoint, `batch_max_pad` width policy, no augmentation); the code is the source of
+truth (`app/recognition/active_learning_recipe.py`, `OCR_RECIPE_REVISIONS`, applied on top
+of `app/ocr_active_learning_runtime._runtime_recipe()`).
+
 ## Shared tools
 
 - `run.py --iteration N --variant V --manuscript M [--tag ext24|ladder3] [--depths ...]

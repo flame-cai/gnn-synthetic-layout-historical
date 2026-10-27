@@ -627,6 +627,30 @@ parent + 0.75 x (fine-tuned - parent)). It is a named option, selected in the ha
 until explicitly adopted (user decision 2026-10-26). Unit tests:
 `app/tests/test_ocr_recipe_revisions_unit.py`.
 
+**Later recipes (added 2026-10-27).** The same LLM + verifier loop was run twice more,
+each time starting from the newest accepted recipe, under a protocol fixed before its
+results (`experiments/ocr_recipe_iterations/README.md`): `improved_recipe_2` is
+`improved_recipe_1` with 180 training iterations per page step instead of 60, and
+`improved_recipe_3` is `improved_recipe_2` with learning rate 0.4 instead of 0.2. Each
+was rerun through the harness (Experiment A and B joint runs), collected into
+`results/oct2026_improved_recipe_<n>/`, and added to Figure 3; Figures 1-2 and Tables 1-3
+always show the newest accepted recipe, now `improved_recipe_3`. Their results are in the
+[Run record](#run-record) and in `experiments/ocr_recipe_iterations/iteration_2/` and
+`iteration_3/`. Full settings:
+
+| Recipe | `freeze_batchnorm` | `update_retention` | `num_iter` | `lr` |
+| --- | --- | --- | ---: | ---: |
+| `current_recipe` | False | 1.0 | 60 | 0.2 |
+| `improved_recipe_1` | **True** | **0.75** | 60 | 0.2 |
+| `improved_recipe_2` | True | 0.75 | **180** | 0.2 |
+| `improved_recipe_3` | True | 0.75 | 180 | **0.4** |
+
+Bold marks what each recipe changed. Everything else is the same in all four (the GUI
+runtime recipe: Adadelta, batch size 1, 10 history lines replayed per step, `best_norm_ED`
+checkpoint, `batch_max_pad` width policy, no augmentation); the code is the source of
+truth (`app/recognition/active_learning_recipe.py`, `OCR_RECIPE_REVISIONS`, applied on top
+of `app/ocr_active_learning_runtime._runtime_recipe()`).
+
 **Evidence and its limits** (investigation, OCR fine-tuning with human layout):
 pooled over all 77 pages the improved recipe lowers Page CER by a further 0.0065, 0.0083
 and 0.0073 at 1, 2 and 3 pages (paired page-clustered bootstrap, p < 0.0001 each), never
