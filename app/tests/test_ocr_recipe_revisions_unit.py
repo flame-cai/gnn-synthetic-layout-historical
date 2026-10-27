@@ -45,6 +45,21 @@ class OcrRecipeRevisionTests(unittest.TestCase):
         self.assertEqual(changed, {"freeze_batchnorm", "update_retention"})
         self.assertEqual(set(OCR_RECIPE_REVISIONS["improved_recipe_1"]), changed)
 
+    def test_improved_recipe_2_is_recipe_1_with_more_iterations(self):
+        recipe = replace(DEFAULT_OCR_ACTIVE_LEARNING_RECIPE, sibling_checkpoint_strategy="best_norm_ed")
+        one = apply_ocr_recipe_revision(recipe, "improved_recipe_1")
+        two = apply_ocr_recipe_revision(recipe, "improved_recipe_2")
+        changed = {k for k, v in two.to_dict().items() if one.to_dict()[k] != v}
+        self.assertEqual(changed, {"num_iter"})
+        self.assertEqual(two.num_iter, 180)
+
+    def test_improved_recipe_3_is_recipe_2_with_a_larger_learning_rate(self):
+        recipe = replace(DEFAULT_OCR_ACTIVE_LEARNING_RECIPE, sibling_checkpoint_strategy="best_norm_ed")
+        two = apply_ocr_recipe_revision(recipe, "improved_recipe_2")
+        three = apply_ocr_recipe_revision(recipe, "improved_recipe_3")
+        self.assertEqual({k for k, v in three.to_dict().items() if two.to_dict()[k] != v}, {"lr"})
+        self.assertEqual(three.lr, 0.4)
+
     def test_unknown_revision_and_bad_retention_are_refused(self):
         with self.assertRaisesRegex(ValueError, "Unknown OCR recipe revision"):
             apply_ocr_recipe_revision(DEFAULT_OCR_ACTIVE_LEARNING_RECIPE, "improved_recipe_0")

@@ -95,6 +95,8 @@ experiments/downstream_ocr/tests/*
 experiments/downstream_ocr/results/*
 !experiments/downstream_ocr/results/oct2026/
 !experiments/downstream_ocr/results/oct2026_improved_recipe_1/
+!experiments/downstream_ocr/results/oct2026_improved_recipe_2/
+!experiments/downstream_ocr/results/oct2026_improved_recipe_3/
 newar_sanskrit_dataset/*
 
 # Legacy text-only manuscript annotations, and the conversion of them into the

@@ -1,0 +1,138 @@
+{
+  "experiment_A": {
+    "circular_layout": {
+      "experiment": "A",
+      "chosen": "claude_e2e",
+      "chosen_label": "Claude",
+      "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
+      "candidates": {
+        "claude_e2e": {
+          "label": "Claude",
+          "textedit_all_page_avg": 0.5328444086579629,
+          "micro_page_cer": 0.5584184279268583,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "sarvam_e2e": {
+          "label": "Sarvam Vision",
+          "textedit_all_page_avg": 0.5444551757731027,
+          "micro_page_cer": 0.5997981477083828,
+          "page_cer_from_output_order": true,
+          "failed_slot_count": 0
+        }
+      }
+    },
+    "dense_layout": {
+      "experiment": "A",
+      "chosen": "claude_e2e",
+      "chosen_label": "Claude",
+      "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
+      "candidates": {
+        "claude_e2e": {
+          "label": "Claude",
+          "textedit_all_page_avg": 0.4144878806794726,
+          "micro_page_cer": 0.4656527335546372,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "sarvam_e2e": {
+          "label": "Sarvam Vision",
+          "textedit_all_page_avg": 0.4261848031704648,
+          "micro_page_cer": 0.6484316780705914,
+          "page_cer_from_output_order": true,
+          "failed_slot_count": 2
+        }
+      }
+    },
+    "dvadasha_mahavakyartha_vicara": {
+      "experiment": "A",
+      "chosen": "claude_e2e",
+      "chosen_label": "Claude",
+      "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
+      "candidates": {
+        "claude_e2e": {
+          "label": "Claude",
+          "textedit_all_page_avg": 0.16357950629095713,
+          "micro_page_cer": 0.22850459631400943,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "sarvam_e2e": {
+          "label": "Sarvam Vision",
+          "textedit_all_page_avg": 0.17844540681187368,
+          "micro_page_cer": 0.2533336313115511,
+          "page_cer_from_output_order": true,
+          "failed_slot_count": 0
+        }
+      }
+    },
+    "mahavakyartha": {
+      "experiment": "A",
+      "chosen": "sarvam_e2e",
+      "chosen_label": "Sarvam Vision",
+      "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
+      "candidates": {
+        "claude_e2e": {
+          "label": "Claude",
+          "textedit_all_page_avg": 0.15103317303344033,
+          "micro_page_cer": 0.2663901254552813,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "sarvam_e2e": {
+          "label": "Sarvam Vision",
+          "textedit_all_page_avg": 0.11271874867007499,
+          "micro_page_cer": 0.22526305139619587,
+          "page_cer_from_output_order": true,
+          "failed_slot_count": 0
+        }
+      }
+    },
+    "moderate_layout": {
+      "experiment": "A",
+      "chosen": "sarvam_e2e",
+      "chosen_label": "Sarvam Vision",
+      "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
+      "candidates": {
+        "claude_e2e": {
+          "label": "Claude",
+          "textedit_all_page_avg": 0.30162620353786573,
+          "micro_page_cer": 0.3706270169672732,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "sarvam_e2e": {
+          "label": "Sarvam Vision",
+          "textedit_all_page_avg": 0.29353657941030553,
+          "micro_page_cer": 0.35714427131798293,
+          "page_cer_from_output_order": true,
+          "failed_slot_count": 0
+        }
+      }
+    }
+  },
+  "experiment_B": {
+    "dvadasha_mahavakyartha_vicara": {
+      "experiment": "B",
+      "chosen": "claude_e2e",
+      "chosen_label": "Claude",
+      "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
+      "candidates": {
+        "claude_e2e": {
+          "label": "Claude",
+          "textedit_all_page_avg": 0.1572340895986764,
+          "micro_page_cer": 0.21822970273052006,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "sarvam_e2e": {
+          "label": "Sarvam Vision",
+          "textedit_all_page_avg": 0.1813014507882225,
+          "micro_page_cer": 0.2532239510807047,
+          "page_cer_from_output_order": true,
+          "failed_slot_count": 0
+        }
+      }
+    }
+  }
+}

@@ -71,11 +71,17 @@ def get_default_ocr_active_learning_recipe() -> OcrActiveLearningRecipe:
 # recipe in use (the GUI runtime recipe, for the experiment harness). Each later
 # revision is meant to do better than the one before it; none is the production
 # default until explicitly adopted. improved_recipe_1 comes from
-# experiments/ocr_ft1_investigation (2026-10-26): one corrected page made the
+# experiments/ocr_recipe_iterations (2026-10-26): one corrected page made the
 # current recipe worse on low-error manuscripts.
 OCR_RECIPE_REVISIONS = {
     "current_recipe": {},
     "improved_recipe_1": {"freeze_batchnorm": True, "update_retention": 0.75},
+    # iteration 2 (experiments/ocr_recipe_iterations/iteration_2, 2026-10-27): with the
+    # update stabilised, each page step was under-trained; 180 iterations instead of 60
+    "improved_recipe_2": {"freeze_batchnorm": True, "update_retention": 0.75, "num_iter": 180},
+    # iteration 3 (experiments/ocr_recipe_iterations/iteration_3, 2026-10-27): at 180
+    # iterations a larger learning rate helped where more iterations no longer did
+    "improved_recipe_3": {"freeze_batchnorm": True, "update_retention": 0.75, "num_iter": 180, "lr": 0.4},
 }
 
 
