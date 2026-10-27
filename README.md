@@ -56,6 +56,7 @@ To quantify 'Inference Speed' and 'Inference Speed' we can time the relevent mea
 As of now, we have used this LLM+External Verifier Combo to optimize:
 - the text-line unwrapping algorithm
 - the CNN-BiLSTM-CTC active learning hyper parameters.
+- improved recipe 1,2,3.
 But we can use this combo to modify any part of the pipeline to imporve the relevant metric which needs to be improved. For example:
 - to train a better GNN than the current pre-trained one. (for imporved accuracy, data efficiency)
 - Kernel Optimization: Change how the GPU executes the mathematical operations, without necessarily changing the model's parameters. (For improved inference and fine-tuning speed)
