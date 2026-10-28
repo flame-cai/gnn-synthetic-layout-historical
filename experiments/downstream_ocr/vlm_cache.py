@@ -4,7 +4,8 @@ import concurrent.futures
 import hashlib
 import json
 import os
-import shutil
+import re
+import xml.etree.ElementTree as ET
 import threading
 import time
 from dataclasses import asdict
@@ -22,7 +23,15 @@ from .adapter import (
     provider_output_to_pagexml,
     vlm_json_to_pagexml,
 )
-from .pagexml import empty_page_like, load_pagexml, write_pagexml
+from .pagexml import (
+    empty_page_like,
+    first_child,
+    iter_children,
+    iter_descendants,
+    load_pagexml,
+    tag_namespace,
+    write_pagexml,
+)
 from .splits import IMAGE_EXTENSIONS, Fold, ManuscriptPaths, default_manuscript_paths, discover_page_ids
 from .vlm_providers import (
     VlmProviderResponse,
@@ -41,6 +50,13 @@ DEFAULT_PAGE_WORKERS = 4
 DEFAULT_REQUEST_SPACING_SECONDS = 0.25
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_RETRY_BASE_DELAY_SECONDS = 1.0
+# VLM transcriptions follow modern editorial word division, while the ground truth, like
+# the manuscripts, writes words together (on dvadasha 8 spaces inside lines across 31
+# pages against Gemini's 1,477). Before scoring, the whitespace inside each predicted line
+# is removed, so Page CER compares readings rather than word division (TextEdit ignores
+# whitespace anyway). The cache keeps each model's raw output; only the copy a run scores
+# is normalized.
+VLM_TEXT_NORMALIZATION = "remove_whitespace_within_lines"
 
 
 class VlmCacheError(RuntimeError):
@@ -643,6 +659,27 @@ def validate_vlm_cache(
     return manifest
 
 
+def normalize_vlm_line_text(text: str | None) -> str:
+    """A VLM TextLine's transcription in the ground truth's convention: no whitespace."""
+    return re.sub(r"\s+", "", text or "")
+
+
+def _write_normalized_prediction(source: Path, output: Path) -> None:
+    """Copy a cached prediction PAGE-XML with every TextLine's text normalized
+    (normalize_vlm_line_text); geometry and structure are unchanged."""
+    tree = ET.parse(source)
+    root = tree.getroot()
+    namespace = tag_namespace(root.tag)
+    if namespace:
+        ET.register_namespace("", namespace)
+    for textline in iter_descendants(root, "TextLine"):
+        for text_equiv in iter_children(textline, "TextEquiv"):
+            unicode_elem = first_child(text_equiv, "Unicode")
+            if unicode_elem is not None and unicode_elem.text:
+                unicode_elem.text = normalize_vlm_line_text(unicode_elem.text)
+    tree.write(output, encoding="UTF-8", xml_declaration=True)
+
+
 def materialize_cached_fold(
     *,
     paths: ManuscriptPaths,
@@ -664,7 +701,7 @@ def materialize_cached_fold(
     for page_id in fold.test_page_ids:
         page_dir = source / "pages" / page_id
         result = json.loads((page_dir / "result.json").read_text(encoding="utf-8"))
-        shutil.copy2(page_dir / "prediction.xml", output_dir / f"{page_id}.xml")
+        _write_normalized_prediction(page_dir / "prediction.xml", output_dir / f"{page_id}.xml")
         statuses[page_id] = str(result["status"])
     cache_metadata = {
         "cache_manifest_path": str((source / "manifest.json").resolve()),
@@ -673,6 +710,7 @@ def materialize_cached_fold(
         "prompt_sha256": manifest["prompt_sha256"],
         "page_count": manifest["page_count"],
         "pagexml_drift_allowed": allow_pagexml_drift,
+        "text_normalization": VLM_TEXT_NORMALIZATION,
     }
     return output_dir, statuses, cache_metadata
 

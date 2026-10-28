@@ -92,10 +92,19 @@ METRICS = {
     "textedit_all_page_avg": "TextEdit",
 }
 TABLE1_METRICS = {
-    "micro_page_cer": "Page CER",
     "textedit_all_page_avg": "TextEdit",
-    "devanagari_textedit_all_page_avg": "Relaxed TextEdit",
+    "micro_page_cer": "Page-CER",
 }
+# Table 1's model rows and names, and its decimals (the paper's earlier VLM table: two;
+# the other tables keep --decimals).
+TABLE1_VLM_ORDER = ("claude_e2e", "gemini_e2e", "openai_e2e", "sarvam_e2e")
+VLM_TABLE_NAMES = {
+    "gemini_e2e": "Gemini 4 Argon",
+    "openai_e2e": "GPT 6.1 Sol",
+    "claude_e2e": "Claude Sonnet 5.5",
+    "sarvam_e2e": "Sarvam Vision",
+}
+TABLE1_DECIMALS = 2
 VLM_LABELS = {
     "gemini_e2e": "Gemini",
     "openai_e2e": "ChatGPT",
@@ -110,6 +119,12 @@ VLM_MODELS = {
 }
 VLM_ORDER = tuple(VLM_LABELS)
 OUTPUT_ORDER_PAGE_CER = {"sarvam_e2e"}
+# The harness scores VLM transcriptions without the whitespace inside each line
+# (vlm_cache.VLM_TEXT_NORMALIZATION); captions say so.
+VLM_NORMALIZATION_NOTE = (
+    "Its transcription is scored with the spaces inside each line removed, as the ground truth, "
+    "like the manuscripts, writes words together."
+)
 SARVAM_NOTE = (
     "$^{*}$\\,For Sarvam Vision, Page CER is computed by treating the model's emitted HTML "
     "text-line order as the reading order, as Sarvam does not provide text-line-level "
@@ -407,7 +422,8 @@ def _vlm_caption(best: dict, manuscripts, experiment_note: str) -> str:
         f"\nThe dashed vermillion level is the best of the off-the-shelf VLMs evaluated "
         f"({', '.join(VLM_LABELS[c] for c in candidates)}), chosen per manuscript by the lowest "
         f"TextEdit over {experiment_note}, with a page the API never returned scored as empty "
-        f"output; it is not fine-tuned and is given the page image only ({names})."
+        f"output; it is not fine-tuned and is given the page image only ({names}). "
+        f"{VLM_NORMALIZATION_NOTE}"
     )
     if any(m in OUTPUT_ORDER_PAGE_CER for m in shown):
         note += "\n" + SARVAM_NOTE
@@ -779,67 +795,94 @@ def cell(row: dict | None, decimals: int = 3, mark: str = "") -> str:
     )
 
 
-def table1(bundle: Path = BUNDLE, decimals: int = 3) -> str:
+def _table1_value(row: dict, decimals: int, best: bool, mark: str) -> str:
+    """One Table 1 entry: value then its 95% interval, bold when it is the manuscript's best."""
+    f = f"{{:.{decimals}f}}"
+    text = f"{f.format(row['value'])}\\,[{f.format(row['ci_lower'])},\\,{f.format(row['ci_upper'])}]"
+    return (f"\\textbf{{{text}}}" if best else f"${text}$") + mark
+
+
+def _table1_name(manuscript_id: str) -> str:
+    parts = TABLE_ROW_NAME.get(manuscript_id, DISPLAY[manuscript_id]).split("\\\\")
+    if len(parts) == 1:
+        return f"\\texttt{{{parts[0]}}}"
+    return "\\makecell[l]{" + "\\\\".join(f"\\texttt{{{part}}}" for part in parts) + "}"
+
+
+def table1(bundle: Path = BUNDLE, decimals: int = TABLE1_DECIMALS) -> str:
+    """Table 1: each VLM on each manuscript, grouped by layout difficulty (no pooled rows)."""
     rows = load("table1_vlm_results", bundle)
     lookup = {(r["pool"], r["series"], r["metric"]): r for r in rows}
-    vlms = [m for m in VLM_ORDER if any(r["series"] == m for r in rows)]
+    vlms = [m for m in TABLE1_VLM_ORDER if any(r["series"] == m for r in rows)]
     page_counts = _page_counts(bundle)
-    body = []
-    blocks = [(title, list(ms) + [f"pooled_{key}"]) for key, title, ms in groups(bundle)] + [(None, ["pooled_all"])]
-    pool_names = {"pooled_easy": "Pooled Easy", "pooled_hard": "Pooled Hard", "pooled_all": "All five"}
-    for block_title, pools in blocks:
-        if block_title:
-            body.append(f"\\multicolumn{{{3 + len(TABLE1_METRICS)}}}{{@{{}}l}}{{\\textbf{{{block_title}}}}} \\\\")
-        for pool in pools:
-            present = [m for m in vlms if (pool, m, "micro_page_cer") in lookup]
+    body, failures = [], []
+    for _, block_title, manuscripts in groups(bundle):
+        body += ["\\midrule", f"\\multicolumn{{{2 + len(TABLE1_METRICS)}}}{{@{{}}l}}{{\\textbf{{{block_title}}}}} \\\\"]
+        for manuscript_id in manuscripts:
+            present = [m for m in vlms if all((manuscript_id, m, metric) in lookup for metric in TABLE1_METRICS)]
             if not present:
                 continue
-            name = pool_names.get(pool) or row_name(pool)
+            best = {metric: min(lookup[(manuscript_id, m, metric)]["value"] for m in present) for metric in TABLE1_METRICS}
+            body += ["\\midrule", f"% {DISPLAY[manuscript_id]}"]
             for i, method_id in enumerate(present):
-                first = lookup[(pool, method_id, "micro_page_cer")]
-                lead = f"\\multirow{{{len(present)}}}{{*}}{{{name}}}" if i == 0 else ""
-                cells = []
+                lead = f"\\multirow{{{len(present)}}}{{*}}{{{_table1_name(manuscript_id)}}}" if i == 0 else ""
+                values = []
                 for metric in TABLE1_METRICS:
-                    star = "^{*}" if metric == "micro_page_cer" and method_id in OUTPUT_ORDER_PAGE_CER else ""
-                    cells.append(cell(lookup.get((pool, method_id, metric)), decimals, mark=star))
-                failed = len(first["failed_page_ids"])
-                total = page_counts.get(pool, "")
-                body.append(f"{lead} & {VLM_LABELS[method_id]} & " + " & ".join(cells) + f" & {failed}/{total} \\\\")
-            # a rule after each pooled row closes its block; space between manuscripts
-            body.append("\\midrule" if pool.startswith("pooled") else "\\addlinespace[2pt]")
-    if body and body[-1] == "\\midrule":
-        body.pop()
-    metric_heads = " & ".join(
-        "\\shortstack{" + "\\\\".join(f"\\textbf{{{word}}}" for word in label.split(" ")) + " $\\downarrow$}"
-        for label in TABLE1_METRICS.values()
+                    row = lookup[(manuscript_id, method_id, metric)]
+                    star = "\\textsuperscript{*}" if metric == "micro_page_cer" and method_id in OUTPUT_ORDER_PAGE_CER else ""
+                    values.append(_table1_value(row, decimals, row["value"] == best[metric], star))
+                body.append(f"{lead} &\n\\texttt{{{VLM_TABLE_NAMES[method_id]}}} &\n" + " &\n".join(values) + " \\\\")
+                failed = len(lookup[(manuscript_id, method_id, "micro_page_cer")]["failed_page_ids"])
+                if failed:
+                    failures.append(f"{VLM_TABLE_NAMES[method_id]} on {failed} of {page_counts.get(manuscript_id, '?')} "
+                                    f"\\texttt{{{DISPLAY[manuscript_id]}}} pages")
+    heads = " &\n".join(f"\\textbf{{{label} $\\downarrow$}}" for label in TABLE1_METRICS.values())
+    models = ", ".join(f"\\texttt{{{VLM_MODELS[m]}}}" for m in vlms)
+    failed_text = (
+        "A page a model never returned in a usable form is scored as empty output ("
+        + "; ".join(failures) + ").\n" if failures else ""
     )
-    models = "; ".join(f"{VLM_LABELS[m]}: \\texttt{{{VLM_MODELS[m]}}}" for m in vlms)
     caption = (
-        "Off-the-shelf multimodal LLMs, given the page image only and not fine-tuned, on the\n"
-        "test-page slots of the five fold sets (5 folds, 3 training pages per fold; a page\n"
-        "recurs across folds). Values are followed by 95\\% bootstrap intervals over 10{,}000\n"
-        "page-clustered resamples. A page the API never returned is scored as empty output;\n"
-        "the last column counts such pages out of the manuscript's (or pool's) distinct pages.\n"
-        f"Relaxed TextEdit is the Devan\\=agar\\=\\i-relaxed variant. Models: {models}.\n"
-        "The easy-layout manuscripts' layout ground truth is human-checked GNN prediction; the\n"
-        "hard-layout manuscripts' is human-corrected. The VLMs are not given layout.\n"
-        + (SARVAM_NOTE if "sarvam_e2e" in vlms else "")
+        "Benchmarking the performance of Multi-Modal Large Language Models using the metrics TextEdit\n"
+        "and Page-CER. The models are given the page image only, without layout, and are not\n"
+        "fine-tuned; they are scored on the test-page slots of the five manuscripts' folds (5 folds,\n"
+        "3 training pages per fold; a page recurs across folds), with the API model ids "
+        f"{models}.\n"
+        "Each entry reports the metric value followed by its 95\\% confidence interval (10{,}000\n"
+        "page-clustered bootstrap resamples); the lowest value per manuscript and metric is in bold.\n"
+        "Lower values are better. The models' transcriptions are scored with the spaces inside\n"
+        "each line removed: they divide words as modern editions do, while the ground truth, like the\n"
+        "manuscripts, writes words together (TextEdit ignores spaces either way).\n" + failed_text
+        + "The easy-layout manuscripts' layout ground truth is human-checked GNN prediction; the\n"
+        "hard-layout manuscripts' is human-corrected.\n"
+        + ("For Sarvam Vision, \\textsuperscript{*} marks Page-CER computed by treating the model's\n"
+           "emitted HTML text-line order as reading order, as Sarvam does not provide text-line level\n"
+           "bounding polygons.\n" if "sarvam_e2e" in vlms else "")
     )
-    return f"""\\begin{{table*}}[t]
+    return f"""\\begin{{table*}}[htbp]
+
 \\caption{{
-{caption}
-}}
+{caption}}}
 \\label{{tab:oct2026_vlm_results}}
+
 \\centering
 \\small
-\\setlength{{\\tabcolsep}}{{4pt}}
-\\begin{{tabular}}{{@{{}}ll{'c' * len(TABLE1_METRICS)}c@{{}}}}
+\\setlength{{\\tabcolsep}}{{6pt}}
+\\renewcommand{{\\arraystretch}}{{1.15}}
+
+\\resizebox{{\\textwidth}}{{!}}{{%
+\\begin{{tabular}}{{@{{}}ll{'c' * len(TABLE1_METRICS)}@{{}}}}
 \\toprule
-\\textbf{{Manuscript}} & \\textbf{{Model}} & {metric_heads} & \\textbf{{Failed}} \\\\
-\\midrule
+
+\\textbf{{Manuscript}} &
+\\textbf{{Multi-Modal LLM}} &
+{heads} \\\\
+
 {chr(10).join(body)}
+
 \\bottomrule
-\\end{{tabular}}
+\\end{{tabular}}%
+}}
 \\end{{table*}}
 """
 
@@ -1046,15 +1089,16 @@ def write_figures(output_dir: Path, bundle: Path = BUNDLE, *, intervals: bool = 
 
 def write_tables(output_dir: Path, bundle: Path = BUNDLE, *, decimals: int = 3) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
-    targets = {"oct2026_vlm_results": ("table1_vlm_results", table1),
-               "oct2026_finetuning_by_layout": ("figure1_finetuning_by_layout", table2),
-               "oct2026_extended_finetuning_dvadasha": ("figure2_extended_dvadasha", table3)}
-    for stem, (source, render) in targets.items():
+    # Table 1 keeps its own decimals (TABLE1_DECIMALS)
+    targets = {"oct2026_vlm_results": ("table1_vlm_results", table1, TABLE1_DECIMALS),
+               "oct2026_finetuning_by_layout": ("figure1_finetuning_by_layout", table2, decimals),
+               "oct2026_extended_finetuning_dvadasha": ("figure2_extended_dvadasha", table3, decimals)}
+    for stem, (source, render, places) in targets.items():
         if not (bundle / f"{source}.json").exists():
             print(f"skipped {stem}: {source}.json not in the bundle yet")
             continue
         path = output_dir / f"{stem}.tex"
-        path.write_text(table_header(bundle) + render(bundle, decimals=decimals), encoding="utf-8")
+        path.write_text(table_header(bundle) + render(bundle, decimals=places), encoding="utf-8")
         print(f"wrote {path}")
     recipes = _recipe_bundles(bundle)
     if all((path / "figure2_extended_dvadasha.json").exists() for _, _, path in recipes):

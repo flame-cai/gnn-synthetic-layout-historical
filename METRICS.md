@@ -218,6 +218,12 @@ can pass `page_cer_predicted_lines_in_output_order=True` to keep the
 prediction's XML line order instead. The harness does this for `sarvam_e2e`.
 The ground truth is still ordered geometrically.
 
+The metric is the same for every method. What the harness feeds it for the
+off-the-shelf VLMs is normalized first: since 2026-10-28 the October harness
+removes the whitespace inside each VLM line before scoring
+(`vlm_cache.normalize_vlm_line_text`), because the VLMs divide words while the
+ground truth writes them together; see `OCTOBER_2026_RUN.md`, step 3.1.
+
 Aggregates: `micro_page_cer` (Σ distances / Σ ground-truth characters, the
 headline figure), `mean_page_cer` and `median_page_cer`.
 

@@ -398,7 +398,9 @@ After one corrected page, recipe 6 reads better than the original recipe did aft
 (0.0788 against 0.0836); after 24 pages its error is 28% lower than the original recipe's
 (0.0496 against 0.0692). The
 best off-the-shelf multimodal LLM, given the page image only, is Gemini (`gemini-4-argon`)
-at 0.116 Page CER on these pages.
+at 0.064 Page CER on these pages (its transcription scored with the spaces inside each line
+removed, as the ground truth writes words together): recipes 5 and 6 read better than it
+from between 4 and 8 corrected pages on.
 
 Typical step times in the 24-page paper runs (a shared RTX 6000 Ada; the first number at
 the first page, the last at 24 pages): original 15-40 s; recipe 1 14-74 s; recipe 2

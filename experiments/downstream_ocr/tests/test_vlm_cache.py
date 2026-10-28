@@ -385,6 +385,46 @@ class VlmCacheTests(unittest.TestCase):
             self.assertEqual(load_pagexml(prediction_dir / "p1.xml").page_id, "p1")
             self.assertEqual(metadata["provider"]["model_id"], "gpt-6.1-sol")
 
+    def test_a_run_scores_the_transcription_without_whitespace_and_the_cache_keeps_it(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            manuscript = _make_manuscript(root)
+            cache_root = root / "cache"
+            line = {"id": "l0", "box_2d": [100, 100, 300, 900], "text": "नमः  शिवाय ।\tइति"}
+
+            def fake_invoke(spec, **kwargs):
+                return VlmProviderResponse(
+                    raw_text=json.dumps({"status": "success", "regions": [{"id": "r0", "lines": [line]}]}),
+                    input_tokens=10,
+                    output_tokens=4,
+                    total_tokens=14,
+                )
+
+            with patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"}):
+                acquire_manuscript_provider(
+                    manuscript_root=manuscript,
+                    cache_root=cache_root,
+                    provider_id="openai",
+                    env_path=root / ".env",
+                    page_workers=1,
+                    request_spacing_seconds=0,
+                    max_retries=0,
+                    invoke=fake_invoke,
+                )
+            prediction_dir, _, metadata = materialize_cached_fold(
+                paths=default_manuscript_paths(manuscript),
+                fold=Fold("fold_1", train_page_ids=(), test_page_ids=("p1",)),
+                cache_root=cache_root,
+                method_id="openai_e2e",
+                output_dir=root / "run" / "predictions",
+            )
+            scored = load_pagexml(prediction_dir / "p1.xml")
+            cached = load_pagexml(cache_root / "manuscript" / "openai_e2e" / "pages" / "p1" / "prediction.xml")
+            self.assertEqual([l.text for l in scored.lines], ["नमःशिवाय।इति"])
+            self.assertEqual([l.text for l in cached.lines], ["नमः  शिवाय ।\tइति"])
+            self.assertEqual([l.points for l in scored.lines], [l.points for l in cached.lines])
+            self.assertEqual(metadata["text_normalization"], "remove_whitespace_within_lines")
+
     def test_terminal_failure_is_not_paid_for_again(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)

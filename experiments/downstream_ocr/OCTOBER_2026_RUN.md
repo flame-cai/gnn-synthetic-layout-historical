@@ -307,7 +307,15 @@ manuscripts, `--max-retries 3`, `--timeout-seconds 600`:
    `cli run-methods ... --output-root app/tests/logs/oct2026_joint_5fold
    --vlm-predictions-root app/tests/logs/oct2026_vlm_cache --method-id gemini_e2e
    --method-id claude_e2e --method-id sarvam_e2e`. The existing `folds.json` files are
-   reused; local results stay in place; reports are rebuilt.
+   reused; local results stay in place; reports are rebuilt. Since 2026-10-28 (user
+   decision) each VLM transcription is normalized before it is scored: the whitespace
+   inside every predicted line is removed (`vlm_cache.normalize_vlm_line_text`, applied
+   by `materialize_cached_fold` to the run's copy; the cache keeps the raw output). The
+   VLMs divide words as modern editions do, while the ground truth, like the manuscripts,
+   writes words together, so without this Page CER counted word division as error
+   (Gemini on `dvadasha`: 1,477 spaces inside lines across 31 pages against the ground
+   truth's 8). The metrics are unchanged, TextEdit ignores whitespace either way, and the
+   tool's predictions are not touched.
 2. `scripts/make_ablation_tables.py` and `scripts/make_figures.py` hard-code the July
    run roots, manuscript ids and depths 0-3. Add an October run set (roots, the five
    manuscripts, layout groups, depth list), keeping July as the default so the published
@@ -337,12 +345,15 @@ Experiment B chooses on its own folds, so its best VLM may differ from Experimen
 
 ### Table 1: VLMs on all five manuscripts
 
-Rows grouped Easy layout (3 manuscripts, then pooled Easy) and Hard layout (2
-manuscripts, then pooled Hard), then all five pooled. For each VLM: Page CER, TextEdit
-and Devanāgarī-relaxed TextEdit, each with a 95% interval, plus the number of pages the
-API failed to return. Sarvam's Page CER carries an asterisk (see below). Scored over
-Experiment A's test-page slots, failed pages as empty output. File:
-`tables/oct2026_vlm_results.tex`.
+Rows grouped Easy layout and Hard layout, one block per manuscript, one row per VLM
+(Claude, Gemini, Sarvam Vision; named with their versions). For each: TextEdit and
+Page-CER, each with its 95% interval, the lowest per manuscript and metric in bold.
+Sarvam's Page CER carries an asterisk (see below). Scored over Experiment A's test-page
+slots, failed pages as empty output; the caption names the failed pages. File:
+`tables/oct2026_vlm_results.tex`. Format (user decision 2026-10-28): the layout of the
+paper's earlier VLM table (`table*`, caption above, `\resizebox` to the text width, two
+decimals), without pooled rows, the relaxed TextEdit column or a failed-pages column;
+the bundle still holds the pooled and relaxed values (`table1_vlm_results.*`).
 
 #### Sarvam Page CER
 
@@ -705,11 +716,11 @@ are identical.
   curves (including it would stretch the panel's range by more than half,
   `_vlm_far_above_curves`); otherwise the level is drawn inside a panel zoomed to 0.01
   (`_zoom_range`), since a strip above the panel would show it above recipes that beat
-  it. With Gemini as the best VLM (0.116 Page CER, 0.054 TextEdit) the axis is whole.
+  it. With Gemini as the best VLM (0.064 Page CER, 0.054 TextEdit) the axis is whole.
   Figures 1 and 2 keep one scale.
 - Tables 2, 3 and 4 hold Figures 1, 2 and 3's numbers with 95% intervals.
 - `moderate_layout` moves from the Easy to the Hard group, in Figure 1 and in Table 1's
-  pooled rows; the names Easy and Hard stay. This regrouping was decided after the
+  groups; the names Easy and Hard stay. This regrouping was decided after the
   results were read; it replaces the [Layout groups](#layout-groups) table for the paper
   outputs. Easy: `dvadasha_mahavakyartha_vicara`, `mahavakyartha` (human-checked
   layouts). Hard: `moderate_layout`, `dense_layout`, `circular_layout` (human-corrected
@@ -783,6 +794,7 @@ run-to-run noise.
 | Improved recipe 6 bundle and outputs | none | 2026-10-28 10:11 | 2026-10-28 10:11 | written | `results/oct2026_improved_recipe_6/` collected and all 7 outputs rendered by `oct2026_improved6_orchestrate` (log `_launch/improved_recipe_6_orchestrate.log`); Figure 3 with seven recipes checked visually. The recipe iterations end here (user decision 2026-10-28): iteration 7's `improved_recipe_7` is accepted by the search but left for later, with no paper runs |
 | Gemini scoring, A and B | none (CPU) | 2026-10-28 10:18 | 2026-10-28 10:20 | 0 | `gemini_e2e`, `claude_e2e`, `sarvam_e2e` into `oct2026_joint_5fold` and, with `--train-size 24`, `oct2026_ext24_joint_5fold`: the commands of step 3.1 and the B scoring (log `_launch/oct2026_score_gemini.log`) |
 | Gemini bundles and outputs | none | 2026-10-28 10:21 | 2026-10-28 10:30 | written | every bundle (`current_recipe`, `improved_recipe_1`-`6`) re-collected: each gained only its `gemini_e2e` rows (30 in Figure 1's file, 6 in Figure 2's, 24 in Table 1's) and no other value changed. Gemini (`gemini-4-argon`) is now the best VLM for every manuscript in both experiments; all five pooled, Page CER / TextEdit: Gemini 0.182 / 0.117, Claude 0.310 / 0.240, Sarvam 0.342 / 0.239; B (`dvadasha`): Gemini 0.116 / 0.054. Figure 3's axis is now broken only when the VLM level is far above every panel's curves (see [Paper outputs](#paper-outputs)); Gemini's is not, so each panel has one zoomed scale with the VLM level inside it, and recipes 5 and 6 fall below Gemini's TextEdit from 8 pages on (0.051 against 0.054). Checked visually; preview recompiled (`figures/oct2026_preview_all_outputs.pdf`) |
+| VLM whitespace normalization, re-scoring and outputs | none (CPU) | 2026-10-28 12:15 | 2026-10-28 12:25 | 0 | VLM transcriptions scored with the whitespace inside each line removed (see step 3.1; user decision after the metric investigation of 2026-10-28). `gemini_e2e`, `claude_e2e`, `sarvam_e2e` re-scored into both joint roots (log `_launch/oct2026_score_vlm_nospace.log`), every bundle re-collected: only the three VLMs' Page CER rows changed (15 in Figure 1's file, 3 in Figure 2's, 24 in Table 1's per bundle). All five pooled, Page CER: Gemini 0.182 -> 0.138, Claude 0.310 -> 0.263, Sarvam 0.342 -> 0.303 (TextEdit unchanged: 0.117, 0.240, 0.239); B (`dvadasha`): Gemini 0.116 -> 0.064. Gemini stays the best VLM everywhere (chosen by TextEdit). Figure 3: recipes 5 and 6 fall below Gemini's Page CER between 4 and 8 pages (0.068 and 0.059 against 0.064), as on TextEdit. Table 1 reformatted the same day to the paper's earlier VLM table (TextEdit and Page-CER only, no pooled rows, failed pages named in the caption). All 7 outputs re-rendered, checked visually, preview recompiled |
 
 **GPU note (2026-10-25).** At launch only GPU 2 was free: GPUs 0 and 1 were at 100% with
 another project's 600-epoch training (`w4c25_pollution`, running since 2026-10-23/24).

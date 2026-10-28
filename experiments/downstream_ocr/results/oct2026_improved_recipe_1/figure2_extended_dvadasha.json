@@ -1942,9 +1942,9 @@
       "failed_page_ids": [],
       "source": "app/tests/logs/oct2026_ext24_joint_5fold/report/summary_metrics.json",
       "metric": "micro_page_cer",
-      "value": 0.11566870497063632,
-      "ci_lower": 0.0938982075762826,
-      "ci_upper": 0.13980331434003676,
+      "value": 0.06363141006235999,
+      "ci_lower": 0.05433161435850164,
+      "ci_upper": 0.07486854282768741,
       "unique_page_count": 24
     },
     {
@@ -2062,9 +2062,9 @@
       "failed_page_ids": [],
       "source": "app/tests/logs/oct2026_ext24_joint_5fold/report/summary_metrics.json",
       "metric": "micro_page_cer",
-      "value": 0.21822970273052006,
-      "ci_lower": 0.19518281253319264,
-      "ci_upper": 0.24337209716667496,
+      "value": 0.16025912696010172,
+      "ci_lower": 0.14569500569863578,
+      "ci_upper": 0.17589765347414482,
       "unique_page_count": 24
     },
     {
@@ -2182,9 +2182,9 @@
       "failed_page_ids": [],
       "source": "app/tests/logs/oct2026_ext24_joint_5fold/report/summary_metrics.json",
       "metric": "micro_page_cer",
-      "value": 0.2532239510807047,
-      "ci_lower": 0.23189824961066924,
-      "ci_upper": 0.27617861052570114,
+      "value": 0.19591935581522069,
+      "ci_lower": 0.17762262067837498,
+      "ci_upper": 0.21752819827291942,
       "unique_page_count": 24
     },
     {
