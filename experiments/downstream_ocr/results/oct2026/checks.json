@@ -480,6 +480,13 @@
   "5_vlm_cache_completeness": [
     {
       "manuscript_id": "dvadasha_mahavakyartha_vicara",
+      "method_id": "gemini_e2e",
+      "page_count": 31,
+      "success_count": 31,
+      "failures": []
+    },
+    {
+      "manuscript_id": "dvadasha_mahavakyartha_vicara",
       "method_id": "claude_e2e",
       "page_count": 31,
       "success_count": 31,
@@ -494,6 +501,25 @@
     },
     {
       "manuscript_id": "moderate_layout",
+      "method_id": "gemini_e2e",
+      "page_count": 15,
+      "success_count": 14,
+      "failures": [
+        {
+          "page_id": "233_0016",
+          "status": "json_schema_error",
+          "error": "AdapterError: json_schema_error",
+          "attempt_statuses": [
+            "json_schema_error",
+            "json_schema_error",
+            "json_schema_error",
+            "json_schema_error"
+          ]
+        }
+      ]
+    },
+    {
+      "manuscript_id": "moderate_layout",
       "method_id": "claude_e2e",
       "page_count": 15,
       "success_count": 15,
@@ -508,6 +534,13 @@
     },
     {
       "manuscript_id": "mahavakyartha",
+      "method_id": "gemini_e2e",
+      "page_count": 15,
+      "success_count": 15,
+      "failures": []
+    },
+    {
+      "manuscript_id": "mahavakyartha",
       "method_id": "claude_e2e",
       "page_count": 15,
       "success_count": 15,
@@ -518,6 +551,13 @@
       "method_id": "sarvam_e2e",
       "page_count": 15,
       "success_count": 15,
+      "failures": []
+    },
+    {
+      "manuscript_id": "dense_layout",
+      "method_id": "gemini_e2e",
+      "page_count": 7,
+      "success_count": 7,
       "failures": []
     },
     {
@@ -545,6 +585,13 @@
           ]
         }
       ]
+    },
+    {
+      "manuscript_id": "circular_layout",
+      "method_id": "gemini_e2e",
+      "page_count": 9,
+      "success_count": 9,
+      "failures": []
     },
     {
       "manuscript_id": "circular_layout",

@@ -16,13 +16,18 @@ import numpy as np
 import torch
 
 try:
-    from .active_learning_recipe import normalize_sibling_checkpoint_strategy
+    from .active_learning_recipe import (
+        history_scaled_num_iter,
+        normalize_sibling_checkpoint_strategy,
+        validate_history_scaled_num_iter,
+    )
     from .auto_orientation import (
         IDENTITY_TRANSFORM,
         ROTATE_180_TRANSFORM,
         select_orientation_from_predictions,
         should_auto_orient_from_predictions,
     )
+    from .ctc_lm_decoder import CtcCharLmDecoder
     from .lmdb_tools import create_lmdb_dataset
     from .ocr_defaults import (
         SANSKRIT_OCR_CHARACTER_SET,
@@ -42,13 +47,18 @@ try:
     )
     from .train import train
 except ImportError:  # pragma: no cover - script execution fallback
-    from active_learning_recipe import normalize_sibling_checkpoint_strategy
+    from active_learning_recipe import (
+        history_scaled_num_iter,
+        normalize_sibling_checkpoint_strategy,
+        validate_history_scaled_num_iter,
+    )
     from auto_orientation import (
         IDENTITY_TRANSFORM,
         ROTATE_180_TRANSFORM,
         select_orientation_from_predictions,
         should_auto_orient_from_predictions,
     )
+    from ctc_lm_decoder import CtcCharLmDecoder
     from lmdb_tools import create_lmdb_dataset
     from ocr_defaults import (
         SANSKRIT_OCR_CHARACTER_SET,
@@ -129,6 +139,11 @@ class FineTuneRunResult:
     # the checkpoint predictions use: output_checkpoint, or with serve_retention the
     # parent plus that share of the update (the next step continues from output_checkpoint)
     served_checkpoint: str | None = None
+    replay_all_history: bool = False
+    newest_page_share: float | None = None
+    validate_at_checks: bool = True
+    num_iter_per_history_line: int | None = None
+    max_num_iter: int | None = None
 
 
 @dataclass
@@ -257,6 +272,8 @@ def _build_finetune_options(base_checkpoint, lmdb_root, experiment_dir, **overri
         "background_plus_rotation_variant_count": 1,
         "shuffle_train_each_epoch": True,
         "freeze_batchnorm": False,
+        "online_augmentation": "none",
+        "validate_at_checks": True,
         "Transformation": None,
         "FeatureExtraction": "ResNet",
         "SequenceModeling": "BiLSTM",
@@ -485,6 +502,7 @@ def _select_incremental_training_samples(
     history_source_pages: list[PreparedPageDataset] | None = None,
     history_sample_line_count: int = 0,
     split_seed: int = 42,
+    replay_all_history: bool = False,
 ):
     current_pages = _normalize_prepared_pages(prepared_pages)
     current_page_samples, current_skipped_samples = _collect_finetune_corpus_samples(current_pages)
@@ -504,10 +522,12 @@ def _select_incremental_training_samples(
     if history_pages:
         history_source_samples, history_skipped_samples = _collect_finetune_corpus_samples(history_pages)
 
-    requested_history_count = max(0, int(history_sample_line_count))
+    requested_history_count = len(history_source_samples) if replay_all_history else max(0, int(history_sample_line_count))
     history_sample_seed = None
     sampled_history_samples = []
-    if requested_history_count > 0 and history_source_samples:
+    if replay_all_history:
+        sampled_history_samples = list(history_source_samples)
+    elif requested_history_count > 0 and history_source_samples:
         history_sample_seed = _stable_seed(
             split_seed,
             "history_sample",
@@ -698,8 +718,12 @@ def run_checkpoint_on_prepared_pages(
     checkpoint_path: str | Path,
     prepared_pages,
     output_root: str | Path | None = None,
+    decoder_text_lines: list[str] | None = None,
     **inference_overrides,
 ):
+    """decoder_text_lines: the corrected text of the manuscript so far; when given (and not
+    empty) lines are decoded by CTC beam search with a character language model of it
+    (the recipe's "char_lm_beam" decoder) instead of greedily."""
     ordered_pages = _normalize_prepared_pages(prepared_pages)
     output_path = Path(output_root) if output_root is not None else None
     if output_path is not None:
@@ -708,6 +732,7 @@ def run_checkpoint_on_prepared_pages(
         output_path.mkdir(parents=True, exist_ok=True)
 
     model, converter, opt, device = load_inference_model(checkpoint_path, device=get_device(), **inference_overrides)
+    decoder = CtcCharLmDecoder(converter.character, decoder_text_lines) if decoder_text_lines else None
     per_page_seconds = {}
     total_start = time.perf_counter()
     per_line_predictions = []
@@ -721,7 +746,7 @@ def run_checkpoint_on_prepared_pages(
     for prepared_page in ordered_pages:
         page_start = time.perf_counter()
         test_root = Path(prepared_page.finetune_dataset_dir) / "test"
-        predictions = run_line_image_inference_from_loaded_model(test_root, model, converter, opt, device)
+        predictions = run_line_image_inference_from_loaded_model(test_root, model, converter, opt, device, decoder=decoder)
         prediction_lookup = {Path(prediction["image_path"]).name: prediction for prediction in predictions}
 
         auto_orientation_records = {
@@ -752,6 +777,7 @@ def run_checkpoint_on_prepared_pages(
                         converter,
                         opt,
                         device,
+                        decoder=decoder,
                     )
                     rotated_prediction_lookup = {
                         Path(prediction["image_path"]).name: prediction
@@ -1033,12 +1059,18 @@ def prepare_incremental_finetune_dataset(
     optimizer_name: str = "adadelta",
     history_source_pages: list[PreparedPageDataset] | None = None,
     history_sample_line_count: int = 0,
+    replay_all_history: bool = False,
+    newest_page_share: float | None = None,
     **inference_overrides,
 ):
     if oversampling_policy not in {"none", "cer_weighted"}:
         raise ValueError(f"Unsupported oversampling policy: {oversampling_policy}")
-    if augmentation_policy not in {"none", "background_only", "background_plus_rotation"}:
+    # "random_affine" and "random_affine_warp" are applied online by the training loader
+    # (dataset.RandomLineAffine); nothing extra is materialized for them
+    if augmentation_policy not in {"none", "background_only", "background_plus_rotation", "random_affine", "random_affine_warp"}:
         raise ValueError(f"Unsupported augmentation policy: {augmentation_policy}")
+    if newest_page_share is not None and not 0.0 < float(newest_page_share) < 1.0:
+        raise ValueError(f"newest_page_share must be in (0, 1) or None, got {newest_page_share}")
     optimizer_name = _normalize_optimizer_name(optimizer_name)
     background_plus_rotation_variant_count = max(0, int(background_plus_rotation_variant_count))
 
@@ -1052,6 +1084,7 @@ def prepare_incremental_finetune_dataset(
         history_source_pages=history_source_pages,
         history_sample_line_count=history_sample_line_count,
         split_seed=split_seed,
+        replay_all_history=replay_all_history,
     )
     replication_lookup = {sample["target_name"]: 1 for sample in samples}
     difficulty_scores = {}
@@ -1067,6 +1100,16 @@ def prepare_incremental_finetune_dataset(
                 replication_lookup[sample["target_name"]] = int(line_metrics["replication"])
 
     train_samples, val_samples = _split_corpus_samples(samples, validation_ratio, split_seed)
+    newest_page_copies = 1
+    if newest_page_share is not None:
+        # replicate the newest page's lines so they make up about newest_page_share of the
+        # training draws, whatever the amount of replayed history
+        newest = [sample for sample in train_samples if sample.get("sample_origin") == "current_page"]
+        history_count = len(train_samples) - len(newest)
+        share = float(newest_page_share)
+        newest_page_copies = max(1, round(share / (1.0 - share) * history_count / max(len(newest), 1)))
+        for sample in newest:
+            replication_lookup[sample["target_name"]] *= newest_page_copies
     train_materialized = _materialize_split_dataset(
         output_root,
         "train",
@@ -1105,6 +1148,9 @@ def prepare_incremental_finetune_dataset(
         "history_sample_seed": selection_metadata["history_sample_seed"],
         "history_sample_page_ids": selection_metadata["history_sample_page_ids"],
         "history_sample_line_refs": selection_metadata["history_sample_line_refs"],
+        "replay_all_history": bool(replay_all_history),
+        "newest_page_share": newest_page_share,
+        "newest_page_copies": newest_page_copies,
         "num_samples": len(samples),
         "logical_train_sample_count": len(train_samples),
         "logical_val_sample_count": len(val_samples),
@@ -1192,6 +1238,11 @@ def fine_tune_checkpoint_on_pages(
     update_retention: float = 1.0,
     average_iterates_from: float = 0.5,
     serve_retention: float | None = None,
+    replay_all_history: bool = False,
+    newest_page_share: float | None = None,
+    validate_at_checks: bool = True,
+    num_iter_per_history_line: int | None = None,
+    max_num_iter: int | None = None,
     **training_overrides,
 ):
     update_retention = float(update_retention)
@@ -1200,6 +1251,9 @@ def fine_tune_checkpoint_on_pages(
     if serve_retention is not None and not 0.0 < float(serve_retention) <= 1.0:
         raise ValueError(f"serve_retention must be in (0, 1] or None, got {serve_retention}")
     sibling_checkpoint_strategy = normalize_sibling_checkpoint_strategy(sibling_checkpoint_strategy)
+    if not validate_at_checks and sibling_checkpoint_strategy != "iterate_average":
+        raise ValueError("validate_at_checks=False needs sibling_checkpoint_strategy 'iterate_average'")
+    validate_history_scaled_num_iter(training_overrides.get("num_iter", 0), num_iter_per_history_line, max_num_iter)
     output_root = Path(output_root)
     if output_root.exists():
         shutil.rmtree(output_root)
@@ -1222,6 +1276,10 @@ def fine_tune_checkpoint_on_pages(
     training_overrides["shuffle_train_each_epoch"] = shuffle_train_each_epoch
     if sibling_checkpoint_strategy == "iterate_average":
         training_overrides["average_iterates_from"] = float(average_iterates_from)
+    training_overrides["validate_at_checks"] = bool(validate_at_checks)
+    training_overrides["online_augmentation"] = (
+        augmentation_policy if augmentation_policy in {"random_affine", "random_affine_warp"} else "none"
+    )
 
     dataset_bundle = prepare_incremental_finetune_dataset(
         prepared_pages,
@@ -1236,6 +1294,8 @@ def fine_tune_checkpoint_on_pages(
         optimizer_name=optimizer_name,
         history_source_pages=history_source_pages,
         history_sample_line_count=history_sample_line_count,
+        replay_all_history=replay_all_history,
+        newest_page_share=newest_page_share,
         width_policy=width_policy,
     )
     dataset_root = Path(dataset_bundle["dataset_root"])
@@ -1247,6 +1307,12 @@ def fine_tune_checkpoint_on_pages(
     experiment_dir = output_root / "training_run"
     experiment_dir.mkdir(parents=True, exist_ok=True)
     options = _build_finetune_options(base_checkpoint, lmdb_root, experiment_dir, **training_overrides)
+    options.num_iter = history_scaled_num_iter(
+        options.num_iter,
+        dataset_bundle["manifest"]["history_source_line_count"],
+        num_iter_per_history_line,
+        max_num_iter,
+    )
 
     start_time = time.perf_counter()
     training_summary = train(options)
@@ -1319,6 +1385,11 @@ def fine_tune_checkpoint_on_pages(
         unscaled_checkpoint=str(unscaled_checkpoint.resolve()) if unscaled_checkpoint else None,
         serve_retention=float(serve_retention) if serve_retention is not None else None,
         served_checkpoint=str(Path(served_checkpoint).resolve()),
+        replay_all_history=bool(replay_all_history),
+        newest_page_share=float(newest_page_share) if newest_page_share is not None else None,
+        validate_at_checks=bool(validate_at_checks),
+        num_iter_per_history_line=int(num_iter_per_history_line) if num_iter_per_history_line is not None else None,
+        max_num_iter=int(max_num_iter) if max_num_iter is not None else None,
     )
 
     metadata_path = output_root / "fine_tune_metadata.json"

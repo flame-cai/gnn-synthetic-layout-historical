@@ -34,6 +34,8 @@ RECIPE_BUNDLES = [
     ("improved_recipe_2", "Improved recipe 2", RESULTS / "oct2026_improved_recipe_2"),
     ("improved_recipe_3", "Improved recipe 3", RESULTS / "oct2026_improved_recipe_3"),
     ("improved_recipe_4", "Improved recipe 4", RESULTS / "oct2026_improved_recipe_4"),
+    ("improved_recipe_5", "Improved recipe 5", RESULTS / "oct2026_improved_recipe_5"),
+    ("improved_recipe_6", "Improved recipe 6", RESULTS / "oct2026_improved_recipe_6"),
 ]
 # only recipes whose bundle has been collected: a recipe still running is left out
 RECIPE_BUNDLES = [entry for entry in RECIPE_BUNDLES if (entry[2] / "manifest.json").exists()]
@@ -46,6 +48,11 @@ RECIPE_CHANGES = {
     "improved_recipe_3": "the learning rate is 0.4 instead of 0.2",
     "improved_recipe_4": "each page step trains for 360 iterations and keeps the mean of its second half's"
                          " iterates, and predictions use half of the newest step's weight change",
+    "improved_recipe_5": "most training draws are random geometric variants of their line, every corrected line"
+                         " is replayed, and predictions are decoded with a character language model of the"
+                         " corrected text",
+    "improved_recipe_6": "each geometric variant of a line also gets a small random grid distortion, and a step"
+                         " trains for 10 iterations per previously corrected line (360 to 2880)",
 }
 
 # Panel and row titles. Purely presentational: edit freely and re-render.
@@ -470,7 +477,7 @@ def figure2(bundle: Path = BUNDLE, *, intervals: bool = False, label_side: str =
 
 
 RECIPE_TITLES = {key: title for key, title, _ in RECIPE_BUNDLES}
-_WORDS_ITER = {1: "one iteration", 2: "two iterations", 3: "three iterations", 4: "four iterations", 5: "five iterations"}
+_WORDS_ITER = {1: "one iteration", 2: "two iterations", 3: "three iterations", 4: "four iterations", 5: "five iterations", 6: "six iterations", 7: "seven iterations"}
 
 
 def _recipe_name(bundle: Path) -> str:
@@ -490,6 +497,16 @@ def _recipe_styles(count: int) -> str:
             f"                     mark options={{solid, draw=cbBlack, fill=cbBlack!{strength}, line width=0.45pt}}}},"
         )
     return "\\tikzset{\n" + "\n".join(lines) + "\n}"
+
+
+def _zoom_range(values: list[float]) -> tuple[float, float, list[float]]:
+    """Figure 3's y range: snapped to 0.01, not 0.05 as axis_range, to keep the recipes' gap
+    legible."""
+    low = max(0.0, math.floor((min(values) - 0.005) / 0.01) * 0.01)
+    high = math.ceil((max(values) + 0.005) / 0.01) * 0.01
+    step = 0.02 if high - low > 0.05 else 0.01
+    return low, high, [round(low + k * step, 2) for k in range(int(round((high - low) / step)) + 1)
+                       if low + k * step <= high + 1e-9]
 
 
 def _broken_axis_plot(lookups, manuscript_id: str, vlm_id: str | None, *, intervals: bool) -> str:
@@ -519,11 +536,8 @@ def _broken_axis_plot(lookups, manuscript_id: str, vlm_id: str | None, *, interv
                 curve_plots.append(band("drJointBand", xs, lower, upper))
                 values += lower + upper
             curve_plots.append(f"\\addplot[drRecipe{i}] coordinates {{{coords(xs, ys)}}};")
-        # the zoomed panel snaps to 0.01, not 0.05: it exists to make the recipes' gap legible
-        low = max(0.0, math.floor((min(values) - 0.005) / 0.01) * 0.01)
-        high = math.ceil((max(values) + 0.005) / 0.01) * 0.01
-        step = 0.02 if high - low > 0.05 else 0.01
-        ticks = [round(low + k * step, 2) for k in range(int(round((high - low) / step)) + 1)]
+        # the zoomed panel exists to make the recipes' gap legible
+        low, high, ticks = _zoom_range(values)
         main = f"m{row}"
         place = "" if previous is None else f"at={{({previous}.south west)}}, anchor=north west, yshift=-0.75cm, "
         if vlm_id:
@@ -562,8 +576,27 @@ def _broken_axis_plot(lookups, manuscript_id: str, vlm_id: str | None, *, interv
     return "\\begin{tikzpicture}\n" + "\n".join(blocks) + "\n\\end{tikzpicture}"
 
 
+def _vlm_far_above_curves(lookups, manuscript_id: str, vlm_id: str | None) -> bool:
+    """Whether the best-VLM level lies far above every panel's recipe curves (including it
+    would stretch the panel's range by more than half), the only case for a broken axis:
+    a VLM level inside or near the curves' range belongs in the panel itself, or the strip
+    would show it above recipes that are worse than it."""
+    if not vlm_id:
+        return False
+    for metric in METRICS:
+        values = [p["value"] for _, _, lookup in lookups
+                  for p in curve(lookup, manuscript_id, "joint", EXTENDED_DEPTHS, metric)]
+        vlm = lookups[-1][2][(manuscript_id, vlm_id, None, metric)]["value"]
+        low, high = min(values), max(values)
+        if vlm <= high + 0.5 * (high - low):
+            return False
+    return True
+
+
 def figure3(bundles=RECIPE_BUNDLES, *, intervals: bool = False, label_side: str = "right", axis: str = "broken") -> str:
-    """Each OCR recipe's joint curve on Experiment B's 24-page folds, plus the best VLM."""
+    """Each OCR recipe's joint curve on Experiment B's 24-page folds, plus the best VLM.
+    axis="broken" draws the broken axis only when the VLM level is far above the curves
+    (_vlm_far_above_curves); otherwise the VLM line is drawn in the panels."""
     manuscript_id = "dvadasha_mahavakyartha_vicara"
     lookups = [(key, title, index(load("figure2_extended_dvadasha", path))) for key, title, path in bundles]
     best = load_best(bundles[-1][2]).get("experiment_B", {})
@@ -598,7 +631,7 @@ def figure3(bundles=RECIPE_BUNDLES, *, intervals: bool = False, label_side: str 
                 ring = [(bar_x - cap, lo), (bar_x + cap, lo), (bar_x, lo), (bar_x, hi), (bar_x - cap, hi), (bar_x + cap, hi)]
                 plots.append(f"\\addplot[drVlmBar, forget plot] coordinates {{{' '.join(f'({px:.3f},{py:.4f})' for px, py in ring)}}};")
                 values += [lo, hi]
-        ymin, ymax, ticks = axis_range(values)
+        ymin, ymax, ticks = _zoom_range(values)
         if label:
             plots.append(place_vlm_label(label, ymin, ymax, (10.6, 3.6), label_side)[0])
         options = [f"ymin={ymin:.2f}", f"ymax={ymax:.2f}", f"ytick={{{','.join(f'{t:.2f}' for t in ticks)}}}",
@@ -625,6 +658,8 @@ def figure3(bundles=RECIPE_BUNDLES, *, intervals: bool = False, label_side: str 
 \\end{{groupplot}}
 \\end{{tikzpicture}}"""
 
+    if axis == "broken" and not _vlm_far_above_curves(lookups, manuscript_id, vlm_id):
+        axis = "plain"
     if axis == "broken":
         plot = _broken_axis_plot(lookups, manuscript_id, vlm_id, intervals=intervals)
 

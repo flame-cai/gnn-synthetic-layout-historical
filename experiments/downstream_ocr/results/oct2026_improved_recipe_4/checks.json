@@ -1,0 +1,279 @@
+{
+  "experiment_A": {
+    "1_frozen_rows_agree_across_runs": [
+      {
+        "manuscript_id": "dvadasha_mahavakyartha_vicara",
+        "method_id": "annotation_tool_e2e",
+        "page_cer_by_run": {
+          "joint": 0.10231082107897913,
+          "vlm": 0.10231082107897913
+        },
+        "spread": 0.0,
+        "tolerance": 0.0003,
+        "ok": true
+      },
+      {
+        "manuscript_id": "dvadasha_mahavakyartha_vicara",
+        "method_id": "annotation_tool_gt_layout",
+        "page_cer_by_run": {
+          "joint": 0.09874998137636139,
+          "vlm": 0.09874998137636139
+        },
+        "spread": 0.0,
+        "tolerance": 0.0003,
+        "ok": true
+      },
+      {
+        "manuscript_id": "mahavakyartha",
+        "method_id": "annotation_tool_e2e",
+        "page_cer_by_run": {
+          "joint": 0.12859166329421287,
+          "vlm": 0.12859166329421287
+        },
+        "spread": 0.0,
+        "tolerance": 0.0003,
+        "ok": true
+      },
+      {
+        "manuscript_id": "mahavakyartha",
+        "method_id": "annotation_tool_gt_layout",
+        "page_cer_by_run": {
+          "joint": 0.12408943747470659,
+          "vlm": 0.12408943747470659
+        },
+        "spread": 0.0,
+        "tolerance": 0.0003,
+        "ok": true
+      },
+      {
+        "manuscript_id": "moderate_layout",
+        "method_id": "annotation_tool_e2e",
+        "page_cer_by_run": {
+          "joint": 0.3234473064206379,
+          "vlm": 0.3232889188065493
+        },
+        "spread": 0.00015838761408859536,
+        "tolerance": 0.0003,
+        "ok": true
+      },
+      {
+        "manuscript_id": "moderate_layout",
+        "method_id": "annotation_tool_gt_layout",
+        "page_cer_by_run": {
+          "joint": 0.2987388386228197,
+          "vlm": 0.2985804510087311
+        },
+        "spread": 0.00015838761408859536,
+        "tolerance": 0.0003,
+        "ok": true
+      },
+      {
+        "manuscript_id": "dense_layout",
+        "method_id": "annotation_tool_e2e",
+        "page_cer_by_run": {
+          "joint": 0.33703678612560123,
+          "vlm": 0.33703678612560123
+        },
+        "spread": 0.0,
+        "tolerance": 0.0003,
+        "ok": true
+      },
+      {
+        "manuscript_id": "dense_layout",
+        "method_id": "annotation_tool_gt_layout",
+        "page_cer_by_run": {
+          "joint": 0.24808617302350788,
+          "vlm": 0.24808617302350788
+        },
+        "spread": 0.0,
+        "tolerance": 0.0003,
+        "ok": true
+      },
+      {
+        "manuscript_id": "circular_layout",
+        "method_id": "annotation_tool_e2e",
+        "page_cer_by_run": {
+          "joint": 0.5225005936832107,
+          "vlm": 0.5225005936832107
+        },
+        "spread": 0.0,
+        "tolerance": 0.0003,
+        "ok": true
+      },
+      {
+        "manuscript_id": "circular_layout",
+        "method_id": "annotation_tool_gt_layout",
+        "page_cer_by_run": {
+          "joint": 0.4023984801709808,
+          "vlm": 0.4023984801709808
+        },
+        "spread": 0.0,
+        "tolerance": 0.0003,
+        "ok": true
+      }
+    ],
+    "2_gnn_only_gt_column_flat": [],
+    "3_ocr_only_pred_layout_metrics_flat": [],
+    "4_finetuned_ocr_rows_agree_across_runs": []
+  },
+  "experiment_B": {
+    "1_frozen_rows_agree_across_runs": [
+      {
+        "manuscript_id": "dvadasha_mahavakyartha_vicara",
+        "method_id": "annotation_tool_e2e",
+        "page_cer_by_run": {
+          "joint": 0.10791911364049162,
+          "vlm": 0.107949385481625
+        },
+        "spread": 3.0271841133383548e-05,
+        "tolerance": 0.0003,
+        "ok": true
+      },
+      {
+        "manuscript_id": "dvadasha_mahavakyartha_vicara",
+        "method_id": "annotation_tool_gt_layout",
+        "page_cer_by_run": {
+          "joint": 0.10298480353575104,
+          "vlm": 0.10301507537688442
+        },
+        "spread": 3.0271841133383548e-05,
+        "tolerance": 0.0003,
+        "ok": true
+      }
+    ],
+    "2_gnn_only_gt_column_flat": [],
+    "3_ocr_only_pred_layout_metrics_flat": [],
+    "4_finetuned_ocr_rows_agree_across_runs": []
+  },
+  "5_vlm_cache_completeness": [
+    {
+      "manuscript_id": "dvadasha_mahavakyartha_vicara",
+      "method_id": "gemini_e2e",
+      "page_count": 31,
+      "success_count": 31,
+      "failures": []
+    },
+    {
+      "manuscript_id": "dvadasha_mahavakyartha_vicara",
+      "method_id": "claude_e2e",
+      "page_count": 31,
+      "success_count": 31,
+      "failures": []
+    },
+    {
+      "manuscript_id": "dvadasha_mahavakyartha_vicara",
+      "method_id": "sarvam_e2e",
+      "page_count": 31,
+      "success_count": 31,
+      "failures": []
+    },
+    {
+      "manuscript_id": "mahavakyartha",
+      "method_id": "gemini_e2e",
+      "page_count": 15,
+      "success_count": 15,
+      "failures": []
+    },
+    {
+      "manuscript_id": "mahavakyartha",
+      "method_id": "claude_e2e",
+      "page_count": 15,
+      "success_count": 15,
+      "failures": []
+    },
+    {
+      "manuscript_id": "mahavakyartha",
+      "method_id": "sarvam_e2e",
+      "page_count": 15,
+      "success_count": 15,
+      "failures": []
+    },
+    {
+      "manuscript_id": "moderate_layout",
+      "method_id": "gemini_e2e",
+      "page_count": 15,
+      "success_count": 14,
+      "failures": [
+        {
+          "page_id": "233_0016",
+          "status": "json_schema_error",
+          "error": "AdapterError: json_schema_error",
+          "attempt_statuses": [
+            "json_schema_error",
+            "json_schema_error",
+            "json_schema_error",
+            "json_schema_error"
+          ]
+        }
+      ]
+    },
+    {
+      "manuscript_id": "moderate_layout",
+      "method_id": "claude_e2e",
+      "page_count": 15,
+      "success_count": 15,
+      "failures": []
+    },
+    {
+      "manuscript_id": "moderate_layout",
+      "method_id": "sarvam_e2e",
+      "page_count": 15,
+      "success_count": 15,
+      "failures": []
+    },
+    {
+      "manuscript_id": "dense_layout",
+      "method_id": "gemini_e2e",
+      "page_count": 7,
+      "success_count": 7,
+      "failures": []
+    },
+    {
+      "manuscript_id": "dense_layout",
+      "method_id": "claude_e2e",
+      "page_count": 7,
+      "success_count": 7,
+      "failures": []
+    },
+    {
+      "manuscript_id": "dense_layout",
+      "method_id": "sarvam_e2e",
+      "page_count": 7,
+      "success_count": 6,
+      "failures": [
+        {
+          "page_id": "10",
+          "status": "html_parse_error",
+          "error": "AdapterError: html_parse_error",
+          "attempt_statuses": [
+            "html_parse_error",
+            "html_parse_error",
+            "html_parse_error",
+            "html_parse_error"
+          ]
+        }
+      ]
+    },
+    {
+      "manuscript_id": "circular_layout",
+      "method_id": "gemini_e2e",
+      "page_count": 9,
+      "success_count": 9,
+      "failures": []
+    },
+    {
+      "manuscript_id": "circular_layout",
+      "method_id": "claude_e2e",
+      "page_count": 9,
+      "success_count": 9,
+      "failures": []
+    },
+    {
+      "manuscript_id": "circular_layout",
+      "method_id": "sarvam_e2e",
+      "page_count": 9,
+      "success_count": 9,
+      "failures": []
+    }
+  ]
+}

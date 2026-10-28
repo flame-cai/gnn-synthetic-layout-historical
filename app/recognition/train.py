@@ -75,7 +75,9 @@ def _seed_everything(opt):
     if torch.cuda.is_available():
         torch.cuda.manual_seed(opt.manualSeed)
 
-    cudnn.benchmark = True
+    # With online augmentation nearly every draw has a new width: benchmarking each new shape
+    # costs time and can reserve large cuDNN workspaces on a shared GPU.
+    cudnn.benchmark = getattr(opt, "online_augmentation", "none") == "none"
     cudnn.deterministic = True
     opt.num_gpu = torch.cuda.device_count()
     if opt.num_gpu > 1:
@@ -255,6 +257,11 @@ def train(opt):
     # fraction of num_iter are averaged into iterate_average.pth.
     average_iterates_from = getattr(opt, "average_iterates_from", None)
     iterate_average = IterateAverage() if average_iterates_from is not None else None
+    # Without the validation pass the checks only feed the iterate average (and the log);
+    # no best_accuracy / best_norm_ED checkpoint is written.
+    validate_at_checks = bool(getattr(opt, "validate_at_checks", True))
+    if not validate_at_checks and iterate_average is None:
+        raise ValueError("validate_at_checks=False needs average_iterates_from (iterate averaging)")
 
     train_log_path = experiment_dir / "log_train.txt"
     while True:
@@ -286,7 +293,17 @@ def train(opt):
 
         loss_avg.add(cost)
 
-        if (iteration + 1) % opt.valInterval == 0 or iteration == 0:
+        at_check = (iteration + 1) % opt.valInterval == 0 or iteration == 0
+        if at_check and not validate_at_checks:
+            if iteration + 1 > float(average_iterates_from) * opt.num_iter:
+                iterate_average.add(model.state_dict())
+            with train_log_path.open("a", encoding="utf-8") as log:
+                log.write(
+                    f"[{iteration + 1}/{opt.num_iter}] Train loss: {loss_avg.val():0.5f}, "
+                    f"Elapsed_time: {time.time() - start_time:0.5f}\n"
+                )
+            loss_avg.reset()
+        elif at_check:
             elapsed_time = time.time() - start_time
             with train_log_path.open("a", encoding="utf-8") as log:
                 model.eval()
@@ -361,8 +378,9 @@ def train(opt):
                 "best_norm_ED": best_norm_ed,
                 "last_iteration": iteration + 1,
                 "experiment_dir": str(experiment_dir.resolve()),
-                "best_accuracy_path": str((experiment_dir / "best_accuracy.pth").resolve()),
-                "best_norm_ED_path": str((experiment_dir / "best_norm_ED.pth").resolve()),
+                "best_accuracy_path": str((experiment_dir / "best_accuracy.pth").resolve()) if validate_at_checks else None,
+                "best_norm_ED_path": str((experiment_dir / "best_norm_ED.pth").resolve()) if validate_at_checks else None,
+                "validate_at_checks": validate_at_checks,
                 "optimizer_name": optimizer_name,
                 "lr_scheduler": getattr(opt, "lr_scheduler", "none"),
                 "final_lr": optimizer.param_groups[0]["lr"],

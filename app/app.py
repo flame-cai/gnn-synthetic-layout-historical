@@ -87,6 +87,7 @@ from ocr_active_learning_runtime import (
     handle_post_save,
     page_has_read_mode_annotations,
     prepare_for_interactive_ocr,
+    recognition_decoder,
     record_prediction,
     summarize_page_active_learning,
     summarize_manuscript_active_learning,
@@ -364,7 +365,10 @@ def _get_manuscript_layout_checkpoint(manuscript):
 
 def _get_manuscript_local_checkpoint(manuscript):
     active_learning = _get_manuscript_active_learning_state(manuscript)
-    return active_learning["active_checkpoint_path"], active_learning["active_checkpoint_id"], active_learning
+    # recognition uses the served checkpoint (recipe serve_retention), which is the
+    # active checkpoint itself unless the recipe sets one
+    checkpoint_path = active_learning.get("active_inference_checkpoint_path") or active_learning["active_checkpoint_path"]
+    return checkpoint_path, active_learning["active_checkpoint_id"], active_learning
 
 def parse_page_xml_polygons(xml_path):
     polygons = {}
@@ -986,7 +990,9 @@ def _run_local_recognition_internal(manuscript, page, checkpoint_path=None, chec
             ctx['model'], 
             ctx['converter'], 
             ctx['config'], 
-            ctx['device']
+            ctx['device'],
+            # greedy unless the recipe decodes with the manuscript's corrected text
+            decoder=recognition_decoder(base_path, ctx['converter']),
         )
         
         # 4. Read back the results from the updated XML

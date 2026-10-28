@@ -1,0 +1,175 @@
+# GUI wiring for improved_recipe_5 (APPLIED 2026-10-28, when improved_recipe_6 became the GUI default; kept as the record of the change). Apply AFTER
+# experiments/ocr_recipe_iterations/iteration_4/gui_served_checkpoint.patch.
+#
+# improved_recipe_5's training options (replay_all_history, newest_page_share,
+# validate_at_checks) and its "char_lm_beam" decoder live in app/recognition, and the
+# experiment harness already uses them. Without this patch a GUI runtime switched to
+# improved_recipe_5 would train with a 10-line history sample and the validation pass, and
+# recognise greedily (its random_affine augmentation already reaches training).
+#
+# With it: the runtime passes the training options to fine_tune_checkpoint_on_pages, and
+# local recognition (app.py -> process_page_xml) decodes with a character language model
+# of the manuscript's corrected text: the TextLine transcriptions of every page's latest
+# supervised commit (registry revision snapshots). With the default recipe ("greedy")
+# nothing changes. Apply from the repository root with
+#   git apply experiments/ocr_recipe_iterations/iteration_4/gui_served_checkpoint.patch
+#   git apply experiments/ocr_recipe_iterations/iteration_5/gui_recipe_5.patch
+# then run python -m unittest app/tests/test_ocr_recipe_revisions_unit.py.
+--- a/app/app.py
++++ b/app/app.py
+@@ -87,6 +87,7 @@
+     handle_post_save,
+     page_has_read_mode_annotations,
+     prepare_for_interactive_ocr,
++    recognition_decoder,
+     record_prediction,
+     summarize_page_active_learning,
+     summarize_manuscript_active_learning,
+@@ -989,7 +990,9 @@
+             ctx['model'], 
+             ctx['converter'], 
+             ctx['config'], 
+-            ctx['device']
++            ctx['device'],
++            # greedy unless the recipe decodes with the manuscript's corrected text
++            decoder=recognition_decoder(base_path, ctx['converter']),
+         )
+         
+         # 4. Read back the results from the updated XML
+--- a/app/ocr_active_learning_runtime.py
++++ b/app/ocr_active_learning_runtime.py
+@@ -5,6 +5,7 @@
+ import os
+ import shutil
+ import time
++import xml.etree.ElementTree as ET
+ from dataclasses import replace
+ from pathlib import Path
+ 
+@@ -26,6 +27,7 @@
+     OcrActiveLearningRecipe,
+     normalize_sibling_checkpoint_strategy,
+ )
++from recognition.ctc_lm_decoder import CtcCharLmDecoder
+ from telemetry import (
+     append_jsonl,
+     compute_layout_edit_metrics,
+@@ -390,6 +392,39 @@
+     return snapshot_root / "images_resized", snapshot_root / "page-xml-format"
+ 
+ 
++def corrected_text_lines(registry: ManuscriptOcrRegistry) -> list[str]:
++    """The transcriptions of every page's latest supervised commit, one entry per text line
++    (the TextLine's own TextEquiv, not its words'): the text the recipe's "char_lm_beam"
++    decoder models."""
++    lines = []
++    for revision in registry.latest_supervised_commit_revisions():
++        page_id = str(revision["page_id"])
++        _, pagexml_dir = _revision_snapshot_dirs(registry, page_id, int(revision["revision_number"]))
++        xml_path = pagexml_dir / f"{page_id}.xml"
++        if not xml_path.exists():
++            continue
++        for element in ET.parse(xml_path).getroot().iter():
++            if not element.tag.endswith("TextLine"):
++                continue
++            for child in element:
++                if child.tag.endswith("TextEquiv"):
++                    text = next((u.text for u in child if u.tag.endswith("Unicode") and u.text), "")
++                    if text.strip():
++                        lines.append(text.strip())
++                    break
++    return lines
++
++
++def recognition_decoder(manuscript_root: str | Path, converter):
++    """The decoder local recognition uses for this manuscript: None (greedy) unless the
++    runtime recipe decodes with a character language model of the corrected text and some
++    page has been committed with text."""
++    if _runtime_recipe().decoder != "char_lm_beam":
++        return None
++    lines = corrected_text_lines(load_registry(manuscript_root))
++    return CtcCharLmDecoder(converter.character, lines) if lines else None
++
++
+ def _prepare_revision_pages(
+     registry: ManuscriptOcrRegistry,
+     revision_refs: list[dict],
+@@ -1270,6 +1305,9 @@
+             update_retention=float(recipe.update_retention),
+             average_iterates_from=float(recipe.average_iterates_from),
+             serve_retention=recipe.serve_retention,
++            replay_all_history=bool(recipe.replay_all_history),
++            newest_page_share=recipe.newest_page_share,
++            validate_at_checks=bool(recipe.validate_at_checks),
+             **recipe.to_training_overrides(),
+         )
+ 
+--- a/app/recognition/recognize_manuscript_text_v2_pretrained.py
++++ b/app/recognition/recognize_manuscript_text_v2_pretrained.py
+@@ -253,7 +253,10 @@
+     line_segmentation_strategy_name=None,
+     line_segmentation_metadata_path=None,
+     crop_config=None,
++    decoder=None,
+ ):
++    """decoder: maps one line's [T, C] CTC log-probabilities (numpy) to its text instead of
++    greedy decoding (e.g. recognition.ctc_lm_decoder.CtcCharLmDecoder)."""
+     try:
+         tree, root, ns_url, batch_data = _extract_ocr_line_crops_with_tree(
+             xml_path,
+@@ -304,9 +307,13 @@
+                 preds = model(image, text_for_pred, is_train=False)
+ 
+                 preds_size = torch.IntTensor([preds.size(1)] * batch_size)
+-                _, preds_index = preds.max(2)
+-                # decode reads indices one at a time; on a GPU tensor each read waits for the GPU.
+-                preds_str = converter.decode(preds_index.cpu(), preds_size)
++                if decoder is not None:
++                    log_probs = preds.log_softmax(2).float().cpu().numpy()
++                    preds_str = [decoder(line_log_probs) for line_log_probs in log_probs]
++                else:
++                    _, preds_index = preds.max(2)
++                    # decode reads indices one at a time; on a GPU tensor each read waits for the GPU.
++                    preds_str = converter.decode(preds_index.cpu(), preds_size)
+ 
+                 for index, pred_text in enumerate(preds_str):
+                     group_id, transform = metadata_list[index]
+--- a/app/tests/test_ocr_recipe_revisions_unit.py
++++ b/app/tests/test_ocr_recipe_revisions_unit.py
+@@ -340,6 +340,36 @@
+             self.assertEqual(registry.active_inference_checkpoint(), chain.resolve())
+ 
+ 
++class CorrectedTextDecoderTests(unittest.TestCase):
++    PAGE = ('<PcGts xmlns="http://schema.primaresearch.org/PAGE/gts/pagecontent/2019-07-15"><Page><TextRegion>'
++            '<TextLine id="l1"><Word><TextEquiv><Unicode>word</Unicode></TextEquiv></Word>'
++            '<TextEquiv><Unicode>{text}</Unicode></TextEquiv></TextLine>'
++            '<TextLine id="l2"><TextEquiv><Unicode> </Unicode></TextEquiv></TextLine>'
++            '</TextRegion></Page></PcGts>')
++
++    def test_text_is_each_pages_latest_supervised_commit_line_by_line(self):
++        from ocr_active_learning_runtime import corrected_text_lines
++
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            registry = SimpleNamespace(
++                latest_supervised_commit_revisions=lambda: [{"page_id": "p1", "revision_number": 2},
++                                                            {"page_id": "p2", "revision_number": 1}],
++                revision_snapshot_root=lambda page_id, number: root / page_id / f"rev_{number:04d}",
++            )
++            for page_id, number, text in (("p1", 2, "नमः"), ("p1", 1, "old"), ("p2", 1, "श्री")):
++                xml_dir = root / page_id / f"rev_{number:04d}" / "page-xml-format"
++                xml_dir.mkdir(parents=True)
++                (xml_dir / f"{page_id}.xml").write_text(self.PAGE.format(text=text), encoding="utf-8")
++            # the line's own text, not its words'; empty lines and older revisions left out
++            self.assertEqual(corrected_text_lines(registry), ["नमः", "श्री"])
++
++    def test_a_greedy_recipe_recognises_without_a_decoder(self):
++        from ocr_active_learning_runtime import recognition_decoder
++
++        self.assertIsNone(recognition_decoder("unused", SimpleNamespace(character=["[CTCblank]", "a"])))
++
++
+ class FreezeBatchNormTests(unittest.TestCase):
+     def _model(self):
+         return torch.nn.Sequential(torch.nn.Conv2d(1, 2, 3), torch.nn.BatchNorm2d(2), torch.nn.Dropout(0.1))

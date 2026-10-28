@@ -125,10 +125,12 @@ def select_ocr_recipe_revision(name: str) -> None:
 
 def _load_gui_runtime_ocr_recipe():
     _ensure_app_import_path()
-    from ocr_active_learning_runtime import _runtime_recipe
+    from ocr_active_learning_runtime import _base_runtime_recipe
     from recognition.active_learning_recipe import apply_ocr_recipe_revision
 
-    return apply_ocr_recipe_revision(_runtime_recipe(), _OCR_RECIPE_REVISION)
+    # the harness's own revision (--ocr-recipe) of the GUI's base recipe, whatever revision
+    # the GUI itself runs
+    return apply_ocr_recipe_revision(_base_runtime_recipe(), _OCR_RECIPE_REVISION)
 
 
 def _ocr_recipe_metadata_for_method(
@@ -147,7 +149,7 @@ def _ocr_recipe_metadata_for_method(
     recipe = _load_gui_runtime_ocr_recipe()
     return {
         "enabled": True,
-        "source": "app.ocr_active_learning_runtime._runtime_recipe",
+        "source": "app.ocr_active_learning_runtime._base_runtime_recipe",
         "ocr_recipe_revision": _OCR_RECIPE_REVISION,
         "recipe": recipe.to_dict(),
         "sibling_checkpoint_strategy": recipe.sibling_checkpoint_strategy,
@@ -574,7 +576,7 @@ def run_local_ocr_with_gt_layout(
         _write_json(
             run_dir / "ocr_active_learning_recipe.json",
             {
-                "source": "app.ocr_active_learning_runtime._runtime_recipe",
+                "source": "app.ocr_active_learning_runtime._base_runtime_recipe",
         "ocr_recipe_revision": _OCR_RECIPE_REVISION,
                 "recipe": recipe.to_dict(),
                 "sibling_checkpoint_strategy": recipe.sibling_checkpoint_strategy,
@@ -607,6 +609,11 @@ def run_local_ocr_with_gt_layout(
                 update_retention=recipe.update_retention,
                 average_iterates_from=recipe.average_iterates_from,
                 serve_retention=recipe.serve_retention,
+                replay_all_history=recipe.replay_all_history,
+                newest_page_share=recipe.newest_page_share,
+                validate_at_checks=recipe.validate_at_checks,
+                num_iter_per_history_line=recipe.num_iter_per_history_line,
+                max_num_iter=recipe.max_num_iter,
                 batch_size=1,
                 workers=0,
                 valInterval=5,
@@ -619,13 +626,23 @@ def run_local_ocr_with_gt_layout(
         checkpoint = served_checkpoint
 
     test_pages = {page_id: prepared_pages[page_id] for page_id in fold.test_page_ids}
+    decoder_kwargs = {}
+    if method.uses_finetuning and recipe.decoder == "char_lm_beam":
+        decoder_kwargs["decoder_text_lines"] = _corrected_text_lines(history_pages)
     prediction = generate_prediction_pagexmls(
         checkpoint,
         test_pages,
         run_dir / "prediction_page_xml",
         width_policy=inference_width_policy,
+        **decoder_kwargs,
     )
     return Path(prediction.prediction_folder)
+
+
+def _corrected_text_lines(pages) -> list[str]:
+    """The transcriptions of the corrected pages, one entry per line (the "char_lm_beam"
+    decoder's language-model text)."""
+    return [record.text for page in pages for record in page.records if record.text]
 
 
 def run_local_finetuning_ladder(
@@ -789,7 +806,7 @@ def run_local_finetuning_ladder(
     }
     recipe = _load_gui_runtime_ocr_recipe()
     recipe_payload = {
-        "source": "app.ocr_active_learning_runtime._runtime_recipe",
+        "source": "app.ocr_active_learning_runtime._base_runtime_recipe",
         "ocr_recipe_revision": _OCR_RECIPE_REVISION,
         "recipe": recipe.to_dict(),
         "sibling_checkpoint_strategy": recipe.sibling_checkpoint_strategy,
@@ -799,6 +816,9 @@ def run_local_finetuning_ladder(
     _write_json(ladder_dir / "ocr_active_learning_recipe.json", recipe_payload)
 
     checkpoint_by_count: dict[int, Path] = {}
+    # the corrected text after each step, for a recipe that decodes with it (without OCR
+    # fine-tuning nothing on the OCR side adapts, so predictions stay greedy)
+    text_by_count: dict[int, list[str]] = {}
     if not finetune_ocr:
         for step_index in range(1, len(selected_train) + 1):
             checkpoint_by_count[step_index] = BASE_OCR_CHECKPOINT
@@ -830,6 +850,11 @@ def run_local_finetuning_ladder(
             update_retention=recipe.update_retention,
             average_iterates_from=recipe.average_iterates_from,
             serve_retention=recipe.serve_retention,
+            replay_all_history=recipe.replay_all_history,
+            newest_page_share=recipe.newest_page_share,
+            validate_at_checks=recipe.validate_at_checks,
+            num_iter_per_history_line=recipe.num_iter_per_history_line,
+            max_num_iter=recipe.max_num_iter,
             batch_size=1,
             workers=0,
             valInterval=5,
@@ -841,6 +866,8 @@ def run_local_finetuning_ladder(
             getattr(result, "served_checkpoint", None) or result.output_checkpoint
         )
         history_pages.append(gt_layout_pages[page_id])
+        if recipe.decoder == "char_lm_beam":
+            text_by_count[step_index] = _corrected_text_lines(history_pages)
 
     prediction_dirs: dict[str, Path] = {}
     for method in selected_methods:
@@ -889,11 +916,15 @@ def run_local_finetuning_ladder(
                 ),
             },
         )
+        decoder_kwargs = {}
+        if recipe.decoder == "char_lm_beam" and text_by_count.get(method.finetune_page_count):
+            decoder_kwargs["decoder_text_lines"] = text_by_count[method.finetune_page_count]
         prediction = predict_fn(
             checkpoint,
             test_pages,
             method_run_dir / "prediction_page_xml",
             width_policy=recipe.width_policy,
+            **decoder_kwargs,
         )
         prediction_dirs[method.method_id] = Path(prediction.prediction_folder)
 

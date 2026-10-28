@@ -253,7 +253,10 @@ def process_page_xml(
     line_segmentation_strategy_name=None,
     line_segmentation_metadata_path=None,
     crop_config=None,
+    decoder=None,
 ):
+    """decoder: maps one line's [T, C] CTC log-probabilities (numpy) to its text instead of
+    greedy decoding (e.g. recognition.ctc_lm_decoder.CtcCharLmDecoder)."""
     try:
         tree, root, ns_url, batch_data = _extract_ocr_line_crops_with_tree(
             xml_path,
@@ -304,9 +307,13 @@ def process_page_xml(
                 preds = model(image, text_for_pred, is_train=False)
 
                 preds_size = torch.IntTensor([preds.size(1)] * batch_size)
-                _, preds_index = preds.max(2)
-                # decode reads indices one at a time; on a GPU tensor each read waits for the GPU.
-                preds_str = converter.decode(preds_index.cpu(), preds_size)
+                if decoder is not None:
+                    log_probs = preds.log_softmax(2).float().cpu().numpy()
+                    preds_str = [decoder(line_log_probs) for line_log_probs in log_probs]
+                else:
+                    _, preds_index = preds.max(2)
+                    # decode reads indices one at a time; on a GPU tensor each read waits for the GPU.
+                    preds_str = converter.decode(preds_index.cpu(), preds_size)
 
                 for index, pred_text in enumerate(preds_str):
                     group_id, transform = metadata_list[index]

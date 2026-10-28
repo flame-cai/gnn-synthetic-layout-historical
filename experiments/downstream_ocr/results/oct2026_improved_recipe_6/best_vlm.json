@@ -1,0 +1,180 @@
+{
+  "experiment_A": {
+    "circular_layout": {
+      "experiment": "A",
+      "chosen": "gemini_e2e",
+      "chosen_label": "Gemini",
+      "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
+      "candidates": {
+        "gemini_e2e": {
+          "label": "Gemini",
+          "textedit_all_page_avg": 0.38903949652997,
+          "micro_page_cer": 0.41320351460460697,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "claude_e2e": {
+          "label": "Claude",
+          "textedit_all_page_avg": 0.5328444086579629,
+          "micro_page_cer": 0.5584184279268583,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "sarvam_e2e": {
+          "label": "Sarvam Vision",
+          "textedit_all_page_avg": 0.5444551757731027,
+          "micro_page_cer": 0.5997981477083828,
+          "page_cer_from_output_order": true,
+          "failed_slot_count": 0
+        }
+      }
+    },
+    "dense_layout": {
+      "experiment": "A",
+      "chosen": "gemini_e2e",
+      "chosen_label": "Gemini",
+      "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
+      "candidates": {
+        "gemini_e2e": {
+          "label": "Gemini",
+          "textedit_all_page_avg": 0.20450464693405748,
+          "micro_page_cer": 0.27826705507756927,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "claude_e2e": {
+          "label": "Claude",
+          "textedit_all_page_avg": 0.4144878806794726,
+          "micro_page_cer": 0.4656527335546372,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "sarvam_e2e": {
+          "label": "Sarvam Vision",
+          "textedit_all_page_avg": 0.4261848031704648,
+          "micro_page_cer": 0.6484316780705914,
+          "page_cer_from_output_order": true,
+          "failed_slot_count": 2
+        }
+      }
+    },
+    "dvadasha_mahavakyartha_vicara": {
+      "experiment": "A",
+      "chosen": "gemini_e2e",
+      "chosen_label": "Gemini",
+      "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
+      "candidates": {
+        "gemini_e2e": {
+          "label": "Gemini",
+          "textedit_all_page_avg": 0.05498459614638461,
+          "micro_page_cer": 0.11094473993951043,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "claude_e2e": {
+          "label": "Claude",
+          "textedit_all_page_avg": 0.16357950629095713,
+          "micro_page_cer": 0.22850459631400943,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "sarvam_e2e": {
+          "label": "Sarvam Vision",
+          "textedit_all_page_avg": 0.17844540681187368,
+          "micro_page_cer": 0.2533336313115511,
+          "page_cer_from_output_order": true,
+          "failed_slot_count": 0
+        }
+      }
+    },
+    "mahavakyartha": {
+      "experiment": "A",
+      "chosen": "gemini_e2e",
+      "chosen_label": "Gemini",
+      "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
+      "candidates": {
+        "gemini_e2e": {
+          "label": "Gemini",
+          "textedit_all_page_avg": 0.04154420076145256,
+          "micro_page_cer": 0.17184338324564954,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "claude_e2e": {
+          "label": "Claude",
+          "textedit_all_page_avg": 0.15103317303344033,
+          "micro_page_cer": 0.2663901254552813,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "sarvam_e2e": {
+          "label": "Sarvam Vision",
+          "textedit_all_page_avg": 0.11271874867007499,
+          "micro_page_cer": 0.22526305139619587,
+          "page_cer_from_output_order": true,
+          "failed_slot_count": 0
+        }
+      }
+    },
+    "moderate_layout": {
+      "experiment": "A",
+      "chosen": "gemini_e2e",
+      "chosen_label": "Gemini",
+      "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
+      "candidates": {
+        "gemini_e2e": {
+          "label": "Gemini",
+          "textedit_all_page_avg": 0.17035108985842043,
+          "micro_page_cer": 0.23971965392306321,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 4
+        },
+        "claude_e2e": {
+          "label": "Claude",
+          "textedit_all_page_avg": 0.30162620353786573,
+          "micro_page_cer": 0.3706270169672732,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "sarvam_e2e": {
+          "label": "Sarvam Vision",
+          "textedit_all_page_avg": 0.29353657941030553,
+          "micro_page_cer": 0.35714427131798293,
+          "page_cer_from_output_order": true,
+          "failed_slot_count": 0
+        }
+      }
+    }
+  },
+  "experiment_B": {
+    "dvadasha_mahavakyartha_vicara": {
+      "experiment": "B",
+      "chosen": "gemini_e2e",
+      "chosen_label": "Gemini",
+      "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
+      "candidates": {
+        "gemini_e2e": {
+          "label": "Gemini",
+          "textedit_all_page_avg": 0.05445585032056318,
+          "micro_page_cer": 0.11566870497063632,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "claude_e2e": {
+          "label": "Claude",
+          "textedit_all_page_avg": 0.1572340895986764,
+          "micro_page_cer": 0.21822970273052006,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
+        "sarvam_e2e": {
+          "label": "Sarvam Vision",
+          "textedit_all_page_avg": 0.1813014507882225,
+          "micro_page_cer": 0.2532239510807047,
+          "page_cer_from_output_order": true,
+          "failed_slot_count": 0
+        }
+      }
+    }
+  }
+}

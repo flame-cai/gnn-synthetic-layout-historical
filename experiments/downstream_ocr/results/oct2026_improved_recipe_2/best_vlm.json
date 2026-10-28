@@ -2,10 +2,17 @@
   "experiment_A": {
     "circular_layout": {
       "experiment": "A",
-      "chosen": "claude_e2e",
-      "chosen_label": "Claude",
+      "chosen": "gemini_e2e",
+      "chosen_label": "Gemini",
       "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
       "candidates": {
+        "gemini_e2e": {
+          "label": "Gemini",
+          "textedit_all_page_avg": 0.38903949652997,
+          "micro_page_cer": 0.41320351460460697,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
         "claude_e2e": {
           "label": "Claude",
           "textedit_all_page_avg": 0.5328444086579629,
@@ -24,10 +31,17 @@
     },
     "dense_layout": {
       "experiment": "A",
-      "chosen": "claude_e2e",
-      "chosen_label": "Claude",
+      "chosen": "gemini_e2e",
+      "chosen_label": "Gemini",
       "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
       "candidates": {
+        "gemini_e2e": {
+          "label": "Gemini",
+          "textedit_all_page_avg": 0.20450464693405748,
+          "micro_page_cer": 0.27826705507756927,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
         "claude_e2e": {
           "label": "Claude",
           "textedit_all_page_avg": 0.4144878806794726,
@@ -46,10 +60,17 @@
     },
     "dvadasha_mahavakyartha_vicara": {
       "experiment": "A",
-      "chosen": "claude_e2e",
-      "chosen_label": "Claude",
+      "chosen": "gemini_e2e",
+      "chosen_label": "Gemini",
       "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
       "candidates": {
+        "gemini_e2e": {
+          "label": "Gemini",
+          "textedit_all_page_avg": 0.05498459614638461,
+          "micro_page_cer": 0.11094473993951043,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
         "claude_e2e": {
           "label": "Claude",
           "textedit_all_page_avg": 0.16357950629095713,
@@ -68,10 +89,17 @@
     },
     "mahavakyartha": {
       "experiment": "A",
-      "chosen": "sarvam_e2e",
-      "chosen_label": "Sarvam Vision",
+      "chosen": "gemini_e2e",
+      "chosen_label": "Gemini",
       "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
       "candidates": {
+        "gemini_e2e": {
+          "label": "Gemini",
+          "textedit_all_page_avg": 0.04154420076145256,
+          "micro_page_cer": 0.17184338324564954,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
         "claude_e2e": {
           "label": "Claude",
           "textedit_all_page_avg": 0.15103317303344033,
@@ -90,10 +118,17 @@
     },
     "moderate_layout": {
       "experiment": "A",
-      "chosen": "sarvam_e2e",
-      "chosen_label": "Sarvam Vision",
+      "chosen": "gemini_e2e",
+      "chosen_label": "Gemini",
       "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
       "candidates": {
+        "gemini_e2e": {
+          "label": "Gemini",
+          "textedit_all_page_avg": 0.17035108985842043,
+          "micro_page_cer": 0.23971965392306321,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 4
+        },
         "claude_e2e": {
           "label": "Claude",
           "textedit_all_page_avg": 0.30162620353786573,
@@ -114,10 +149,17 @@
   "experiment_B": {
     "dvadasha_mahavakyartha_vicara": {
       "experiment": "B",
-      "chosen": "claude_e2e",
-      "chosen_label": "Claude",
+      "chosen": "gemini_e2e",
+      "chosen_label": "Gemini",
       "rule": "lowest textedit_all_page_avg over all test-page slots (failed pages scored as empty output); ties to lower micro_page_cer",
       "candidates": {
+        "gemini_e2e": {
+          "label": "Gemini",
+          "textedit_all_page_avg": 0.05445585032056318,
+          "micro_page_cer": 0.11566870497063632,
+          "page_cer_from_output_order": false,
+          "failed_slot_count": 0
+        },
         "claude_e2e": {
           "label": "Claude",
           "textedit_all_page_avg": 0.1572340895986764,

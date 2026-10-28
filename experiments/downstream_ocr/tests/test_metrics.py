@@ -372,6 +372,12 @@ class DownstreamOcrMetricTests(unittest.TestCase):
             update_retention = 1.0
             average_iterates_from = 0.5
             serve_retention = None
+            replay_all_history = False
+            newest_page_share = None
+            validate_at_checks = True
+            decoder = "greedy"
+            num_iter_per_history_line = None
+            max_num_iter = None
 
             def to_dict(self):
                 return {
@@ -486,6 +492,12 @@ class DownstreamOcrMetricTests(unittest.TestCase):
             update_retention = 1.0
             average_iterates_from = 0.5
             serve_retention = None
+            replay_all_history = False
+            newest_page_share = None
+            validate_at_checks = True
+            decoder = "greedy"
+            num_iter_per_history_line = None
+            max_num_iter = None
 
             def to_dict(self):
                 return {"width_policy": self.width_policy}
@@ -614,6 +626,12 @@ class DownstreamOcrMetricTests(unittest.TestCase):
             update_retention = 1.0
             average_iterates_from = 0.5
             serve_retention = None
+            replay_all_history = False
+            newest_page_share = None
+            validate_at_checks = True
+            decoder = "greedy"
+            num_iter_per_history_line = None
+            max_num_iter = None
 
             def to_dict(self):
                 return {"width_policy": self.width_policy}

@@ -75,6 +75,11 @@ experiment hyperparameters and keeps deleted-node supervision off. A per-save
 step continues the active checkpoint incrementally, while a backfill or rebase
 pools every corrected page into one run. Inference always outranks training:
 page load never waits on a job, and queued training yields to interactive reads.
+OCR active learning in the GUI runs the OCR recipe revision `improved_recipe_6`
+(`ocr_active_learning_runtime._runtime_recipe()`, overridable with
+`OCR_RUNTIME_RECIPE_REVISION`); the experiment harness applies its own
+`--ocr-recipe` to the base recipe `_base_runtime_recipe()` instead, so the GUI's
+choice never changes the experiments.
 Full contract in `PRODUCTION.md`.
 
 ## Research And Production Docs
@@ -98,6 +103,7 @@ Read these before changing behavior:
 - `METRICS.md`: the committed PAGE-XML vs PAGE-XML evaluation code in `experiments/downstream_ocr/` — TextEdit, Devanagari-relaxed TextEdit, Page CER and object/pixel layout metrics; committed together with the rest of the downstream-OCR harness, its scripts, documents (`experiments/downstream_ocr/OCTOBER_2026_RUN.md`), rendered paper figures and tables, and frozen results bundles (`experiments/downstream_ocr/results/oct2026*/`); `experiments/ocr_recipe_iterations/` (the LLM + verifier OCR recipe iterations) is committed too, and the rest of `experiments/` is not (see `.gitignore`)
 - `experiments/downstream_ocr/OCTOBER_2026_RUN.md`: the October 2026 downstream-OCR experiments (five manuscripts, 3- and 24-page fine-tuning, VLM baselines) — specification, decisions, run record, and how the paper's figures and tables are collected and rendered
 - `experiments/ocr_recipe_iterations/README.md`: the LLM + verifier OCR fine-tuning recipe iterations behind Figure 3 — protocol, history of accepted recipes (`OCR_RECIPE_REVISIONS`), and the runbook for the next iteration
+- `experiments/ocr_recipe_iterations/RECIPES.md`: what each improved OCR recipe (`improved_recipe_1` to `_7`) changed, why, what it costs and what it gained, in plain words; the GUI runs `improved_recipe_6`
 - `dataset_release/DATASET.md`: the released ground-truth dataset — label layers, coordinate spaces, evaluation folds, the multi-modal LLM baseline predictions, and how the release is built
 
 

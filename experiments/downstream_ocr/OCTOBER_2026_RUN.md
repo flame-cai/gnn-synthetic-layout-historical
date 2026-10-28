@@ -1,6 +1,6 @@
 # October 2026 Run: Specification
 
-Status: **run complete except Gemini and OpenAI** (written 2026-10-24, specification last revised 2026-10-25; runs finished 2026-10-26 00:44; see the [Run record](#run-record)). This document fixes what the
+Status: **run complete except OpenAI** (Gemini acquired 2026-10-28) (written 2026-10-24, specification last revised 2026-10-25; runs finished 2026-10-26 00:44; see the [Run record](#run-record)). This document fixes what the
 October run measures, on what data, with which models and settings, and how it differs
 from the July run, before any result exists. Update the [Run record](#run-record) as
 steps complete; do not edit the specification after results are read.
@@ -243,7 +243,8 @@ the launching SSH session staying open.
   `--manuscript-root` and `--output-root` there. The full run's cache is keyed by the
   real manuscript ids, so the smoke never mixes into it. For each smoke response, check
   that the output was not cut off: a finish reason that is not a length limit, and
-  output tokens well under the 16,384 cap set for Gemini and Claude. In July the largest
+  output tokens well under the 16,384 cap set for Claude (the Gemini call sets no cap: check
+  that its JSON is complete). In July the largest
   answer was about 4,800 output tokens, and the new manuscripts have fewer lines per
   page (at most 21) than `dense_layout` (78). But whether `gemini-4-argon` spends part
   of that cap on internal reasoning has not been checked.
@@ -623,31 +624,42 @@ and BatchNorm statistics re-estimated from that one page. 11 variants were compa
 `freeze_batchnorm=True` (BatchNorm layers keep the parent checkpoint's statistics during
 fine-tuning) and `update_retention=0.75` (each step keeps 75% of its weight change:
 parent + 0.75 x (fine-tuned - parent)). It is a named option, selected in the harness by
-`run-methods --ocr-recipe improved_recipe_1`. The GUI's default recipe is unchanged
-until explicitly adopted (user decision 2026-10-26). Unit tests:
+`run-methods --ocr-recipe improved_recipe_1`. The GUI's default recipe stayed unchanged
+until explicitly adopted (user decision 2026-10-26); on 2026-10-28 the user adopted
+`improved_recipe_6` (`PRODUCTION.md`, "OCR runtime recipe"), while the harness keeps
+applying `--ocr-recipe` to the unchanged base recipe. Unit tests:
 `app/tests/test_ocr_recipe_revisions_unit.py`.
 
-**Later recipes (added 2026-10-27).** The same LLM + verifier loop was run twice more,
-each time starting from the newest accepted recipe, under a protocol fixed before its
+**Later recipes (added 2026-10-27).** The same LLM + verifier loop was run five times
+more, each time starting from the newest accepted recipe, under a protocol fixed before its
 results (`experiments/ocr_recipe_iterations/README.md`): `improved_recipe_2` is
-`improved_recipe_1` with 180 training iterations per page step instead of 60, and
-`improved_recipe_3` is `improved_recipe_2` with learning rate 0.4 instead of 0.2. Each
-was rerun through the harness (Experiment A and B joint runs), collected into
+`improved_recipe_1` with 180 training iterations per page step instead of 60;
+`improved_recipe_3` is `improved_recipe_2` with learning rate 0.4 instead of 0.2;
+`improved_recipe_4` trains 360 iterations, takes the mean of the second half's iterates as
+the step's result, and predicts with the parent plus half of the newest update; and
+`improved_recipe_5` adds online random affine augmentation of the training lines, replays
+every corrected line (the newest page about half the draws), and decodes predictions by
+CTC beam search with a character language model of the corrected text; and
+`improved_recipe_6` adds a small random grid distortion to each augmented draw and trains
+10 iterations per previously corrected line (between 360 and 2880). Each was rerun
+through the harness (Experiment A and B joint runs), collected into
 `results/oct2026_improved_recipe_<n>/`, and added to Figure 3; Figures 1-2 and Tables 1-3
-always show the newest accepted recipe, now `improved_recipe_3`. Their results are in the
-[Run record](#run-record) and in `experiments/ocr_recipe_iterations/iteration_2/` and
-`iteration_3/`. Full settings:
+always show the newest accepted recipe (`improved_recipe_6`). Their results are in the [Run record](#run-record) and in
+`experiments/ocr_recipe_iterations/iteration_<n>/`; what each recipe changed, why, and what
+it gained, in plain words: `experiments/ocr_recipe_iterations/RECIPES.md`. Full settings:
 
-| Recipe | `freeze_batchnorm` | `update_retention` | `num_iter` | `lr` |
-| --- | --- | --- | ---: | ---: |
-| `current_recipe` | False | 1.0 | 60 | 0.2 |
-| `improved_recipe_1` | **True** | **0.75** | 60 | 0.2 |
-| `improved_recipe_2` | True | 0.75 | **180** | 0.2 |
-| `improved_recipe_3` | True | 0.75 | 180 | **0.4** |
+| Recipe | `freeze_batchnorm` | `update_retention` | `num_iter` | `lr` | step result | served | history replayed | augmentation | decoder |
+| --- | --- | --- | ---: | ---: | --- | --- | --- | --- | --- |
+| `current_recipe` | False | 1.0 | 60 | 0.2 | `best_norm_ED` | the step result | 10 lines | none | greedy |
+| `improved_recipe_1` | **True** | **0.75** | 60 | 0.2 | `best_norm_ED` | the step result | 10 lines | none | greedy |
+| `improved_recipe_2` | True | 0.75 | **180** | 0.2 | `best_norm_ED` | the step result | 10 lines | none | greedy |
+| `improved_recipe_3` | True | 0.75 | 180 | **0.4** | `best_norm_ED` | the step result | 10 lines | none | greedy |
+| `improved_recipe_4` | True | 0.75 | **360** | 0.4 | **iterate mean (second half)** | **parent + 50% of the update** | 10 lines | none | greedy |
+| `improved_recipe_5` | True | 0.75 | 360 | 0.4 | iterate mean (second half) | parent + 50% of the update | **all (newest page half the draws)** | **random affine** | **character LM beam search** |
+| `improved_recipe_6` | True | 0.75 | **10 per history line, 360-2880** | 0.4 | iterate mean (second half) | parent + 50% of the update | all (newest page half the draws) | **random affine + grid warp** | character LM beam search |
 
-Bold marks what each recipe changed. Everything else is the same in all four (the GUI
-runtime recipe: Adadelta, batch size 1, 10 history lines replayed per step, `best_norm_ED`
-checkpoint, `batch_max_pad` width policy, no augmentation); the code is the source of
+Bold marks what each recipe changed. Everything else is the same in all seven (the GUI
+runtime recipe: Adadelta, batch size 1, `batch_max_pad` width policy); the code is the source of
 truth (`app/recognition/active_learning_recipe.py`, `OCR_RECIPE_REVISIONS`, applied on top
 of `app/ocr_active_learning_runtime._runtime_recipe()`).
 
@@ -689,6 +701,11 @@ are identical.
   (0.065-0.108) in the bottom quarter and their ~0.005 gap at about 2 mm. A thin strip
   above each metric's panel holds the VLM level and its value; the panel below zooms in
   on the curves. `make_figures.py --figure3-axis full` renders the single-scale version.
+  Since 2026-10-28 the axis is broken only when the VLM level is far above every panel's
+  curves (including it would stretch the panel's range by more than half,
+  `_vlm_far_above_curves`); otherwise the level is drawn inside a panel zoomed to 0.01
+  (`_zoom_range`), since a strip above the panel would show it above recipes that beat
+  it. With Gemini as the best VLM (0.116 Page CER, 0.054 TextEdit) the axis is whole.
   Figures 1 and 2 keep one scale.
 - Tables 2, 3 and 4 hold Figures 1, 2 and 3's numbers with 95% intervals.
 - `moderate_layout` moves from the Easy to the Hard group, in Figure 1 and in Table 1's
@@ -729,7 +746,7 @@ run-to-run noise.
 | 1 Joint | 2 | 2026-10-25 14:22 | 2026-10-25 18:00 | 0 | early check 6 (joint only), October minus July on the 3 July manuscripts: untuned rows within 0.0011 Page CER; fine-tuned rows within 0.0071 Page CER and 0.0062 TextEdit; pixel F1 within 0.0004 except `circular_layout` ft_3 (-0.0092). No regression beyond training noise. Stacked peak with OCR-only: 42.1 GB (17:58) |
 | 1 GNN-only | 2 | 2026-10-25 18:01 | 2026-10-25 20:26 | 0 | started on GPU 2 when joint exited 0, stacked beside OCR-only (`oct2026_stack_a`), see stacking note below |
 | 1 OCR-only | 2 | 2026-10-25 15:50 | 2026-10-25 18:26 | 0 | stacked beside joint on GPU 2, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, see stacking note below |
-| 2 Gemini e2e | none (API) | | | | **blocked**: AI Studio prepaid credits depleted (402 at the smoke, 2026-10-25 14:13); not launched. Smoke retried 15:13 with a new key (`_smoke_oct2026_vlm/cache_gemini_retry`): 4 x `429 RESOURCE_EXHAUSTED`, the key's project is on the Free Tier, where `gemini-4-argon` has `limit: 0` for requests and input tokens per minute and per day; needs a key from a billing-enabled project |
+| 2 Gemini e2e | none (API) | 2026-10-28 09:58 | 2026-10-28 10:16 | 0; 76/77 success | blocked on 2026-10-25 (AI Studio prepaid credits depleted, 402 at the smoke; a second key's Free Tier project then gave `429 RESOURCE_EXHAUSTED`, `limit: 0`). Acquired 2026-10-28 with a working key in `app/.env`, after a one-page smoke (`_smoke_oct2026_vlm/cache_gemini_2026-10-28`: success, 1,400 output tokens, complete JSON), in session `oct2026_vlm_gemini` with the step 2 settings. One failure: `moderate_layout` `233_0016`, `json_schema_error` on all 4 attempts (polygons written as flat 4-number lists), scored as empty output. The Gemini call sets no output-token cap (Claude's and ChatGPT's is 16,384); the largest answer, 19,312 output tokens (`moderate_layout` `233_0013`), parsed completely |
 | 2 Claude e2e | none (API) | 2026-10-25 14:18 | 2026-10-25 14:26 | 0; 77/77 success | every success `end_turn`; max 6,343 output tokens (`dense_layout` 22). One adapter rejection on `dense_layout` 28, attempt 1 (`TextLine/Coords must contain at least three distinct points`), succeeded on retry |
 | 2 Sarvam e2e | none (API) | 2026-10-25 14:18 | 2026-10-25 14:27 | 0; 76/77 success | `dense_layout` 10: `html_parse_error` on all 4 attempts, as in July; scored as empty output |
 | 3 Scoring, A | none (CPU) | 2026-10-25 18:01 | 2026-10-25 18:02 | 0 | `claude_e2e`, `sarvam_e2e` into `oct2026_joint_5fold`; Gemini not included (no cache). `reproducibility.training_run.json` kept; the rewritten manifest differs only in `created_at_utc` |
@@ -753,6 +770,19 @@ run-to-run noise.
 | Improved recipe 3 (iteration 3), A joint | 2 | 2026-10-27 06:38 | 2026-10-27 10:09 | 0 | `oct2026_improved_recipe_3_joint_5fold`, `--ocr-recipe improved_recipe_3` (= recipe 2 with `lr=0.4`), chosen by `experiments/ocr_recipe_iterations/iteration_3/`. Untuned rows equal recipe 2 runs' within 0.00024 (check 1). Recipe 3 minus recipe 2, all five pooled, Page CER at 1, 2, 3 pages: predicted layout -0.0059, -0.0070, -0.0059; perfect layout -0.0063, -0.0065, -0.0064 (all 95% intervals below 0). Largest gains on the harder manuscripts (`moderate_layout` up to -0.021); `mahavakyartha`, the lowest-error one, is slightly behind recipe 2 at 1-2 pages (+0.003 to +0.005, near run-to-run noise) though still better than untuned |
 | Improved recipe 3, B joint | 1 | 2026-10-27 06:42 | 2026-10-27 09:56 | 0 | `oct2026_improved_recipe_3_ext24_joint_5fold`. Recipe 3 minus recipe 2, joint, predicted layout, Page CER at 1, 2, 3, 4, 8, 16, 24 pages: -0.0038, -0.0051, -0.0028, -0.0038, -0.0014, -0.0032, -0.0012. Figure 3's four curves are ordered at every depth; at 24 pages 0.0692 (current), 0.0648, 0.0627, 0.0616 (recipe 3) |
 | Improved recipe 3 bundle and outputs | none | 2026-10-27 10:09 | 2026-10-27 10:09 | written | `results/oct2026_improved_recipe_3/` collected and all 7 outputs rendered by `oct2026_improved3_orchestrate`: Figures 1-2 and Tables 1-3 from recipe 3, Figure 3 and Table 4 with all four recipes (checked visually). Committed by the user in `30b7150` |
+| Improved recipe 4 (iteration 4), A joint | 0 | 2026-10-27 16:57 | 2026-10-27 23:24 | 0 | `oct2026_improved_recipe_4_joint_5fold`, `--ocr-recipe improved_recipe_4` (= recipe 3 with 360 iterations, the mean of the second half's iterates as the step result, predictions from parent + 50% of the newest update), chosen by `experiments/ocr_recipe_iterations/iteration_4/`; stacked with B joint on GPU 0 (GPU 1 ran iteration 5's search, GPU 2 was another user's). Recipe 4 minus recipe 3, Page CER at 1, 2, 3 pages, perfect layout: `dvadasha` -0.0045, -0.0026, -0.0033; `mahavakyartha` -0.0083, -0.0075, -0.0027; `dense_layout` -0.0058, -0.0071, -0.0084; `circular_layout` -0.0037, -0.0067, -0.0052; `moderate_layout` +0.0161, -0.0004, -0.0050 (the served half-update's known cost at 1 page on the most out-of-domain manuscript; iteration 4's guard measured +0.011) |
+| Improved recipe 4, B joint | 0 | 2026-10-27 17:01 | 2026-10-27 23:34 | 0 | `oct2026_improved_recipe_4_ext24_joint_5fold`. Recipe 4 minus recipe 3, Page CER at 1, 2, 3, 4, 8, 16, 24 pages: predicted layout -0.0052, -0.0031, -0.0031, -0.0022, -0.0023, -0.0016, -0.0016; perfect layout -0.0051, -0.0032, -0.0034, -0.0020, -0.0025, -0.0018, -0.0017. Figure 3's five curves are ordered at every depth; perfect layout at 24 pages 0.0685 (current), 0.0644, 0.0619, 0.0607, 0.0591 (recipe 4) |
+| Improved recipe 4 bundle and outputs | none | 2026-10-27 23:34 | 2026-10-27 23:34 | written | `results/oct2026_improved_recipe_4/` collected and all 7 outputs rendered by `oct2026_improved4_orchestrate` (log `_launch/improved_recipe_4_orchestrate.log`); superseded as the newest by recipe 5 once its bundle is collected |
+| Improved recipe 5 equivalence smoke | 0 | 2026-10-27 23:37 | 2026-10-27 23:40 | 0 | `_smoke_improved5_dvadasha_ext24_fold1` (fold 1, `--no-gnn-finetuning`): Page CER 0.0968 untuned, 0.0731 at 1 page and 0.0697 at 2 against `run.py`'s three seeds 0.0711-0.0734 and 0.0676-0.0747; every step replayed all history lines, augmented online, skipped the validation pass, averaged 36 iterates and predicted with the served half-update and the `char_lm_beam` decoder |
+| Improved recipe 5 (iteration 5), A joint | 0 | 2026-10-27 23:41 | 2026-10-28 04:26 | 0 | `oct2026_improved_recipe_5_joint_5fold`, `--ocr-recipe improved_recipe_5` (= recipe 4 with online random affine augmentation, every corrected line replayed with the newest page about half the draws, no validation pass, and CTC beam-search decoding with a character language model of the corrected text), chosen by `experiments/ocr_recipe_iterations/iteration_5/`; stacked with B joint on GPU 0 as for recipe 4 (GPU 1 runs iteration 6's search, GPU 2 is another user's) |
+| Improved recipe 5, B joint | 0 | 2026-10-27 23:45 | 2026-10-28 03:45 | 0 | `oct2026_improved_recipe_5_ext24_joint_5fold` |
+| Improved recipe 5 bundle and outputs | none | 2026-10-28 04:26 | 2026-10-28 04:26 | written | `results/oct2026_improved_recipe_5/` collected and all 7 outputs rendered by `oct2026_improved5_orchestrate` (log `_launch/improved_recipe_5_orchestrate.log`). Against recipe 4, Figure 3's folds, Page CER at 1, 2, 3, 4, 8, 16, 24 pages, predicted layout: 0.0804, 0.0773, 0.0744, 0.0685, 0.0595, 0.0547, 0.0509 (-0.0064, -0.0051, -0.0057, -0.0074, -0.0107, -0.0096, -0.0091); perfect layout 0.0796, 0.0764, 0.0732, 0.0678, 0.0591, 0.0539, 0.0501 (-0.0063 .. -0.0104). Experiment A lower at every manuscript and depth, `moderate_layout` at 1 page included (-0.0199 perfect layout, -0.0185 predicted); superseded as the newest by recipe 6 once its bundle is collected |
+| Improved recipe 6 equivalence smoke | 0 | 2026-10-28 04:29 | 2026-10-28 04:32 | 0 | `_smoke_improved6_dvadasha_ext24_fold1` (fold 1, `--no-gnn-finetuning`): Page CER 0.0968 untuned, 0.0676 at 1 page (`run.py`'s seed 1111: the same 0.06760) and 0.0658 at 2 (its three seeds 0.0657-0.0667); the steps trained 360 iterations (12 history lines at step 2, below the 360 floor) with `online_augmentation: random_affine_warp` |
+| Improved recipe 6 (iteration 6), A joint | 0 | 2026-10-28 04:34 | 2026-10-28 08:45 | 0 | `oct2026_improved_recipe_6_joint_5fold`, `--ocr-recipe improved_recipe_6` (= recipe 5 with a random grid distortion after each augmented draw's affine, and 10 iterations per previously corrected line, between 360 and 2880), chosen by `experiments/ocr_recipe_iterations/iteration_6/`; stacked with B joint on GPU 0 (GPU 1 ran iteration 7's search, GPU 2 was another user's). Recipe 6 minus recipe 5, all five pooled, Page CER at 1, 2, 3 pages: predicted layout -0.0030, -0.0015, -0.0009; perfect layout -0.0029, -0.0019, -0.0019. With perfect layout lower at every depth on four manuscripts; `mahavakyartha` +0.0014 at 2 pages (predicted layout up to +0.0036), within run-to-run noise |
+| Improved recipe 6, B joint | 0 | 2026-10-28 04:38 | 2026-10-28 10:11 | 0 | `oct2026_improved_recipe_6_ext24_joint_5fold`. Recipe 6 minus recipe 5, Page CER at 1, 2, 3, 4, 8, 16, 24 pages: predicted layout -0.0016, -0.0017, -0.0019, -0.0003, -0.0011, -0.0024, -0.0012; perfect layout -0.0023, -0.0017, -0.0019, -0.0002, -0.0012, -0.0024, -0.0010. Lower at every depth, so recipe 6 stays in Figure 3 (the user's criterion, 2026-10-28). At 24 pages 0.0496 predicted layout, 0.0491 perfect (recipe 5: 0.0509, 0.0501) |
+| Improved recipe 6 bundle and outputs | none | 2026-10-28 10:11 | 2026-10-28 10:11 | written | `results/oct2026_improved_recipe_6/` collected and all 7 outputs rendered by `oct2026_improved6_orchestrate` (log `_launch/improved_recipe_6_orchestrate.log`); Figure 3 with seven recipes checked visually. The recipe iterations end here (user decision 2026-10-28): iteration 7's `improved_recipe_7` is accepted by the search but left for later, with no paper runs |
+| Gemini scoring, A and B | none (CPU) | 2026-10-28 10:18 | 2026-10-28 10:20 | 0 | `gemini_e2e`, `claude_e2e`, `sarvam_e2e` into `oct2026_joint_5fold` and, with `--train-size 24`, `oct2026_ext24_joint_5fold`: the commands of step 3.1 and the B scoring (log `_launch/oct2026_score_gemini.log`) |
+| Gemini bundles and outputs | none | 2026-10-28 10:21 | 2026-10-28 10:30 | written | every bundle (`current_recipe`, `improved_recipe_1`-`6`) re-collected: each gained only its `gemini_e2e` rows (30 in Figure 1's file, 6 in Figure 2's, 24 in Table 1's) and no other value changed. Gemini (`gemini-4-argon`) is now the best VLM for every manuscript in both experiments; all five pooled, Page CER / TextEdit: Gemini 0.182 / 0.117, Claude 0.310 / 0.240, Sarvam 0.342 / 0.239; B (`dvadasha`): Gemini 0.116 / 0.054. Figure 3's axis is now broken only when the VLM level is far above every panel's curves (see [Paper outputs](#paper-outputs)); Gemini's is not, so each panel has one zoomed scale with the VLM level inside it, and recipes 5 and 6 fall below Gemini's TextEdit from 8 pages on (0.051 against 0.054). Checked visually; preview recompiled (`figures/oct2026_preview_all_outputs.pdf`) |
 
 **GPU note (2026-10-25).** At launch only GPU 2 was free: GPUs 0 and 1 were at 100% with
 another project's 600-epoch training (`w4c25_pollution`, running since 2026-10-23/24).

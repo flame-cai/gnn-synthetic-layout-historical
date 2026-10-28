@@ -144,7 +144,9 @@ def load_inference_model(saved_model_path: str | Path, device=None, **overrides)
     return model, converter, opt, device
 
 
-def run_line_image_inference_from_loaded_model(image_root: str | Path, model, converter, opt, device):
+def run_line_image_inference_from_loaded_model(image_root: str | Path, model, converter, opt, device, decoder=None):
+    """Recognise every line image under image_root. `decoder`, if given, maps one line's
+    [T, C] CTC log-probabilities (numpy) to its text instead of greedy decoding."""
     dataset = RawDataset(root=str(image_root), opt=opt)
     align_collate = AlignCollate(
         imgH=opt.imgH,
@@ -172,8 +174,12 @@ def run_line_image_inference_from_loaded_model(image_root: str | Path, model, co
             if "CTC" in str(opt.Prediction):
                 preds = model(image, text_for_pred, is_train=False)
                 preds_size = torch.IntTensor([preds.size(1)] * batch_size)
-                _, preds_index = preds.max(2)
-                preds_str = converter.decode(preds_index, preds_size)
+                if decoder is not None:
+                    log_probs = preds.log_softmax(2).float().cpu().numpy()
+                    preds_str = [decoder(line_log_probs) for line_log_probs in log_probs]
+                else:
+                    _, preds_index = preds.max(2)
+                    preds_str = converter.decode(preds_index, preds_size)
             else:
                 length_for_pred = torch.IntTensor([opt.batch_max_length] * batch_size).to(device)
                 preds = model(image, text_for_pred, is_train=False)

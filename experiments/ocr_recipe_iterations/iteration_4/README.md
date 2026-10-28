@@ -157,7 +157,7 @@ with the mechanism in `app/recognition/train.py` (`IterateAverage`, saved as
 continues each ladder from the chain checkpoint and predicts with the served one. The GUI
 default is unchanged. The GUI runtime does not yet use the served checkpoint; that wiring
 is `gui_served_checkpoint.patch` in this directory, for review (the user asked that only
-the opt-in part be applied).
+the opt-in part be applied). (Applied on 2026-10-28, when the user made `improved_recipe_6` the GUI default; see `PRODUCTION.md`, "OCR runtime recipe".)
 
 Harness equivalence smoke (`app/tests/logs/_smoke_improved4_dvadasha_ext24_fold1`): 0.0759
 Page CER on fold 1 at 1 page (untuned 0.0970), against 0.0790, 0.0772, 0.0781 for `run.py`'s
@@ -166,6 +166,15 @@ three seeds; the step kept `iterate_average.pth` and predicted from `served_upda
 0.0807-0.0818.) Paper runs launched 2026-10-27 16:57, both on GPU 0 as for recipe 1, so
 that GPU 1 can take iteration 5's search jobs (which never share a GPU with paper runs);
 GPU 2 was another user's.
+
+**Paper runs** (finished 2026-10-27 23:34, both exit 0; bundle
+`results/oct2026_improved_recipe_4/`, outputs re-rendered): on Figure 3's folds recipe 4
+minus recipe 3, perfect layout, at 1, 2, 3, 4, 8, 16, 24 pages: -0.0051, -0.0032, -0.0034,
+-0.0020, -0.0025, -0.0018, -0.0017 (0.0859 at 1 page, 0.0591 at 24); predicted layout
+-0.0052, -0.0031, -0.0031, -0.0022, -0.0023, -0.0016, -0.0016. Figure 3's five curves are
+ordered at every depth. Experiment A (5 manuscripts, 1-3 pages, perfect layout) is better
+everywhere except `moderate_layout` at 1 page (+0.0161), the cost of serving half the
+update that the guard had shown (+0.011).
 
 **Side measurement, not a recipe change** (`diagnose.py tta_depth`; the verifier's test
 slots of the Figure 3 folds): averaging the CTC posteriors over vertically shifted copies

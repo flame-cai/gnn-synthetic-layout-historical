@@ -1,0 +1,28 @@
+# GUI wiring for improved_recipe_6 (APPLIED 2026-10-28, when improved_recipe_6 became the GUI default; kept as the record of the change). Apply AFTER
+# experiments/ocr_recipe_iterations/iteration_4/gui_served_checkpoint.patch and
+# experiments/ocr_recipe_iterations/iteration_5/gui_recipe_5.patch.
+#
+# improved_recipe_6's options live in app/recognition and the experiment harness already
+# uses them. Its "random_affine_warp" augmentation reaches GUI training through
+# augmentation_policy as it is; without this patch a GUI runtime switched to
+# improved_recipe_6 would train 360 iterations at every step instead of 10 per history
+# line (360 to 2880). With it, the runtime passes num_iter_per_history_line and
+# max_num_iter to fine_tune_checkpoint_on_pages. With the default recipe (both None)
+# nothing changes. Apply from the repository root with
+#   git apply experiments/ocr_recipe_iterations/iteration_4/gui_served_checkpoint.patch
+#   git apply experiments/ocr_recipe_iterations/iteration_5/gui_recipe_5.patch
+#   git apply experiments/ocr_recipe_iterations/iteration_6/gui_recipe_6.patch
+# then run python -m unittest app/tests/test_ocr_recipe_revisions_unit.py.
+diff --git a/app/ocr_active_learning_runtime.py b/app/ocr_active_learning_runtime.py
+index 7818883..809226e 100644
+--- a/app/ocr_active_learning_runtime.py
++++ b/app/ocr_active_learning_runtime.py
+@@ -1308,6 +1308,8 @@ def _train_candidate_step(job_payload: dict) -> dict:
+             replay_all_history=bool(recipe.replay_all_history),
+             newest_page_share=recipe.newest_page_share,
+             validate_at_checks=bool(recipe.validate_at_checks),
++            num_iter_per_history_line=recipe.num_iter_per_history_line,
++            max_num_iter=recipe.max_num_iter,
+             **recipe.to_training_overrides(),
+         )
+ 

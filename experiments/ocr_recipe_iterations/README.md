@@ -14,20 +14,34 @@ paper outputs (`experiments/downstream_ocr/OCTOBER_2026_RUN.md`, "Improved recip
 | 2 | `improved_recipe_2` | 180 training iterations per page step instead of 60 | `iteration_2/README.md` |
 | 3 | `improved_recipe_3` | learning rate 0.4 instead of 0.2 | `iteration_3/README.md` |
 | 4 | `improved_recipe_4` | 360 iterations, the step's result is the mean of the second half's iterates; predictions use half of the newest update | `iteration_4/README.md` |
+| 5 | `improved_recipe_5` | random geometric variants of most training draws; every corrected line replayed (newest page half the draws); predictions decoded with a character language model of the corrected text | `iteration_5/README.md` |
+| 6 | `improved_recipe_6` | each augmented draw also gets a small random grid distortion; a step trains 10 iterations per previously corrected line (360 to 2880) | `iteration_6/README.md` |
+| 7 | `improved_recipe_7` (accepted; not yet applied or rerun for the paper: `iteration_7/recipe_7.patch`) | each step also trains on the 26 most confident long lines of the next 10 not-yet-corrected pages, labelled with the tool's own transcription; the decoder's LM no longer repeats the character prior (PMI fusion); training labels keep their case | `iteration_7/README.md` |
+
+What each recipe changed, why, what it costs and what it gained, in plain words and with
+every setting: `RECIPES.md`.
+
+The iterations were concluded at 09:30 on 2026-10-28 (user decision): iteration 8 was
+started and stopped before any result, and its files were removed; recipe 7 was then left
+for later. Figure 3 ends with recipe 6, which the
+user also made the GUI's OCR recipe (`PRODUCTION.md`, "OCR runtime recipe").
 
 Full settings of each recipe (cumulative):
 
-| Recipe | `freeze_batchnorm` | `update_retention` | `num_iter` | `lr` | step result (`sibling_checkpoint_strategy`) | `serve_retention` |
-| --- | --- | --- | ---: | ---: | --- | --- |
-| `current_recipe` | False | 1.0 | 60 | 0.2 | `best_norm_ed` | None |
-| `improved_recipe_1` | **True** | **0.75** | 60 | 0.2 | `best_norm_ed` | None |
-| `improved_recipe_2` | True | 0.75 | **180** | 0.2 | `best_norm_ed` | None |
-| `improved_recipe_3` | True | 0.75 | 180 | **0.4** | `best_norm_ed` | None |
-| `improved_recipe_4` | True | 0.75 | **360** | 0.4 | **`iterate_average`** (from 50%) | **0.5** |
+| Recipe | `freeze_batchnorm` | `update_retention` | `num_iter` | `lr` | step result (`sibling_checkpoint_strategy`) | `serve_retention` | history replayed | `augmentation_policy` | `decoder` |
+| --- | --- | --- | ---: | ---: | --- | --- | --- | --- | --- |
+| `current_recipe` | False | 1.0 | 60 | 0.2 | `best_norm_ed` | None | 10 lines | none | greedy |
+| `improved_recipe_1` | **True** | **0.75** | 60 | 0.2 | `best_norm_ed` | None | 10 lines | none | greedy |
+| `improved_recipe_2` | True | 0.75 | **180** | 0.2 | `best_norm_ed` | None | 10 lines | none | greedy |
+| `improved_recipe_3` | True | 0.75 | 180 | **0.4** | `best_norm_ed` | None | 10 lines | none | greedy |
+| `improved_recipe_4` | True | 0.75 | **360** | 0.4 | **`iterate_average`** (from 50%) | **0.5** | 10 lines | none | greedy |
+| `improved_recipe_5` | True | 0.75 | 360 | 0.4 | `iterate_average` (from 50%) | 0.5 | **all** (`replay_all_history`; newest page `newest_page_share` 0.5) | **`random_affine`** | **`char_lm_beam`** |
+| `improved_recipe_6` | True | 0.75 | **360, or 10 per history line up to 2880** (`num_iter_per_history_line`, `max_num_iter`) | 0.4 | `iterate_average` (from 50%) | 0.5 | all (newest page 0.5) | **`random_affine_warp`** | `char_lm_beam` |
 
-Bold marks what each recipe changed. Everything else is the same in all five (the GUI
-runtime recipe: Adadelta, batch size 1, 10 history lines replayed per step,
-`batch_max_pad` width policy, no augmentation); the code is the source of
+Bold marks what each recipe changed (recipe 5 also skips the validation pass,
+`validate_at_checks: False`, which only its iterate average used). Everything else is the
+same in all seven (the GUI runtime recipe: Adadelta, batch size 1, `batch_max_pad` width
+policy); the code is the source of
 truth (`app/recognition/active_learning_recipe.py`, `OCR_RECIPE_REVISIONS`, applied on top
 of `app/ocr_active_learning_runtime._runtime_recipe()`).
 

@@ -42,7 +42,7 @@ PAGE_NS = {"p": "http://schema.primaresearch.org/PAGE/gts/pagecontent/2013-07-15
 BASE_GNN_CHECKPOINT = APP_ROOT / "pretrained_gnn" / "v2.pt"
 BASE_OCR_CHECKPOINT = APP_ROOT / "recognition" / "pretrained_model" / "vadakautuhala.pth"
 LAYOUT_RECIPE = APP_ROOT / "pretrained_gnn" / "gnn_active_learning.yaml"
-SOURCE_MANUSCRIPT = APP_ROOT / "input_manuscripts" / "dense"
+SOURCE_MANUSCRIPT = APP_ROOT / "input_manuscripts" / "dense_layout"
 SOURCE_PAGE = "10"
 JOB_TIMEOUT_SECONDS = 900.0
 
@@ -86,7 +86,11 @@ class ActiveLearningJointEndToEndTest(unittest.TestCase):
             source = source_output / "page-xml-format" / name
             if source.is_file():
                 shutil.copy2(source, xml_dir / name)
-        shutil.copy2(source_output / "images_resized" / f"{page_id}.jpg", image_dir / f"{page_id}.jpg")
+        # released manuscripts keep the resized images beside layout_analysis_output/
+        source_image = source_output / "images_resized" / f"{page_id}.jpg"
+        if not source_image.is_file():
+            source_image = SOURCE_MANUSCRIPT / "images_resized" / f"{page_id}.jpg"
+        shutil.copy2(source_image, image_dir / f"{page_id}.jpg")
         for suffix in GRAPH_FORMAT_SUFFIXES:
             shutil.copy2(
                 source_output / "gnn-format" / f"{page_id}{suffix}",

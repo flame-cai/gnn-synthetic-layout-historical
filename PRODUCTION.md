@@ -457,7 +457,11 @@ the 32-pixel CTC minimum. `get_model_config` takes the width policy from
 inference sees the same input width that fine-tuning and the research harness
 use. Inference batch size is pinned to 1, because `batch_max_pad` pads a batch
 to its widest line and larger batches would make a line's text depend on the
-other lines in its batch. Greedy CTC decoding runs on CPU indices. Across the
+other lines in its batch. Lines are decoded as the runtime recipe says (see
+[OCR runtime recipe](#ocr-runtime-recipe)): under `improved_recipe_6`, by CTC
+beam search with a character language model of the manuscript's corrected text
+(`ocr_active_learning_runtime.recognition_decoder`, `recognition/ctc_lm_decoder.py`),
+and greedily (argmax on CPU indices) while no page has been committed with text. Across the
 5-fold held-out evaluation of `circle_new`, `dense`, and `yajn`, this matches
 the former fixed 2000-pixel padding within 0.15 CER points while making
 per-line inference about 2-3x faster.
@@ -572,7 +576,49 @@ lineage/audit purposes, but their model directory is removed. Set
 `OCR_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS=0` to keep obsolete checkpoint
 directories during debugging.
 
-The active runtime recipe is based on
+### OCR runtime recipe
+
+The GUI fine-tunes and recognises with `improved_recipe_6` (adopted 2026-10-28),
+the newest OCR recipe accepted by the LLM + verifier recipe iterations and rerun
+for the paper's Figure 3 (`experiments/ocr_recipe_iterations/README.md`; what
+each recipe changed and why, in plain words:
+`experiments/ocr_recipe_iterations/RECIPES.md`).
+`ocr_active_learning_runtime._runtime_recipe()` applies that revision
+(`OCR_RECIPE_REVISIONS` in `app/recognition/active_learning_recipe.py`) to the
+base recipe `_base_runtime_recipe()`. Set `OCR_RUNTIME_RECIPE_REVISION` to
+another revision name to change it (`current_recipe` is the base itself, the
+behaviour before 2026-10-28). The experiment harness always starts from
+`_base_runtime_recipe()` (its `current_recipe`) and applies its own
+`--ocr-recipe`, so the GUI's choice does not change the experiments.
+
+One page step under `improved_recipe_6`:
+
+- BatchNorm statistics frozen; Adadelta, learning rate 0.4, batch size 1.
+- Every line of every corrected page is replayed, the newest page's lines
+  replicated to about half of the draws. Each draw is, with probability 0.8, a
+  random affine variant of its line followed by a small random grid distortion
+  (`dataset.RandomLineAffine`).
+- 360 iterations, or 10 per line on earlier corrected pages, up to 2880
+  (`num_iter_per_history_line`, `max_num_iter`). No validation pass; the step's
+  result is the mean of the iterates over the second half (`iterate_average`).
+- The checkpoint the next step continues from (`model.pth`) keeps 75% of the
+  step's update; recognition uses `served.pth` next to it (parent + 50% of the
+  update), recorded as the checkpoint's `inference_path` in the registry
+  (`ManuscriptOcrRegistry.active_inference_checkpoint`). Rebase, fallback and
+  pruning work on `model.pth` as before.
+- Recognition decodes with the character LM of the corrected text: every
+  page's latest supervised commit, one entry per TextLine
+  (`corrected_text_lines`).
+
+A step therefore trains 360-2880 iterations instead of 60, roughly 0.5-4 minutes
+on an RTX 6000 Ada rather than ~10 s (the first page's step, fine-tune plus
+promotion, took 30 s in the app-level check of 2026-10-28). Reading a page still preempts a running
+step (it is requeued and restarts), so a page read while the previous page's step
+runs is predicted with the checkpoint before that step. Manuscripts fine-tuned
+before the switch keep their checkpoints, and later steps continue from them
+with the new recipe; an `ocr_rebase` replays every corrected page with it.
+
+The base recipe is
 `DEFAULT_OCR_ACTIVE_LEARNING_RECIPE` in
 `app/recognition/active_learning_recipe.py`:
 
@@ -589,8 +635,10 @@ The active runtime recipe is based on
 - `regression_guard_abs=0.005`
 
 The shared default recipe uses `sibling_checkpoint_strategy=page_cer_selector`.
-The GUI runtime overrides this to `best_norm_ed` unless
-`OCR_RUNTIME_SIBLING_CHECKPOINT_STRATEGY` is set.
+The GUI's base recipe overrides this to `best_norm_ed` unless
+`OCR_RUNTIME_SIBLING_CHECKPOINT_STRATEGY` is set; revisions from
+`improved_recipe_4` on set `iterate_average` themselves, so the variable only
+matters for `current_recipe` to `improved_recipe_3`.
 
 The GUI runtime does not rerun the full research verifier on every save.
 Runtime candidate checkpoints are directly promoted after successful training

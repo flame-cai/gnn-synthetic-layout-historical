@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, replace
 
 
@@ -8,6 +9,32 @@ SUPPORTED_SIBLING_CHECKPOINT_STRATEGIES = {
     "best_norm_ed",
     "iterate_average",
 }
+
+
+# How predictions turn CTC outputs into text: "greedy" (best class per frame), or
+# "char_lm_beam" (ctc_lm_decoder: beam search with a character language model of the
+# manuscript's corrected text; greedy until there is corrected text).
+SUPPORTED_DECODERS = {"greedy", "char_lm_beam"}
+
+
+def validate_history_scaled_num_iter(num_iter, num_iter_per_history_line, max_num_iter) -> None:
+    if (num_iter_per_history_line is None) != (max_num_iter is None):
+        raise ValueError("num_iter_per_history_line and max_num_iter are set together")
+    if num_iter_per_history_line is not None and (int(num_iter_per_history_line) <= 0 or int(max_num_iter) < int(num_iter)):
+        raise ValueError(
+            f"need num_iter_per_history_line > 0 and max_num_iter >= num_iter, got "
+            f"{num_iter_per_history_line}, {max_num_iter} (num_iter {num_iter})"
+        )
+
+
+def history_scaled_num_iter(num_iter: int, history_line_count: int, num_iter_per_history_line: int | None,
+                            max_num_iter: int | None) -> int:
+    """A step's iteration count: num_iter, or with num_iter_per_history_line that many per
+    history line, rounded up to a multiple of 5 and clamped to [num_iter, max_num_iter]."""
+    if num_iter_per_history_line is None:
+        return int(num_iter)
+    scaled = 5 * math.ceil(int(num_iter_per_history_line) * int(history_line_count) / 5)
+    return max(int(num_iter), min(int(max_num_iter), scaled))
 
 
 def normalize_sibling_checkpoint_strategy(value: str) -> str:
@@ -47,6 +74,23 @@ class OcrActiveLearningRecipe:
     # serve_retention * (fine-tuned - parent), while the next step still continues from
     # the update_retention checkpoint. None: predictions use that checkpoint.
     serve_retention: float | None = None
+    # Replay every line of the previously corrected pages instead of a sample of
+    # history_sample_line_count of them.
+    replay_all_history: bool = False
+    # When set, the newest page's lines are replicated so that they make up about this
+    # share of each step's training draws, however much history is replayed.
+    newest_page_share: float | None = None
+    # Run the validation pass over the training lines at each check. Only a
+    # best-checkpoint strategy needs it; with "iterate_average" the checks just feed the
+    # average.
+    validate_at_checks: bool = True
+    # See SUPPORTED_DECODERS.
+    decoder: str = "greedy"
+    # When set, a step trains for this many iterations per line of the previously
+    # corrected pages (rounded up to a multiple of 5), at least num_iter and at most
+    # max_num_iter, so the replayed history keeps getting a few draws per line.
+    num_iter_per_history_line: int | None = None
+    max_num_iter: int | None = None
 
     def __post_init__(self):
         object.__setattr__(
@@ -60,6 +104,13 @@ class OcrActiveLearningRecipe:
             raise ValueError(f"average_iterates_from must be in [0, 1), got {self.average_iterates_from}")
         if self.serve_retention is not None and not 0.0 < float(self.serve_retention) <= 1.0:
             raise ValueError(f"serve_retention must be in (0, 1] or None, got {self.serve_retention}")
+        if self.newest_page_share is not None and not 0.0 < float(self.newest_page_share) < 1.0:
+            raise ValueError(f"newest_page_share must be in (0, 1) or None, got {self.newest_page_share}")
+        if self.decoder not in SUPPORTED_DECODERS:
+            raise ValueError(f"Unsupported decoder: {self.decoder}")
+        if not self.validate_at_checks and self.sibling_checkpoint_strategy != "iterate_average":
+            raise ValueError("validate_at_checks=False needs sibling_checkpoint_strategy 'iterate_average'")
+        validate_history_scaled_num_iter(self.num_iter, self.num_iter_per_history_line, self.max_num_iter)
 
     def to_training_overrides(self) -> dict:
         return {
@@ -106,6 +157,46 @@ OCR_RECIPE_REVISIONS = {
         "lr": 0.4,
         "sibling_checkpoint_strategy": "iterate_average",
         "serve_retention": 0.5,
+    },
+    # iteration 5 (experiments/ocr_recipe_iterations/iteration_5, 2026-10-28): each step
+    # fitted the same ~23 lines over and over, and saw only a sample of the history. Now
+    # every draw is a fresh geometric variant of its line with probability 0.8 (random
+    # affine, dataset.RandomLineAffine), every corrected line is replayed with the newest
+    # page about half the draws, and predictions are decoded by beam search with a
+    # character language model of the corrected text (ctc_lm_decoder). The checks only
+    # feed the iterate average, so the validation pass is skipped.
+    "improved_recipe_5": {
+        "freeze_batchnorm": True,
+        "update_retention": 0.75,
+        "num_iter": 360,
+        "lr": 0.4,
+        "sibling_checkpoint_strategy": "iterate_average",
+        "serve_retention": 0.5,
+        "validate_at_checks": False,
+        "augmentation_policy": "random_affine",
+        "replay_all_history": True,
+        "newest_page_share": 0.5,
+        "decoder": "char_lm_beam",
+    },
+    # iteration 6 (experiments/ocr_recipe_iterations/iteration_6, 2026-10-28): the affine
+    # variants left the within-scribe shape variation untouched; each augmented draw now
+    # also gets a small random grid distortion (dataset.RandomLineAffine warp). A step
+    # trains 10 iterations per history line (360 to 2880), so deep steps still fit the
+    # augmented history.
+    "improved_recipe_6": {
+        "freeze_batchnorm": True,
+        "update_retention": 0.75,
+        "num_iter": 360,
+        "lr": 0.4,
+        "sibling_checkpoint_strategy": "iterate_average",
+        "serve_retention": 0.5,
+        "validate_at_checks": False,
+        "augmentation_policy": "random_affine_warp",
+        "replay_all_history": True,
+        "newest_page_share": 0.5,
+        "decoder": "char_lm_beam",
+        "num_iter_per_history_line": 10,
+        "max_num_iter": 2880,
     },
 }
 

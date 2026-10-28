@@ -32,6 +32,7 @@ from ocr_active_learning_runtime import (
     summarize_manuscript_active_learning,
     summarize_page_active_learning,
     _prepare_revision_pages,
+    _runtime_recipe,
 )
 
 
@@ -125,10 +126,8 @@ class RecognitionActiveLearningBackendUnitTest(unittest.TestCase):
 
         self.assertEqual(len(orchestrator.jobs), 1)
         self.assertEqual(orchestrator.jobs[0].job_type, JobType.OCR_FINE_TUNE.value)
-        self.assertEqual(
-            orchestrator.jobs[0].payload["recipe"]["sibling_checkpoint_strategy"],
-            "best_norm_ed",
-        )
+        # the job carries the GUI's runtime recipe
+        self.assertEqual(orchestrator.jobs[0].payload["recipe"], _runtime_recipe().to_dict())
         self.assertNotIn("verifier_revision_refs", orchestrator.jobs[0].payload)
         self.assertEqual(result["revision"]["revision_number"], 1)
         self.assertTrue(result["entered_active_learning"])

@@ -323,7 +323,11 @@ Current limitation: this OCR hyperparameter harness was implemented as a policy
 study and retained production recipe. It does not currently have persistent
 checked-in `benchmark_recipe` and `proposed_recipe` role pins equivalent to the
 text-line strategy role config. Future OCR recipe changes should add or emulate
-that role discipline before replacing the retained recipe.
+that role discipline before replacing the retained recipe. The OCR recipe
+iterations (see [Recipe Iterations](#recipe-iterations)) emulate it: each
+iteration's `control` is the newest accepted recipe, its candidates are written
+down before they run, and an accepted recipe becomes a named revision in
+`OCR_RECIPE_REVISIONS`.
 
 #### Tuned Variables
 
@@ -341,8 +345,9 @@ The OCR study code can vary:
 - checkpoint sibling selection strategy
 - shuffle behavior
 
-The active code path currently keeps only the selected recipe as the default
-runtime recipe.
+The default recipe object keeps the originally selected recipe. Improved recipes
+are named revisions applied on top of it (`OCR_RECIPE_REVISIONS`), and the GUI
+runtime runs one of them (see below).
 
 The current harness supports explicit OCR width policies
 `global_2000_pad` and `batch_max_pad`, bounded CER-weighted oversampling,
@@ -354,7 +359,8 @@ available for verifier use.
 
 #### Retained Production Recipe
 
-The retained recipe is defined by `DEFAULT_OCR_ACTIVE_LEARNING_RECIPE`:
+The base recipe, which every recipe revision is applied to, is defined by
+`DEFAULT_OCR_ACTIVE_LEARNING_RECIPE`:
 
 - `training_policy=page_plus_random_history`
 - `history_sample_line_count=10`
@@ -370,7 +376,15 @@ The retained recipe is defined by `DEFAULT_OCR_ACTIVE_LEARNING_RECIPE`:
 
 The default recipe object uses `sibling_checkpoint_strategy=page_cer_selector`.
 The GUI active-learning runtime overrides that default to `best_norm_ed` unless
-`OCR_RUNTIME_SIBLING_CHECKPOINT_STRATEGY` is set.
+`OCR_RUNTIME_SIBLING_CHECKPOINT_STRATEGY` is set (`_base_runtime_recipe()`).
+
+Since 2026-10-28 the GUI does not run this base recipe itself but the revision
+`improved_recipe_6` of it (`_runtime_recipe()`; `OCR_RUNTIME_RECIPE_REVISION`
+selects another, `current_recipe` being the base), the sixth recipe accepted by
+the [Recipe Iterations](#recipe-iterations). The experiment harness keeps starting
+from `_base_runtime_recipe()` and applies its own `--ocr-recipe`, so the GUI's
+choice does not change the experiments. Runtime details: `PRODUCTION.md`, "OCR
+runtime recipe".
 
 #### Historical Study Evidence
 
@@ -417,6 +431,34 @@ Generated run artifacts may include:
 Those artifacts are local evidence. The selected recipe in source is the runtime
 source of truth.
 
+#### Recipe Iterations
+
+Since 2026-10-26 the recipe has been improved in iterations, each run with an LLM
+(Claude Code) diagnosing where the error is and proposing candidates, and the
+experiment harness's own evaluator (`experiments/downstream_ocr/`) as the
+verifier. The verifier is fixed before any result: pooled Page CER on the
+held-out pages of the paper's Figure 3 folds (`dvadasha_mahavakyartha_vicara`, 5
+folds of 24 training pages in a fixed order) at 1, 2, 3, 4 and 8 corrected pages.
+A candidate is accepted only if it is lower than the current recipe at every
+depth over three seeds, a paired page-clustered bootstrap puts the change below
+0, a guard on all five of the paper's manuscripts at 1-3 pages shows no pooled
+regression beyond 0.002 and no manuscript worse than untuned, and a step takes
+at most 3x as long. One recipe serves every manuscript, and test-page labels are
+never used.
+
+Seven recipes were accepted (`improved_recipe_1` to `_7`). Recipes 1-6 are in
+`OCR_RECIPE_REVISIONS` and were rerun through the full harness for the paper (one
+curve each in Figure 3); recipe 7 is kept as a patch for later. Where to read:
+
+- `experiments/ocr_recipe_iterations/RECIPES.md`: what each recipe changed, why,
+  what it costs and what it gained, in plain words.
+- `experiments/ocr_recipe_iterations/README.md`: the protocol, the runbook for an
+  iteration, the operating rules, and the settings table.
+- `experiments/ocr_recipe_iterations/iteration_<n>/README.md`: each iteration's
+  diagnosis, candidates, screening, finalists and decision.
+- `experiments/downstream_ocr/OCTOBER_2026_RUN.md`: the paper runs of each
+  accepted recipe.
+
 #### Runtime Adoption Contract
 
 The GUI runtime does not rerun the full research verifier on every save.
@@ -428,6 +470,9 @@ Runtime behavior is:
 - Layout saves do not create supervised OCR training data.
 - If active learning is enabled and the revision is new, the runtime queues OCR
   fine-tune or rebase jobs.
+- Each job trains, and recognition decodes, with the runtime recipe
+  `_runtime_recipe()` (`improved_recipe_6` unless `OCR_RUNTIME_RECIPE_REVISION`
+  names another revision).
 - Runtime state is manuscript-local under
   `input_manuscripts/<manuscript>/active_learning/recognition/`.
 - Candidate checkpoints are promoted through the manuscript OCR registry, not by
@@ -442,12 +487,16 @@ non-empty text line are required for supervised OCR input.
 To change OCR hyperparameters:
 
 1. Define the exact recipe change.
-2. Keep the current retained recipe as the benchmark.
+2. Keep the newest accepted recipe as the benchmark.
 3. Implement the proposed recipe without changing production runtime defaults.
 4. Run the OCR verifier against both recipes.
 5. Compare the primary curve metric and secondary metrics.
 6. Save evidence artifacts.
-7. Update `DEFAULT_OCR_ACTIVE_LEARNING_RECIPE` only after review.
+7. After review, add the accepted recipe as a named revision in
+   `OCR_RECIPE_REVISIONS`; keep `DEFAULT_OCR_ACTIVE_LEARNING_RECIPE` as the base,
+   so earlier revisions and the experiments keep their meaning. Making it the
+   GUI's recipe (`_DEFAULT_RUNTIME_OCR_RECIPE_REVISION` in
+   `app/ocr_active_learning_runtime.py`) is a separate, explicit adoption step.
 8. Update tests that pin the recipe.
 9. Keep old study code and evidence summaries.
 

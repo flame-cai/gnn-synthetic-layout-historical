@@ -1,4 +1,4 @@
-# GUI wiring for improved_recipe_4's served checkpoint (NOT applied; for review).
+# GUI wiring for improved_recipe_4's served checkpoint (APPLIED 2026-10-28, when improved_recipe_6 became the GUI default; kept as the record of the change).
 #
 # improved_recipe_4 trains a chain (model.pth, 75% of each update, which the next step
 # continues from) and serves predictions from a separate checkpoint (parent + 50% of the

@@ -57,7 +57,7 @@ The OCR side of the repository remains the most mature active-learning subsystem
 - `app/tests/recognition_finetuning_config.py`
 - `app/tests/recognition_finetuning_experiment.py`
 
-The retained OCR continuation recipe remains the hybrid `page_plus_random_history` recipe with:
+The original OCR continuation recipe is the hybrid `page_plus_random_history` recipe (`DEFAULT_OCR_ACTIVE_LEARNING_RECIPE`), with:
 
 - `history_sample_line_count=10`
 - `width_policy=batch_max_pad`
@@ -68,6 +68,8 @@ The retained OCR continuation recipe remains the hybrid `page_plus_random_histor
 - `num_iter=60`
 
 These hyperparameters were selected using the verifier-driven OCR fine-tuning research harness. In that verifier setting, this recipe was confirmed to always improve the model after fine-tuning.
+
+It is now the base of a series of improved recipes found by the LLM + verifier loop (`experiments/ocr_recipe_iterations/`), each accepted only when it lowered the error left after every number of corrected pages, and each named in `OCR_RECIPE_REVISIONS`. Since 2026-10-28 the GUI runs `improved_recipe_6`: BatchNorm statistics frozen, 75% of each step's update kept for the next step and 50% used for predictions, learning rate 0.4, every corrected line replayed with random geometric variants and small distortions of each line, 360 to 2880 iterations growing with the corrected text, the step's result the average of its second half, and predictions decoded with a character language model of the manuscript's own corrected text. On the paper's 24-page experiment this takes the error after 24 corrected pages from 0.0692 to 0.0496 Page CER, and one corrected page now does more than eight did before. What each recipe changed, why, and what it gained, in plain words: `experiments/ocr_recipe_iterations/RECIPES.md`.
 
 In the production GUI, reviewed ground truth is a save-state contract rather than a separate lock button. `Save Page` and `Save & Next Page` in Text Review commit reviewed text as supervised OCR ground truth. Draft autosaves, raw OCR predictions, and Page Layout saves remain recoverability or layout-lineage states and do not enter OCR fine-tuning.
 
@@ -186,7 +188,9 @@ The detailed evaluation architecture, thresholds, artifacts, and adaptation guid
 
 The second concrete verifier instance is the OCR fine-tuning recipe. This instance does not change PAGE geometry. It changes the training policy used after corrected OCR text is committed.
 
-The verifier was used to compare continuation policy, history replay, width policy, oversampling, augmentation, optimizer, learning rate, and iteration count. The retained output of that work is the hybrid `page_plus_random_history` recipe listed above. These hyperparameters are therefore not arbitrary defaults; they are the verifier-selected settings that were confirmed to always improve the OCR model after fine-tuning.
+The verifier was used to compare continuation policy, history replay, width policy, oversampling, augmentation, optimizer, learning rate, and iteration count. The output of that work is the hybrid `page_plus_random_history` recipe listed above. These hyperparameters are therefore not arbitrary defaults; they are the verifier-selected settings that were confirmed to always improve the OCR model after fine-tuning.
+
+Since 2026-10-26 the same pattern has been run as a series of iterations: each starts from the newest accepted recipe, an LLM diagnoses where the error is and proposes candidates fixed in writing before they run, and the experiment harness's own evaluator decides, on fixed folds, with several seeds, a guard on five manuscripts and a time limit. Seven recipes were accepted; six were rerun for the paper, where each is one curve of Figure 3, and the sixth is the GUI's recipe. Protocol and runbook: `experiments/ocr_recipe_iterations/README.md`; what each recipe changed, in plain words: `experiments/ocr_recipe_iterations/RECIPES.md`.
 
 Future changes to these hyperparameters should go back through the verifier before they become the GUI runtime recipe.
 

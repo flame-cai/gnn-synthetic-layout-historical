@@ -3,6 +3,7 @@ import sys
 import re
 import six
 import math
+import random
 import lmdb
 import torch
 from pathlib import Path
@@ -18,6 +19,8 @@ import torchvision.transforms as transforms
 
 SUPPORTED_WIDTH_POLICIES = {"global_2000_pad", "batch_max_pad"}
 MIN_CTC_PADDED_WIDTH = 32
+# Online augmentation of training line crops (opt.online_augmentation), applied per draw.
+SUPPORTED_ONLINE_AUGMENTATIONS = {"none", "random_affine", "random_affine_warp"}
 
 
 def compute_resized_width(image_or_size, imgH, imgW):
@@ -71,11 +74,16 @@ class Batch_Balanced_Dataset(object):
         log.write(f'dataset_root: {opt.train_data}\nopt.select_data: {opt.select_data}\nopt.batch_ratio: {opt.batch_ratio}\n')
         assert len(opt.select_data) == len(opt.batch_ratio)
         
+        online_augmentation = getattr(opt, "online_augmentation", "none")
+        if online_augmentation not in SUPPORTED_ONLINE_AUGMENTATIONS:
+            raise ValueError(f"Unsupported online augmentation: {online_augmentation}")
         _AlignCollate = AlignCollate(
             imgH=opt.imgH,
             imgW=opt.imgW,
             keep_ratio_with_pad=opt.PAD,
             width_policy=getattr(opt, "width_policy", "global_2000_pad"),
+            augment=(RandomLineAffine(seed=int(getattr(opt, "manualSeed", 1111)), warp=online_augmentation == "random_affine_warp")
+                     if online_augmentation != "none" else None),
         )
         self.shuffle_train_each_epoch = bool(getattr(opt, "shuffle_train_each_epoch", True))
         self.data_loader_list = []
@@ -359,6 +367,73 @@ class NormalizePAD(object):
         return Pad_img
 
 
+class RandomLineAffine(object):
+    """With probability `probability`, one random affine of a line crop at its own
+    resolution: a vertical shift of up to `max_shift` x the height, vertical scale in
+    `vertical_scale`, horizontal scale within 1 +- `max_horizontal_scale_change`, and a
+    shear of up to `max_shear` (x offset per row, relative to the height). The output is
+    widened so no character is cut off, and the background is filled with the median of
+    the crop's border pixels. With `warp`, the same augmented draw then gets a random grid
+    distortion (Wigington et al. 2017): control points every `warp_spacing` x the height,
+    each moved by N(0, (`warp_sigma` x height)^2) clipped at `warp_clip` sigma, the
+    displacement field upsampled bicubically (output grayscale). The transcription stays
+    valid."""
+
+    def __init__(self, seed=0, probability=0.8, max_shift=0.04, vertical_scale=(0.88, 1.06),
+                 max_horizontal_scale_change=0.15, max_shear=0.15, warp=False, warp_spacing=0.45,
+                 warp_sigma=0.02, warp_clip=2.5):
+        self.rng = random.Random(f"random_affine:{seed}")
+        self.probability = probability
+        self.max_shift = max_shift
+        self.vertical_scale = vertical_scale
+        self.max_horizontal_scale_change = max_horizontal_scale_change
+        self.max_shear = max_shear
+        self.warp = warp
+        self.warp_spacing = warp_spacing
+        self.warp_sigma = warp_sigma
+        self.warp_clip = warp_clip
+
+    def __call__(self, image):
+        if self.rng.random() >= self.probability:
+            return image
+        w, h = image.size
+        sx = self.rng.uniform(1 - self.max_horizontal_scale_change, 1 + self.max_horizontal_scale_change)
+        sy = self.rng.uniform(*self.vertical_scale)
+        sh = self.rng.uniform(-self.max_shear, self.max_shear)
+        ty = self.rng.uniform(-self.max_shift, self.max_shift) * h
+        out_w = max(1, int(round(w * sx + abs(sh) * h)))
+        cx, cxo, cy = w / 2, out_w / 2, h / 2
+        # PIL maps each output pixel (x', y') to the input pixel (a x' + b y' + c, d x' + e y' + f),
+        # the inverse of x' = sx (x - cx) + sh (y - cy) + cxo, y' = sy (y - cy) + cy + ty
+        a, b = 1 / sx, -sh / (sx * sy)
+        c = cx - cxo / sx + sh * (cy + ty) / (sx * sy)
+        e, f = 1 / sy, cy - (cy + ty) / sy
+        gray = np.asarray(image.convert("L"))
+        border = np.concatenate([gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]])
+        gray_fill = int(np.clip(np.median(border), 0, 255))
+        fill = gray_fill if image.mode == "L" else (gray_fill,) * len(image.getbands())
+        out = image.transform((out_w, h), Image.AFFINE, (a, b, c, 0.0, e, f), resample=Image.BICUBIC, fillcolor=fill)
+        return self._grid_warp(out, gray_fill) if self.warp else out
+
+    def _grid_warp(self, image, fill):
+        import cv2
+
+        pixels = np.asarray(image.convert("L")).astype(np.float32)
+        h, w = pixels.shape
+        step = self.warp_spacing * h
+        grid = (max(2, int(np.ceil(h / step)) + 1), int(np.ceil(w / step)) + 1)
+        noise = np.random.default_rng(self.rng.randrange(2**31))
+        limit = self.warp_clip * self.warp_sigma * h
+        dx, dy = (
+            cv2.resize(np.clip(noise.normal(0, self.warp_sigma * h, grid), -limit, limit).astype(np.float32), (w, h),
+                       interpolation=cv2.INTER_CUBIC)
+            for _ in range(2)
+        )
+        x, y = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        out = cv2.remap(pixels, x + dx, y + dy, cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=float(fill))
+        return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
+
+
 class AlignCollate(object):
 
     def __init__(
@@ -368,18 +443,23 @@ class AlignCollate(object):
         keep_ratio_with_pad=False,
         width_policy="global_2000_pad",
         return_metadata=False,
+        augment=None,
     ):
         self.imgH = imgH
         self.imgW = imgW
         self.keep_ratio_with_pad = keep_ratio_with_pad
         self.width_policy = width_policy
         self.return_metadata = return_metadata
+        # optional callable applied to each image before resizing (training batches only)
+        self.augment = augment
 
         if self.width_policy not in SUPPORTED_WIDTH_POLICIES:
             raise ValueError(f"Unsupported width policy: {self.width_policy}")
 
     def __call__(self, batch):
         batch = [item for item in batch if item is not None]
+        if self.augment is not None:
+            batch = [(self.augment(image), label) for image, label in batch]
         images, labels = zip(*batch)
 
         if self.keep_ratio_with_pad:  # same concept with 'Rosetta' paper

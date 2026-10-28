@@ -187,6 +187,17 @@ class ManuscriptOcrRegistry:
                 return checkpoint_path
         raise FileNotFoundError("No usable OCR checkpoint is available for this manuscript.")
 
+    def active_inference_checkpoint(self) -> Path:
+        """The checkpoint recognition uses: the active checkpoint's served variant when
+        its recipe wrote one (serve_retention), otherwise the active checkpoint itself,
+        which the next fine-tuning step continues from either way."""
+        active_path = self.active_checkpoint()
+        record = self._checkpoint_record(self.active_checkpoint_id()) or {}
+        inference_path = record.get("inference_path")
+        if inference_path and Path(inference_path).exists():
+            return Path(inference_path)
+        return active_path
+
     def ensure_checkpoint_record(self, checkpoint_id: str, checkpoint_path: str | Path, **metadata) -> dict:
         checkpoint_path = Path(checkpoint_path).resolve()
         record = {
@@ -400,6 +411,8 @@ class ManuscriptOcrRegistry:
             "metadata_path": payload.get("metadata_path"),
             "run_dir": payload.get("run_dir"),
         }
+        if payload.get("inference_checkpoint_path"):
+            record["inference_path"] = str(Path(payload["inference_checkpoint_path"]).resolve())
         self.data.setdefault("checkpoints", {})[checkpoint_id] = record
         self.data["in_flight_candidate_id"] = checkpoint_id
         self.save()

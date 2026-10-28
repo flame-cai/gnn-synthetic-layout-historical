@@ -108,8 +108,11 @@ def heatmap_to_pointcloud(heatmap, min_peak_value=0.3, min_distance=5, max_growt
 
 def get_least_used_gpu():
     """
-    Returns torch.device for the GPU with the least memory usage.
-    Falls back to CPU if CUDA or NVML is unavailable.
+    Returns torch.device for the visible GPU with the least memory usage.
+    Falls back to CPU if CUDA is unavailable, and to cuda:0 if NVML is.
+    NVML numbers every GPU on the machine while torch numbers only the visible
+    ones (CUDA_VISIBLE_DEVICES), so the choice is made among the visible GPUs
+    and returned as a torch index.
     """
     if not torch.cuda.is_available():
         return torch.device("cpu")
@@ -118,18 +121,24 @@ def get_least_used_gpu():
         import pynvml
         pynvml.nvmlInit()
 
-        device_count = pynvml.nvmlDeviceGetCount()
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        if visible is not None:
+            # NVML index of torch device 0, 1, ... (a GPU UUID here raises and falls back to cuda:0)
+            nvml_indices = [int(entry) for entry in visible.split(",") if entry.strip()]
+        else:
+            nvml_indices = list(range(pynvml.nvmlDeviceGetCount()))
+        nvml_indices = nvml_indices[: torch.cuda.device_count()]
         min_used_mem = float("inf")
         best_gpu = 0
 
-        for i in range(device_count):
-            handle = pynvml.nvmlDeviceGetHandleByIndex(i)
+        for torch_index, nvml_index in enumerate(nvml_indices):
+            handle = pynvml.nvmlDeviceGetHandleByIndex(nvml_index)
             mem_info = pynvml.nvmlDeviceGetMemoryInfo(handle)
 
             used_mem = mem_info.used  # bytes
             if used_mem < min_used_mem:
                 min_used_mem = used_mem
-                best_gpu = i
+                best_gpu = torch_index
 
         pynvml.nvmlShutdown()
         return torch.device(f"cuda:{best_gpu}")
