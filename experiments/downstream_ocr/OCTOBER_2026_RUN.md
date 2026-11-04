@@ -44,7 +44,7 @@ July:
 | GPUs | joint on 0, GNN-only on 1, OCR-only on 2 | whichever GPUs are free at launch, one run per free GPU where possible (see [GPU allocation](#gpu-allocation)) |
 | Output roots | `ft_joint_gnn_ocr_5fold_no_deleted_nodes`, `ft_gnn_only_5fold_no_deleted_nodes`, `ft_ocr_only_5fold` | `oct2026_joint_5fold`, `oct2026_gnn_only_5fold`, `oct2026_ocr_only_5fold` (all under `app/tests/logs/`) |
 | Code | commit `38bd627` + dirty harness | branch `circular-layout-attempt-2`, commit `82a7996` + untracked harness; see [Code](#code) |
-| Fine-tuning figure | one grid: 3 manuscripts x (Page CER, TextEdit); Gemini levels only in separate variants | two subfigures by layout difficulty (easy: 3 manuscripts, hard: 2), each with a Page CER row and a TextEdit row; the best VLM for each manuscript drawn as a level in its panels; see [Paper outputs](#paper-outputs) |
+| Fine-tuning figure | one grid: 3 manuscripts x (Page CER, TextEdit); Gemini levels only in separate variants | the hard-layout manuscripts only (3 since 2026-10-29), with a Page CER row and a TextEdit row; the best VLM for each manuscript drawn as a level in its panels; see [Paper outputs](#paper-outputs) |
 | Tables | per-run report tables | one table per figure, with the same numbers and 95% intervals, so either can go in the paper |
 | Extended fine-tuning | none | new Experiment B: `dvadasha_mahavakyartha_vicara`, depths 1, 2, 3, 4, 8, 16, 24; see [Experiment B](#experiment-b-extended-fine-tuning) |
 | Process launch | tmux for the local runs | tmux for every long-running step, including VLM acquisition and Experiment B |
@@ -368,25 +368,24 @@ footnote:
 > text-line order as the reading order, as Sarvam does not provide text-line-level
 > bounding polygons.
 
-### Figure 1: 3-page fine-tuning, grouped by layout
+### Figure 1: 3-page fine-tuning, hard layouts
 
-One `figure*` with two subfigures, stacked:
+One `figure*`, the Hard layout group only (user decision 2026-10-29; until then two
+stacked subfigures, Easy and Hard). The Easy manuscripts stay in Table 1 and Table 2.
 
-- **(a) Easy layout:** 3 panel columns (`dvadasha_mahavakyartha_vicara`,
-  `moderate_layout`, `mahavakyartha`).
-- **(b) Hard layout:** 2 panel columns (`dense_layout`, `circular_layout`), at the same
-  panel width as (a) and centred, so the panels line up rather than stretch.
-- **Rows:** Page CER on top, TextEdit below, in both subfigures. TextEdit is the
-  upstream `textedit_all_page_avg`, as in July.
+- **Panels:** 3 columns, one per hard-layout manuscript (`moderate_layout`,
+  `dense_layout`, `circular_layout`). `FIGURE1_GROUP` in `scripts/oct2026_outputs.py`
+  names the group.
+- **Rows:** Page CER on top, TextEdit below. TextEdit is the upstream
+  `textedit_all_page_avg`, as in July.
 - **x axis:** 0 to 3 corrected pages; 0 is no fine-tuning.
 - **Series:** the four July curves with the July styles and colour-blind-safe palette
   (GNN only, OCR only, both, OCR only with human layout), plus the best VLM drawn as a
   flat level. The level is marked by line style rather than markers, and is labelled in
   each panel with the model's name, because the best model can differ between
   manuscripts.
-- **Scales:** the y scale is shared within each metric row of a subfigure. It differs
-  between (a) and (b), because the two groups' error ranges differ.
-- **Legend:** one, shared, below the subfigures.
+- **Scales:** the y scale is shared within each metric row.
+- **Legend:** one, below the panels.
 - **Intervals:** off by default, as in July's main figure; they are in Table 2. The
   bundle holds the 95% interval for every curve point and every best-VLM level, so bands
   on the curves and bars on the levels can be switched on at the rendering stage alone.
@@ -395,7 +394,8 @@ File: `figures/oct2026_finetuning_by_layout.tex`.
 
 ### Table 2: matches Figure 1
 
-Per manuscript, grouped Easy then Hard. Rows are depths 0-3. Columns are the four
+Per manuscript, grouped Easy then Hard; its Hard rows are Figure 1's numbers, and it keeps
+the Easy rows that Figure 1 no longer shows. Rows are depths 0-3. Columns are the four
 conditions, each with Page CER and TextEdit and their 95% intervals. Each manuscript
 gets one more row for its best VLM, naming the model. File:
 `tables/oct2026_finetuning_by_layout.tex`.
@@ -412,6 +412,45 @@ best VLM is chosen on Experiment B's folds. File:
 
 Rows are depths 0, 1, 2, 3, 4, 8, 16, 24. Columns as in Table 2, plus the best-VLM row.
 File: `tables/oct2026_extended_finetuning_dvadasha.tex`.
+
+### Figure 4: Page CER, hard layouts over `dvadasha_mahavakyartha_vicara`
+
+Added 2026-10-30 (user decision). One `figure*`, Page CER only, the same series, styles
+and best-VLM levels as Figures 1 and 2, with no recipe iterations:
+
+- **Top row:** the three hard-layout manuscripts at 0 to 3 pages (Experiment A, Figure 1's
+  numbers), one vertical scale across the row.
+- **Bottom row:** one panel, `dvadasha_mahavakyartha_vicara` at 0 to 24 pages on a linear
+  axis (Experiment B, Figure 2's numbers, its best VLM chosen on B's folds).
+- **Widths:** the bottom panel is `\textwidth-1.8cm` wide (Figure 2's 1.6 cm margin plus
+  room for the insets' overhang on the right), and the top row's three panels and two
+  0.5 cm gaps add up to exactly that, so the two rows' axes share their left and right
+  edges; tick labels carry two decimals in both rows so the y labels line up too (checked
+  by measuring the compiled page).
+- **x label:** one, under the bottom panel; it serves both rows. The rows are 1.7 cm apart,
+  so the bottom panel's title does not read as the top row's axis label.
+- **Page insets** (user decisions 2026-10-30): each panel shows one page of its manuscript
+  in a framed inset. Landscape pages are cropped to 2:1 and drawn 1.7 x 0.85 cm; the
+  portrait Circular Layout page is shown whole and upright, 1.0 x 1.33 cm (3:4, about the
+  same area). Pages and crop centres are `THUMBNAIL_PAGES` in `scripts/oct2026_outputs.py`
+  (Moderate `233_0006` from its left edge, with its marginal notes; Dense `23`; Circular
+  `56`, its four diagrams; `dvadasha` `2148_0004`).
+  - **Placement:** each inset takes the first corner, in the order top right, bottom left,
+    bottom right, top left (`INSET_CORNERS`), that no curve, best-VLM level (it spans the
+    panel) or level label (where it is actually placed) reaches; only a panel with no free
+    corner raises the row's y range, 0.05 at a time. With improved recipe 6, three insets
+    sit top right and Circular Layout's bottom left, where its curves leave room; the top
+    row keeps its own range (0.10 to 0.55).
+  - **Overhang:** 0.2 cm beyond the frame sideways, and 0.1 cm up at a top corner; never
+    down (the x tick labels) or left of the first column (the y tick labels).
+  - **Files:** `write_thumbnails` crops them from `app/input_manuscripts/<ms>/images_resized/`
+    at every render (byte-identical each time); the JPEGs are committed in
+    `figures/oct2026_thumbnails/`, so the figure renders where the page images are absent.
+    The figure reads them from `\octfigdir oct2026_thumbnails/`; `\octfigdir` defaults to
+    `figures/` (define it before `\input` to change it) and the paper needs `graphicx`.
+
+File: `figures/oct2026_page_cer_summary.tex`, insets in `figures/oct2026_thumbnails/`.
+No table of its own: its numbers are in Tables 2 and 3.
 
 The July figure and table files are not overwritten.
 
@@ -701,7 +740,7 @@ are identical.
 **Presentation (user decisions, 2026-10-26).**
 
 - Table 1: the VLMs on all five manuscripts.
-- Figure 1 (two subfigures, depths 0-3) and Figure 2 (`dvadasha`, depths 0-24), both with
+- Figure 1 (two subfigures, depths 0-3; since 2026-10-29 the hard layouts only) and Figure 2 (`dvadasha`, depths 0-24), both with
   the improved recipe. Series: GNN + OCR fine-tuned on predicted layout, OCR fine-tuned
   with perfect layout, and the best VLM. No GNN-only or OCR-only curves.
 - Figure 3 (`figures/oct2026_recipe_iteration.tex`): the LLM + verifier iteration, on
@@ -719,6 +758,8 @@ are identical.
   it. With Gemini as the best VLM (0.064 Page CER, 0.054 TextEdit) the axis is whole.
   Figures 1 and 2 keep one scale.
 - Tables 2, 3 and 4 hold Figures 1, 2 and 3's numbers with 95% intervals.
+- Figure 4 (added 2026-10-30): Page CER only, the hard layouts over `dvadasha`; see
+  [Figure 4](#figure-4-page-cer-hard-layouts-over-dvadasha_mahavakyartha_vicara). Its numbers are in Tables 2 and 3.
 - `moderate_layout` moves from the Easy to the Hard group, in Figure 1 and in Table 1's
   groups; the names Easy and Hard stay. This regrouping was decided after the
   results were read; it replaces the [Layout groups](#layout-groups) table for the paper
@@ -795,6 +836,10 @@ run-to-run noise.
 | Gemini scoring, A and B | none (CPU) | 2026-10-28 10:18 | 2026-10-28 10:20 | 0 | `gemini_e2e`, `claude_e2e`, `sarvam_e2e` into `oct2026_joint_5fold` and, with `--train-size 24`, `oct2026_ext24_joint_5fold`: the commands of step 3.1 and the B scoring (log `_launch/oct2026_score_gemini.log`) |
 | Gemini bundles and outputs | none | 2026-10-28 10:21 | 2026-10-28 10:30 | written | every bundle (`current_recipe`, `improved_recipe_1`-`6`) re-collected: each gained only its `gemini_e2e` rows (30 in Figure 1's file, 6 in Figure 2's, 24 in Table 1's) and no other value changed. Gemini (`gemini-4-argon`) is now the best VLM for every manuscript in both experiments; all five pooled, Page CER / TextEdit: Gemini 0.182 / 0.117, Claude 0.310 / 0.240, Sarvam 0.342 / 0.239; B (`dvadasha`): Gemini 0.116 / 0.054. Figure 3's axis is now broken only when the VLM level is far above every panel's curves (see [Paper outputs](#paper-outputs)); Gemini's is not, so each panel has one zoomed scale with the VLM level inside it, and recipes 5 and 6 fall below Gemini's TextEdit from 8 pages on (0.051 against 0.054). Checked visually; preview recompiled (`figures/oct2026_preview_all_outputs.pdf`) |
 | VLM whitespace normalization, re-scoring and outputs | none (CPU) | 2026-10-28 12:15 | 2026-10-28 12:25 | 0 | VLM transcriptions scored with the whitespace inside each line removed (see step 3.1; user decision after the metric investigation of 2026-10-28). `gemini_e2e`, `claude_e2e`, `sarvam_e2e` re-scored into both joint roots (log `_launch/oct2026_score_vlm_nospace.log`), every bundle re-collected: only the three VLMs' Page CER rows changed (15 in Figure 1's file, 3 in Figure 2's, 24 in Table 1's per bundle). All five pooled, Page CER: Gemini 0.182 -> 0.138, Claude 0.310 -> 0.263, Sarvam 0.342 -> 0.303 (TextEdit unchanged: 0.117, 0.240, 0.239); B (`dvadasha`): Gemini 0.116 -> 0.064. Gemini stays the best VLM everywhere (chosen by TextEdit). Figure 3: recipes 5 and 6 fall below Gemini's Page CER between 4 and 8 pages (0.068 and 0.059 against 0.064), as on TextEdit. Table 1 reformatted the same day to the paper's earlier VLM table (TextEdit and Page-CER only, no pooled rows, failed pages named in the caption). All 7 outputs re-rendered, checked visually, preview recompiled |
+| Figure 1, hard layouts only | none | 2026-10-29 | 2026-10-29 | written | user decision: Figure 1 drops the Easy subfigure and shows the three hard-layout manuscripts in one grid (`FIGURE1_GROUP`); caption rewritten for one group, Table 2's caption says its Hard rows are Figure 1's numbers. No bundle change; the other outputs re-render byte-identical. Checked visually, preview recompiled |
+| Figure 4, Page CER summary | none | 2026-10-30 | 2026-10-30 | written | user decision: a new figure, Page CER only, the three hard layouts (0-3 pages) above `dvadasha` (0-24 pages), the bottom panel exactly as wide as the top row (see [Figure 4](#figure-4-page-cer-hard-layouts-over-dvadasha_mahavakyartha_vicara)). The user's proposed caption said the hard layouts match Gemini with 3 pages; on Circular Layout the predicted-layout curve does not (0.442 against 0.341), so the caption states each manuscript's finding from the bundle. Other outputs re-render byte-identical. Checked visually and by measuring the compiled page's axis edges; preview recompiled |
+| Figure 4: one x label, page insets | none | 2026-10-30 | 2026-10-30 | written | user decision: one x label (under the bottom panel), and a crop of one page of each manuscript at each panel's top-right corner, overhanging the frame (see [Figure 4](#figure-4-page-cer-hard-layouts-over-dvadasha_mahavakyartha_vicara)). Fixed on the way: `axis_range` rounded (0.59 + 0.01) / 0.05 = 12.000000000000002 up to 13, so raising a row's top by 0.05 raised it by 0.10; no earlier output was affected (all re-render byte-identical). Edges re-measured on the compiled page; preview recompiled |
+| Figure 4: bigger insets, Circular upright | none | 2026-10-30 | 2026-10-30 | written | user decision: insets about 20% bigger (1.7 x 0.85 cm) and the portrait Circular Layout page shown whole and upright (1.0 x 1.33 cm). A tall inset at Circular's top right would have needed the top row's range raised to about 0.70, so each inset now takes the first free corner (`INSET_CORNERS`); Circular's is bottom left and the row is back to 0.10-0.55. Checked visually for overlaps; other outputs byte-identical; preview recompiled |
 
 **GPU note (2026-10-25).** At launch only GPU 2 was free: GPUs 0 and 1 were at 100% with
 another project's 600-epoch training (`w4c25_pollution`, running since 2026-10-23/24).

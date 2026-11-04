@@ -67,7 +67,7 @@ experiments/*
 # acquisition and cache, reporting, the PAGE-XML evaluation metrics and the
 # vendored OmniDocBench v1.5 code, tests, configs), its scripts (collection,
 # rendering, launchers), its documents (OCTOBER_2026_RUN.md and others), the
-# rendered paper figures and tables (.tex), and the frozen results bundles
+# rendered paper figures and tables (.tex) with Figure 4's page insets (JPEG), and the frozen results bundles
 # (JSON and CSV, under 1 MB each, one per OCR recipe) from which every October
 # figure and table is redrawn. Also the OCR recipe iterations: the LLM + verifier
 # protocol, write-ups and search tools behind Figure 3. See METRICS.md and

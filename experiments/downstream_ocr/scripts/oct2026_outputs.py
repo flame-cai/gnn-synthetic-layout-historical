@@ -11,6 +11,7 @@ Outputs:
   figures/oct2026_finetuning_by_layout.tex         Figure 1
   figures/oct2026_extended_finetuning_dvadasha.tex Figure 2
   figures/oct2026_recipe_iteration.tex             Figure 3
+  figures/oct2026_page_cer_summary.tex             Figure 4 (Page CER: hard layouts over dvadasha)
   tables/oct2026_vlm_results.tex                   Table 1
   tables/oct2026_finetuning_by_layout.tex          Table 2 (Figure 1's numbers)
   tables/oct2026_extended_finetuning_dvadasha.tex  Table 3 (Figure 2's numbers)
@@ -81,6 +82,10 @@ GROUPS = [
 ]
 
 
+# Figure 1 shows the hard-layout group only (user decision 2026-10-29); Table 2 keeps both.
+FIGURE1_GROUP = "hard"
+
+
 def groups(bundle: Path) -> list[tuple[str, str, tuple[str, ...]]]:
     manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
     recorded = manifest.get("layout_groups")
@@ -144,6 +149,7 @@ TABLE_CONDITIONS = [
     ("gt_layout", "Perfect layout"),
 ]
 EXTENDED_DEPTHS = (0, 1, 2, 3, 4, 8, 16, 24)
+GROUP_SEP_CM = 0.5  # horizontal gap between a groupplot's panels
 
 
 # --------------------------------------------------------------------------- data
@@ -213,8 +219,9 @@ def color_defs() -> str:
 def axis_range(values: list[float]) -> tuple[float, float, list[float]]:
     """Snap to 0.05, keep every mark off the frame (July's rule)."""
     low, high = min(values), max(values)
-    ymin = max(0.0, math.floor((low - 0.01) / 0.05) * 0.05)
-    ymax = math.ceil((high + 0.01) / 0.05) * 0.05
+    # rounded before floor/ceil: (0.59 + 0.01) / 0.05 is 12.000000000000002 in floating point
+    ymin = max(0.0, math.floor(round((low - 0.01) / 0.05, 9)) * 0.05)
+    ymax = math.ceil(round((high + 0.01) / 0.05, 9)) * 0.05
     step = 0.1 if ymax - ymin > 0.25 else 0.05
     first = math.ceil(ymin / step - 1e-9)
     ticks = [round(i * step, 2) for i in range(first, int(math.floor(ymax / step + 1e-9)) + 1)]
@@ -230,14 +237,32 @@ def band(style: str, xs, lower, upper) -> str:
     return f"\\addplot[{style}, forget plot] coordinates {{{' '.join(f'({x},{v:.4f})' for x, v in ring)}}} --cycle;"
 
 
+def _curve_samples(curves, nx, ny) -> list[tuple[float, float]]:
+    """Points along each curve's segments (41 per segment) in panel-normalised units."""
+    samples = []
+    for xs, ys in curves:
+        for (xa, ya), (xb, yb) in zip(zip(xs, ys), list(zip(xs, ys))[1:]):
+            for i in range(41):
+                t = i / 40
+                samples.append((nx(xa + t * (xb - xa)), ny(ya + t * (yb - ya))))
+    return samples
+
+
 def place_vlm_label(label: dict, ymin: float, ymax: float, panel_cm: tuple[float, float], prefer: str) -> tuple[str, int]:
+    hits, side, vertical, _ = _vlm_label_choice(label, ymin, ymax, panel_cm, prefer)
+    x = label["xmax"] if side == "east" else label["xmin"]
+    return f"\\node[drVlmLabel, anchor={vertical} {side}] at (axis cs:{x},{label['y']:.4f}) {{{label['text']}}};", hits
+
+
+def _vlm_label_choice(label: dict, ymin: float, ymax: float, panel_cm: tuple[float, float], prefer: str):
     """Put the level's model name where it overlaps no curve.
 
     Tries the preferred end first, above then below the level, then the other end, and
     takes the first box that stays inside the frame and clears every curve (lines and
     markers, sampled densely); if none is clear, the box with the fewest hits, which it
     also returns so the caller can make room. Works in panel-normalised units, with the
-    label size estimated from its length.
+    label size estimated from its length. Returns the hits, the side and vertical anchor,
+    and the label's box (left, right, bottom, top), None if no box fits the frame.
     """
     x0, x1 = label["xmin"], label["xmax"]
     nx = lambda x: (x - x0) / (x1 - x0)
@@ -246,12 +271,7 @@ def place_vlm_label(label: dict, ymin: float, ymax: float, panel_cm: tuple[float
     w = (0.135 * label["chars"] + 0.12) / width_cm
     h = 0.34 / height_cm
     gap, margin = 0.015, 0.035
-    samples = []
-    for xs, ys in label["curves"]:
-        for (xa, ya), (xb, yb) in zip(zip(xs, ys), list(zip(xs, ys))[1:]):
-            for i in range(41):
-                t = i / 40
-                samples.append((nx(xa + t * (xb - xa)), ny(ya + t * (yb - ya))))
+    samples = _curve_samples(label["curves"], nx, ny)
     y = ny(label["y"])
     sides = ["east", "west"] if prefer == "right" else ["west", "east"]
     candidates = []
@@ -264,10 +284,9 @@ def place_vlm_label(label: dict, ymin: float, ymax: float, panel_cm: tuple[float
                 left - margin <= sx <= right + margin and bottom - margin <= sy <= top + margin
                 for sx, sy in samples
             )
-            candidates.append((hits, len(candidates), side, vertical))
-    hits, _, side, vertical = min(candidates) if candidates else (1, 0, sides[0], "south")
-    x = x1 if side == "east" else x0
-    return f"\\node[drVlmLabel, anchor={vertical} {side}] at (axis cs:{x},{label['y']:.4f}) {{{label['text']}}};", hits
+            candidates.append((hits, len(candidates), side, vertical, (left, right, bottom, top)))
+    hits, _, side, vertical, box = min(candidates) if candidates else (1, 0, sides[0], "south", None)
+    return hits, side, vertical, box
 
 
 def panel_plots(lookup, best, manuscript_id, metric, depths, *, intervals, xmin, xmax, gutter) -> tuple[list[str], list[float], dict | None]:
@@ -329,12 +348,85 @@ def legend(show_vlm: bool) -> str:
     )
 
 
-def groupplot(lookup, best, manuscripts, depths, *, intervals, width, height, xtick, xmin, xmax_data, label_side, xlabel, titles=None, panel_cm=(3.1, 3.3)) -> str:
+INSET_CORNERS = ("north east", "south west", "south east", "north west")  # in order of preference
+INSET_OVERHANG_CM = (0.2, 0.1)  # beyond the frame: sideways, and up at a north corner
+
+
+def _inset_overhang(corner: str, column: int) -> tuple[float, float]:
+    """How far an inset reaches beyond its panel's frame (x, y in cm, signed): sideways at its
+    corner, except left of the first column, where the y tick labels are; up at a north
+    corner, never down, where the x tick labels are."""
+    vertical, side = corner.split()
+    dx = 0.0 if side == "west" and column == 0 else INSET_OVERHANG_CM[0]
+    dy = INSET_OVERHANG_CM[1] if vertical == "north" else 0.0
+    return (dx if side == "east" else -dx) + 0.0, dy
+
+
+def _inset_box(corner: str, size_cm, column: int, panel_cm) -> tuple[float, float, float, float]:
+    """The part of an inset inside its panel, widened by a margin: (left, right, bottom, top)
+    in panel-normalised units."""
+    vertical, side = corner.split()
+    dx, dy = _inset_overhang(corner, column)
+    margin = 0.035
+    w = (size_cm[0] + 0.05 - abs(dx)) / panel_cm[0] + margin  # 0.05: the frame around the image
+    h = (size_cm[1] + 0.05 - abs(dy)) / panel_cm[1] + margin
+    left, right = (1 - w, 1.0) if side == "east" else (0.0, w)
+    bottom, top = (1 - h, 1.0) if vertical == "north" else (0.0, h)
+    return left, right, bottom, top
+
+
+def _inset_corner(lookup, best, manuscript_id, metric, depths, label, column, size_cm, *,
+                  xmin, xmax, ymin, ymax, panel_cm, label_side) -> str | None:
+    """The first corner (INSET_CORNERS) where an inset meets no curve, no best-VLM level
+    (it spans the panel) and no level label where place_vlm_label puts it; None if none."""
+    nx = lambda x: (x - xmin) / (xmax - xmin)
+    ny = lambda y: (y - ymin) / (ymax - ymin)
+    curves = [(list(depths), [p["value"] for p in curve(lookup, manuscript_id, series, depths, metric)]) for series in CURVES]
+    samples = _curve_samples(curves, nx, ny)
+    obstacles = []
+    if label is not None:
+        line = 0.1 / panel_cm[1]
+        obstacles.append((0.0, 1.0, ny(label["y"]) - line, ny(label["y"]) + line))
+        _, _, _, box = _vlm_label_choice(label, ymin, ymax, panel_cm, label_side)
+        if box is not None:  # in the label's x frame (xmin to the gutter): to the panel's
+            to_panel = lambda u: nx(label["xmin"] + u * (label["xmax"] - label["xmin"]))
+            obstacles.append((to_panel(box[0]), to_panel(box[1]), box[2], box[3]))
+    for corner in INSET_CORNERS:
+        left, right, bottom, top = _inset_box(corner, size_cm, column, panel_cm)
+        if any(left <= sx <= right and bottom <= sy <= top for sx, sy in samples):
+            continue
+        if any(not (o[1] < left or o[0] > right or o[3] < bottom or o[2] > top) for o in obstacles):
+            continue
+        return corner
+    return None
+
+
+def _inset_node(path: str, size_cm, corner: str, column: int) -> str:
+    vertical, side = corner.split()
+    dx, dy = _inset_overhang(corner, column)
+    at = f"{1 if side == 'east' else 0},{1 if vertical == 'north' else 0}"
+    return (
+        f"\\node[anchor={corner}, xshift={dx:g}cm, yshift={dy:g}cm, inner sep=0.6pt, fill=white,"
+        f" draw=cbBlack!75, line width=0.4pt] at (rel axis cs:{at})"
+        f" {{\\includegraphics[width={size_cm[0]:g}cm,height={size_cm[1]:g}cm]{{{path}}}}};"
+    )
+
+
+def groupplot(*args, **kwargs) -> str:
+    return f"\\begin{{tikzpicture}}\n{groupplot_env(*args, **kwargs)}\n\\end{{tikzpicture}}"
+
+
+def groupplot_env(lookup, best, manuscripts, depths, *, intervals, width, height, xtick, xmin, xmax_data, label_side, xlabel, titles=None, panel_cm=(3.1, 3.3), metrics=tuple(METRICS), zerofill=False,
+                  insets=None) -> str:
+    """One groupplot environment: a row per metric, a column per manuscript. Its first
+    panel's axis box has its lower-left corner at the picture's origin. xlabel None leaves
+    the x axis unlabelled; insets maps a manuscript to an image (path, (width, height) in
+    cm) drawn in a corner of its first-row panel that no curve, level or label reaches."""
     titles = PANEL_TITLE if titles is None else titles
     gutter = xmax_data
     xmax = xmax_data + (0.35 * (xmax_data - xmin) / 3.4 if intervals else 0)
     panels, by_metric = [], {}
-    for metric in METRICS:
+    for metric in metrics:
         bodies, values = [], []
         for manuscript_id in manuscripts:
             body, vals, label = panel_plots(
@@ -358,12 +450,28 @@ def groupplot(lookup, best, manuscripts, depths, *, intervals, width, height, xt
             if collisions(raised[0], raised[1]) >= current:
                 break
             ymin, ymax, ticks = raised
-        by_metric[metric] = (bodies, (ymin, ymax, ticks))
-    rows = len(METRICS)
-    for row, (metric, (bodies, (ymin, ymax, ticks))) in enumerate(by_metric.items()):
+        corners = {}
+        if insets and metric == metrics[0]:
+            # each inset takes the first free corner; only a panel with none raises the
+            # row's top, 0.05 at a time
+            for _ in range(5):
+                corners = {
+                    ms: _inset_corner(lookup, best, ms, metric, depths, label, column, insets[ms][1],
+                                      xmin=xmin, xmax=xmax, ymin=ymin, ymax=ymax, panel_cm=panel_cm, label_side=label_side)
+                    for column, (ms, (_, label)) in enumerate(zip(manuscripts, bodies)) if ms in insets
+                }
+                if None not in corners.values():
+                    break
+                ymin, ymax, ticks = axis_range(values + [ymax + 0.04])
+        by_metric[metric] = (bodies, (ymin, ymax, ticks), corners)
+    rows = len(metrics)
+    for row, (metric, (bodies, (ymin, ymax, ticks), corners)) in enumerate(by_metric.items()):
         for column, (manuscript_id, (body, label)) in enumerate(zip(manuscripts, bodies)):
             if label is not None:
                 body = body + [place_vlm_label(label, ymin, ymax, panel_cm, label_side)[0]]
+            if manuscript_id in corners:
+                path, size_cm = insets[manuscript_id]
+                body = body + [_inset_node(path, size_cm, corners[manuscript_id] or "north east", column)]
             options = [
                 f"ymin={ymin:.2f}", f"ymax={ymax:.2f}",
                 f"ytick={{{','.join(f'{t:.2f}' for t in ticks)}}}",
@@ -374,16 +482,15 @@ def groupplot(lookup, best, manuscripts, depths, *, intervals, width, height, xt
                 options.append("title={" + "\\\\".join(f"\\textbf{{{line}}}" for line in lines) + "}")
             if column == 0:
                 options.append(f"ylabel={{{METRICS[metric]} $\\downarrow$}}")
-            if row == rows - 1 and column == len(manuscripts) // 2:
+            if xlabel and row == rows - 1 and column == len(manuscripts) // 2:
                 options.append(f"xlabel={{{xlabel}}}")
             if intervals:
                 body = [f"\\addplot[drGutter, forget plot] coordinates {{({gutter},{ymin:.2f}) ({gutter},{ymax:.2f})}};"] + body
             panels.append("\\nextgroupplot[\n  " + ",\n  ".join(options) + "]\n" + "\n".join(body))
-    return f"""\\begin{{tikzpicture}}
-\\begin{{groupplot}}[
+    return f"""\\begin{{groupplot}}[
   group style={{
     group size={len(manuscripts)} by {rows},
-    horizontal sep=0.5cm,
+    horizontal sep={GROUP_SEP_CM}cm,
     vertical sep=0.4cm,
     x descriptions at=edge bottom,
     y descriptions at=edge left,
@@ -391,7 +498,7 @@ def groupplot(lookup, best, manuscripts, depths, *, intervals, width, height, xt
   width={width}, height={height},
   scale only axis,
   xmin={xmin}, xmax={xmax:.3f}, xtick={{{','.join(str(t) for t in xtick)}}},
-  yticklabel style={{/pgf/number format/fixed, /pgf/number format/precision=2}},
+  yticklabel style={{/pgf/number format/fixed, /pgf/number format/precision=2{', /pgf/number format/fixed zerofill' if zerofill else ''}}},
   ymajorgrids, grid style={{draw=cbGrey!45, line width=0.3pt}},
   axis line style={{draw=cbBlack!70, line width=0.5pt}},
   tick align=outside, tick style={{draw=cbBlack!70}},
@@ -400,8 +507,7 @@ def groupplot(lookup, best, manuscripts, depths, *, intervals, width, height, xt
   clip=false,
 ]
 {chr(10).join(panels)}
-\\end{{groupplot}}
-\\end{{tikzpicture}}"""
+\\end{{groupplot}}"""
 
 
 def _shown_vlms(best: dict, manuscripts) -> list[str]:
@@ -435,37 +541,26 @@ def figure1(bundle: Path = BUNDLE, *, intervals: bool = False, label_side: str =
     best = load_best(bundle).get("experiment_A", {})
     depths = (0, 1, 2, 3)
     width = "{\\dimexpr0.333\\textwidth-0.95cm\\relax}"
-    subfigures = []
-    bundle_groups = groups(bundle)
-    for key, title, manuscripts in bundle_groups:
-        plot = groupplot(
-            lookup, best, manuscripts, depths, intervals=intervals, width=width, height="3.3cm",
-            xtick=depths, xmin=-0.2, xmax_data=3.2, label_side=label_side,
-            xlabel="corrected pages used for fine-tuning",
-        )
-        subfigures.append(
-            f"\\begin{{subfigure}}{{\\textwidth}}\n\\centering\n{plot}\n"
-            f"\\caption{{{title}}}\\label{{fig:oct2026_finetuning_{key}}}\n\\end{{subfigure}}"
-        )
-    all_ms = [m for _, _, ms in bundle_groups for m in ms]
+    manuscripts = next(ms for key, _, ms in groups(bundle) if key == FIGURE1_GROUP)
+    plot = groupplot(
+        lookup, best, manuscripts, depths, intervals=intervals, width=width, height="3.3cm",
+        xtick=depths, xmin=-0.2, xmax_data=3.2, label_side=label_side,
+        xlabel="corrected pages used for fine-tuning",
+    )
     caption = (
-        "Fine-tuning on one to three corrected pages, grouped by layout difficulty.\n"
-        "Page CER (top row of each subfigure) and TextEdit (bottom row) on the held-out pages of\n"
-        "each fold, against the number of corrected pages used for fine-tuning (5 folds, 3\n"
-        "training pages per fold), with the OCR fine-tuning recipe of"
+        "Fine-tuning on one to three corrected pages, on the three hard-layout manuscripts.\n"
+        "Page CER (top row) and TextEdit (bottom row) on the held-out pages of each fold, against\n"
+        "the number of corrected pages used for fine-tuning (5 folds, 3 training pages per fold),\n"
+        "with the OCR fine-tuning recipe of"
         f" Figure~\\ref{{fig:oct2026_recipe_iteration}} ({_recipe_name(bundle)}).\n"
         "Solid: the layout GNN and the recogniser are both fine-tuned and the held-out pages are\n"
         "read with \\emph{predicted} layout. Dashed: the held-out pages are given the\n"
-        "human-corrected layout. The vertical scale is shared within each row of a subfigure and\n"
-        "differs between the two subfigures."
+        "human-corrected layout. The vertical scale is shared within each row."
         + ("\nShaded bands and capped bars are 95\\% page-clustered bootstrap intervals." if intervals else "")
-        + _vlm_caption(best, all_ms, "the same test-page slots")
-        + "\nThe two easy-layout manuscripts' layouts are human-checked GNN predictions; the three"
-        "\nhard-layout manuscripts' layouts are human-corrected."
+        + _vlm_caption(best, manuscripts, "the same test-page slots")
+        + "\nThese manuscripts' layouts are human-corrected."
     )
-    return _figure_env(
-        "\n\n\\medskip\n\n".join(subfigures), legend(bool(best)), caption, "fig:oct2026_finetuning_by_layout"
-    )
+    return _figure_env(plot, legend(bool(best)), caption, "fig:oct2026_finetuning_by_layout")
 
 
 def figure2(bundle: Path = BUNDLE, *, intervals: bool = False, label_side: str = "right") -> str:
@@ -490,6 +585,174 @@ def figure2(bundle: Path = BUNDLE, *, intervals: bool = False, label_side: str =
         + _vlm_caption(best, manuscripts, "this experiment's test-page slots")
     )
     return _figure_env(plot, legend(bool(best)), caption, "fig:oct2026_extended_finetuning_dvadasha")
+
+
+# Figure 4 (user decision 2026-10-30): Page CER only, the hard layouts at 0-3 pages above the
+# easy Dvadasha Mahavakyartha Vicara at 0-24 pages (Figure 2's run). The bottom panel is as
+# wide as the top row's three panels and their two gaps.
+FIGURE4_EASY = "dvadasha_mahavakyartha_vicara"
+FIGURE4_TEXT_CM = 12.2  # the paper's text width, for placing labels and insets
+FIGURE4_MARGIN_CM = 1.8  # y labels on the left, the insets' overhang on the right
+FIGURE4_WIDTH = f"\\textwidth-{FIGURE4_MARGIN_CM}cm"
+FIGURE4_HEIGHT_CM = 3.3
+FIGURE4_ROW_GAP_CM = 1.7  # top row's axes to the bottom panel's: tick labels, a clear gap, title
+# Each panel's inset (user decisions 2026-10-30): one page of the manuscript, cropped to the
+# inset's shape around a centre (fractions of the page's width and height), in a corner of
+# the panel and overhanging its frame (INSET_CORNERS, INSET_OVERHANG_CM). Landscape pages get
+# a 2:1 inset; the portrait Circular Layout page is shown whole and upright, at about the
+# same area. write_thumbnails crops them from app/input_manuscripts; the committed JPEGs keep
+# the figure renderable without it.
+INSET_LANDSCAPE_CM = (1.7, 0.85)
+INSET_PORTRAIT_CM = (1.0, 1.33)  # 3:4
+THUMBNAIL_PAGES = {
+    "moderate_layout": ("233_0006", (0.0, 0.5), INSET_LANDSCAPE_CM),  # from the left edge: its marginal notes
+    "dense_layout": ("23", (0.5, 0.5), INSET_LANDSCAPE_CM),
+    "circular_layout": ("56", (0.5, 0.5), INSET_PORTRAIT_CM),
+    "dvadasha_mahavakyartha_vicara": ("2148_0004", (0.5, 0.5), INSET_LANDSCAPE_CM),
+}
+THUMBNAIL_DIR = "oct2026_thumbnails"  # beside the figure files
+THUMBNAIL_PX_PER_CM = 300
+
+
+def _pages(count: int) -> str:
+    return "1 page" if count == 1 else f"{count} pages"
+
+
+def _first_depth_at_or_below(points: list[dict], depths, level: float) -> int | None:
+    """The fewest corrected pages (not 0, the untuned system) at which a curve is at or below a level."""
+    return next((depth for depth, point in zip(depths, points) if depth > 0 and point["value"] <= level), None)
+
+
+def _figure4_findings(lookup_a, best_a, hard, lookup_b, best_b, metric: str) -> str:
+    """The caption's reading of the figure, computed from the bundle: where fine-tuning on
+    predicted layout reaches the best VLM, and how close the two layouts' curves are on the
+    easy manuscript."""
+    depths = (0, 1, 2, 3)
+    reached, missed = [], []
+    for ms in hard:
+        vlm_id = best_a[ms]["chosen"]
+        level = lookup_a[(ms, vlm_id, None, metric)]["value"]
+        joint = curve(lookup_a, ms, "joint", depths, metric)
+        depth = _first_depth_at_or_below(joint, depths, level)
+        name, vlm = f"\\texttt{{{DISPLAY[ms]}}}", VLM_LABELS[vlm_id]
+        if depth is not None:
+            reached.append(f"{name} (from {_pages(depth)})")
+            continue
+        perfect = _first_depth_at_or_below(curve(lookup_a, ms, "gt_layout", depths, metric), depths, level)
+        missed.append(
+            f"on {name} it stays above {vlm} ({joint[-1]['value']:.3f} against {level:.3f} at {_pages(depths[-1])})"
+            + (f", and only the human-corrected layout reaches it (from {_pages(perfect)})" if perfect
+               else ", even with the human-corrected layout")
+        )
+    vlms = {VLM_LABELS[best_a[ms]["chosen"]] for ms in hard}
+    target = f"{vlms.pop()}'s" if len(vlms) == 1 else "the best VLM's"
+    text = "\nTop (hard layouts): "
+    if reached:
+        text += (f"{len(depths) - 1} corrected pages are enough for the predicted-layout system to reach {target}"
+                 f" Page CER on {' and '.join(reached)}")
+        text += "; " + "; ".join(missed) + "." if missed else "."
+    else:
+        sentence = "; ".join(missed)
+        text += sentence[0].upper() + sentence[1:] + "."
+
+    vlm_id = best_b[FIGURE4_EASY]["chosen"]
+    level = lookup_b[(FIGURE4_EASY, vlm_id, None, metric)]["value"]
+    joint = curve(lookup_b, FIGURE4_EASY, "joint", EXTENDED_DEPTHS, metric)
+    perfect = curve(lookup_b, FIGURE4_EASY, "gt_layout", EXTENDED_DEPTHS, metric)
+    depth = _first_depth_at_or_below(joint, EXTENDED_DEPTHS, level)
+    text += f"\nBottom (easy layout): on \\texttt{{{DISPLAY[FIGURE4_EASY]}}} the predicted-layout system "
+    if depth is None:
+        text += f"stays above {VLM_LABELS[vlm_id]}'s Page CER ({level:.3f}) up to {_pages(EXTENDED_DEPTHS[-1])}."
+    else:
+        before = EXTENDED_DEPTHS[EXTENDED_DEPTHS.index(depth) - 1]
+        value = {d: p["value"] for d, p in zip(EXTENDED_DEPTHS, joint)}
+        text += (f"reaches {VLM_LABELS[vlm_id]}'s Page CER by {_pages(depth)} ({value[before]:.3f} at"
+                 f" {_pages(before)} and {value[depth]:.3f} at {depth}, against {level:.3f}).")
+    gap = max(abs(j["value"] - p["value"]) for d, j, p in zip(EXTENDED_DEPTHS, joint, perfect) if d > 0)
+    gap = math.ceil(round(gap * 1000, 6)) / 1000  # rounded up, but 0.001 stays 0.001 despite float error
+    text += (f" Its two curves nearly coincide (at most {gap:.3f} apart from 1 page on):"
+             "\nthe GNN's predicted layout of this single-column manuscript is mostly correct, leaving very"
+             "\nlittle for the human to correct (its ground-truth layout is the GNN's prediction, checked by a human).")
+    return text
+
+
+def write_thumbnails(output_dir: Path) -> None:
+    """Crop Figure 4's page insets. A page that is not on this machine keeps its JPEG."""
+    from PIL import Image
+
+    folder = output_dir / THUMBNAIL_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    for manuscript_id, (page, (cx, cy), size_cm) in THUMBNAIL_PAGES.items():
+        aspect = size_cm[0] / size_cm[1]
+        source = REPO / "app" / "input_manuscripts" / manuscript_id / "images_resized" / f"{page}.jpg"
+        target = folder / f"{manuscript_id}.jpg"
+        if not source.exists():
+            print(f"{'kept' if target.exists() else 'MISSING'} {target}: {source} is not on this machine")
+            continue
+        with Image.open(source) as image:
+            width, height = image.size
+            w = min(width, round(height * aspect))
+            h = round(w / aspect)
+            x0 = min(max(0, round(cx * width - w / 2)), width - w)
+            y0 = min(max(0, round(cy * height - h / 2)), height - h)
+            pixels = tuple(round(side * THUMBNAIL_PX_PER_CM) for side in size_cm)
+            crop = image.convert("RGB").crop((x0, y0, x0 + w, y0 + h)).resize(pixels, Image.LANCZOS)
+            crop.save(target, quality=88, optimize=True)
+        print(f"wrote {target}")
+
+
+def figure4(bundle: Path = BUNDLE, *, intervals: bool = False, label_side: str = "right") -> str:
+    metric = "micro_page_cer"
+    hard = next(ms for key, _, ms in groups(bundle) if key == FIGURE1_GROUP)
+    lookup_a = index(load("figure1_finetuning_by_layout", bundle))
+    lookup_b = index(load("figure2_extended_dvadasha", bundle))
+    best_a = load_best(bundle).get("experiment_A", {})
+    best_b = load_best(bundle).get("experiment_B", {})
+    common = dict(intervals=intervals, label_side=label_side, metrics=(metric,), height=f"{FIGURE4_HEIGHT_CM}cm",
+                  zerofill=True,  # equal tick-label widths keep the two rows' y labels aligned
+                  insets={ms: (f"\\octfigdir {THUMBNAIL_DIR}/{ms}.jpg", size) for ms, (_, _, size) in THUMBNAIL_PAGES.items()})
+    full_cm = FIGURE4_TEXT_CM - FIGURE4_MARGIN_CM
+    # three panels and two gaps fill exactly the bottom panel's width; one x label, under it
+    top = groupplot_env(
+        lookup_a, best_a, hard, (0, 1, 2, 3), xtick=(0, 1, 2, 3), xmin=-0.2, xmax_data=3.2, xlabel=None,
+        width=f"{{\\dimexpr({FIGURE4_WIDTH}-{(len(hard) - 1) * GROUP_SEP_CM}cm)/{len(hard)}\\relax}}",
+        panel_cm=((full_cm - (len(hard) - 1) * GROUP_SEP_CM) / len(hard), FIGURE4_HEIGHT_CM), **common,
+    )
+    bottom = groupplot_env(
+        lookup_b, best_b, (FIGURE4_EASY,), EXTENDED_DEPTHS, xtick=EXTENDED_DEPTHS, xmin=-0.6, xmax_data=24.6,
+        xlabel="corrected pages used for fine-tuning",
+        width=f"{{\\dimexpr{FIGURE4_WIDTH}\\relax}}", titles={},  # full width: one line
+        panel_cm=(full_cm, FIGURE4_HEIGHT_CM), **common,
+    )
+    # each groupplot's first axis box sits with its lower-left corner at the origin, so a
+    # shifted scope lines the two rows' left edges up exactly
+    plot = (
+        f"\\begin{{tikzpicture}}\n{top}\n"
+        f"\\begin{{scope}}[yshift=-{FIGURE4_HEIGHT_CM + FIGURE4_ROW_GAP_CM:.1f}cm]\n{bottom}\n\\end{{scope}}\n"
+        "\\end{tikzpicture}"
+    )
+    best = {**{ms: best_a[ms] for ms in hard if ms in best_a}, **{ms: best_b[ms] for ms in (FIGURE4_EASY,) if ms in best_b}}
+    caption = (
+        "Page CER against the number of corrected pages used for fine-tuning, with the OCR\n"
+        f"fine-tuning recipe of Figure~\\ref{{fig:oct2026_recipe_iteration}} ({_recipe_name(bundle)}).\n"
+        "Top: the three hard-layout manuscripts, 0 to 3 pages (5 folds, 3 training pages per fold),\n"
+        "on a vertical scale shared across the row. Bottom: the easy-layout\n"
+        f"\\texttt{{{DISPLAY[FIGURE4_EASY]}}}, 0 to 24 pages on a linear axis (5 folds, 24 training\n"
+        "pages per fold, the same 7 held-out pages per fold at every depth).\n"
+        "The inset in a corner of each panel shows a page of that manuscript.\n"
+        "Solid black: the layout GNN and the recogniser are both fine-tuned and the held-out pages\n"
+        "are read with \\emph{predicted} layout. Dashed yellow: the held-out pages are given the\n"
+        "human-corrected layout."
+        + ("\nShaded bands and capped bars are 95\\% page-clustered bootstrap intervals." if intervals else "")
+        + _vlm_caption(best, (*hard, FIGURE4_EASY), "each panel's test-page slots")
+        + _figure4_findings(lookup_a, best_a, hard, lookup_b, best_b, metric)
+    )
+    return (
+        "% The insets need \\usepackage{graphicx} and are read from \\octfigdir oct2026_thumbnails/;\n"
+        "% \\octfigdir defaults to figures/ (define it before \\input to change that).\n"
+        "\\providecommand{\\octfigdir}{figures/}\n"
+        + _figure_env(plot, legend(bool(best)), caption, "fig:oct2026_page_cer_summary")
+    )
 
 
 RECIPE_TITLES = {key: title for key, title, _ in RECIPE_BUNDLES}
@@ -980,8 +1243,9 @@ def table2(bundle: Path = BUNDLE, decimals: int = 3) -> str:
     blocks = [(title, ms) for _, title, ms in groups(bundle)]
     caption = _table_caption(
         best, [m for _, _, ms in groups(bundle) for m in ms],
-        "Fine-tuning on one to three corrected pages, by layout difficulty: the numbers of\n"
-        "Figure~\\ref{fig:oct2026_finetuning_by_layout} (5 folds, 3 training pages per fold).",
+        "Fine-tuning on one to three corrected pages, by layout difficulty (5 folds, 3 training\n"
+        "pages per fold); the hard-layout rows are the numbers of\n"
+        "Figure~\\ref{fig:oct2026_finetuning_by_layout}.",
     )
     return _finetuning_table(lookup, best, blocks, (0, 1, 2, 3), caption=caption,
                              label="tab:oct2026_finetuning_by_layout", decimals=decimals)
@@ -1069,11 +1333,14 @@ def table_header(bundle: Path) -> str:
 def write_figures(output_dir: Path, bundle: Path = BUNDLE, *, intervals: bool = False, label_side: str = "right",
                   figure3_axis: str = "broken") -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
-    targets = {"oct2026_finetuning_by_layout": ("figure1_finetuning_by_layout", figure1),
-               "oct2026_extended_finetuning_dvadasha": ("figure2_extended_dvadasha", figure2)}
-    for stem, (source, render) in targets.items():
-        if not (bundle / f"{source}.json").exists():
-            print(f"skipped {stem}: {source}.json not in the bundle yet")
+    write_thumbnails(output_dir)
+    targets = {"oct2026_finetuning_by_layout": (("figure1_finetuning_by_layout",), figure1),
+               "oct2026_extended_finetuning_dvadasha": (("figure2_extended_dvadasha",), figure2),
+               "oct2026_page_cer_summary": (("figure1_finetuning_by_layout", "figure2_extended_dvadasha"), figure4)}
+    for stem, (sources, render) in targets.items():
+        missing = [source for source in sources if not (bundle / f"{source}.json").exists()]
+        if missing:
+            print(f"skipped {stem}: {', '.join(missing)}.json not in the bundle yet")
             continue
         path = output_dir / f"{stem}.tex"
         path.write_text(figure_header(stem, bundle) + render(bundle, intervals=intervals, label_side=label_side), encoding="utf-8")

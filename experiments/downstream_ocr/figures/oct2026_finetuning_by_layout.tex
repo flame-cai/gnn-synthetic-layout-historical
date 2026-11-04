@@ -41,78 +41,6 @@
   drGutter/.style    = {draw=cbGrey!55, line width=0.4pt, mark=none, solid},
 }
 
-\begin{subfigure}{\textwidth}
-\centering
-\begin{tikzpicture}
-\begin{groupplot}[
-  group style={
-    group size=2 by 2,
-    horizontal sep=0.5cm,
-    vertical sep=0.4cm,
-    x descriptions at=edge bottom,
-    y descriptions at=edge left,
-  },
-  width={\dimexpr0.333\textwidth-0.95cm\relax}, height=3.3cm,
-  scale only axis,
-  xmin=-0.2, xmax=3.200, xtick={0,1,2,3},
-  yticklabel style={/pgf/number format/fixed, /pgf/number format/precision=2},
-  ymajorgrids, grid style={draw=cbGrey!45, line width=0.3pt},
-  axis line style={draw=cbBlack!70, line width=0.5pt},
-  tick align=outside, tick style={draw=cbBlack!70},
-  title style={align=center, yshift=1pt, font=\small},
-  label style={font=\small}, tick label style={font=\small},
-  clip=false,
-]
-\nextgroupplot[
-  ymin=0.05,
-  ymax=0.15,
-  ytick={0.05,0.10,0.15},
-  title={\textbf{Dvadasha Mahavakyartha}\\\textbf{Vicara}},
-  ylabel={Page CER $\downarrow$}]
-\addplot[drVlm, forget plot] coordinates {(-0.2,0.0622) (3.2,0.0622)};
-\addplot[drGtHalo, forget plot] coordinates {(0,0.0987) (1,0.0749) (2,0.0721) (3,0.0679)};
-\addplot[drJoint] coordinates {(0,0.1023) (1,0.0768) (2,0.0741) (3,0.0702)};
-\addplot[drGt] coordinates {(0,0.0987) (1,0.0749) (2,0.0721) (3,0.0679)};
-\node[drVlmLabel, anchor=north east] at (axis cs:3.2,0.0622) {Gemini};
-\nextgroupplot[
-  ymin=0.05,
-  ymax=0.15,
-  ytick={0.05,0.10,0.15},
-  title={\textbf{Mahavakyartha}}]
-\addplot[drVlm, forget plot] coordinates {(-0.2,0.1292) (3.2,0.1292)};
-\addplot[drGtHalo, forget plot] coordinates {(0,0.1241) (1,0.1021) (2,0.1007) (3,0.0960)};
-\addplot[drJoint] coordinates {(0,0.1286) (1,0.1114) (2,0.1059) (3,0.1033)};
-\addplot[drGt] coordinates {(0,0.1241) (1,0.1021) (2,0.1007) (3,0.0960)};
-\node[drVlmLabel, anchor=south east] at (axis cs:3.2,0.1292) {Gemini};
-\nextgroupplot[
-  ymin=0.00,
-  ymax=0.15,
-  ytick={0.00,0.05,0.10,0.15},
-  ylabel={TextEdit $\downarrow$}]
-\addplot[drVlm, forget plot] coordinates {(-0.2,0.0550) (3.2,0.0550)};
-\addplot[drGtHalo, forget plot] coordinates {(0,0.0834) (1,0.0665) (2,0.0644) (3,0.0594)};
-\addplot[drJoint] coordinates {(0,0.0887) (1,0.0700) (2,0.0680) (3,0.0635)};
-\addplot[drGt] coordinates {(0,0.0834) (1,0.0665) (2,0.0644) (3,0.0594)};
-\node[drVlmLabel, anchor=north east] at (axis cs:3.2,0.0550) {Gemini};
-\nextgroupplot[
-  ymin=0.00,
-  ymax=0.15,
-  ytick={0.00,0.05,0.10,0.15},
-  xlabel={corrected pages used for fine-tuning}]
-\addplot[drVlm, forget plot] coordinates {(-0.2,0.0415) (3.2,0.0415)};
-\addplot[drGtHalo, forget plot] coordinates {(0,0.1022) (1,0.0799) (2,0.0837) (3,0.0809)};
-\addplot[drJoint] coordinates {(0,0.1094) (1,0.0923) (2,0.0908) (3,0.0868)};
-\addplot[drGt] coordinates {(0,0.1022) (1,0.0799) (2,0.0837) (3,0.0809)};
-\node[drVlmLabel, anchor=south east] at (axis cs:3.2,0.0415) {Gemini};
-\end{groupplot}
-\end{tikzpicture}
-\caption{Easy layout}\label{fig:oct2026_finetuning_easy}
-\end{subfigure}
-
-\medskip
-
-\begin{subfigure}{\textwidth}
-\centering
 \begin{tikzpicture}
 \begin{groupplot}[
   group style={
@@ -195,8 +123,6 @@
 \node[drVlmLabel, anchor=south east] at (axis cs:3.2,0.3890) {Gemini};
 \end{groupplot}
 \end{tikzpicture}
-\caption{Hard layout}\label{fig:oct2026_finetuning_hard}
-\end{subfigure}
 
 \smallskip
 
@@ -207,17 +133,15 @@
 \end{tabular}}
 
 \caption{
-Fine-tuning on one to three corrected pages, grouped by layout difficulty.
-Page CER (top row of each subfigure) and TextEdit (bottom row) on the held-out pages of
-each fold, against the number of corrected pages used for fine-tuning (5 folds, 3
-training pages per fold), with the OCR fine-tuning recipe of Figure~\ref{fig:oct2026_recipe_iteration} (improved recipe 6).
+Fine-tuning on one to three corrected pages, on the three hard-layout manuscripts.
+Page CER (top row) and TextEdit (bottom row) on the held-out pages of each fold, against
+the number of corrected pages used for fine-tuning (5 folds, 3 training pages per fold),
+with the OCR fine-tuning recipe of Figure~\ref{fig:oct2026_recipe_iteration} (improved recipe 6).
 Solid: the layout GNN and the recogniser are both fine-tuned and the held-out pages are
 read with \emph{predicted} layout. Dashed: the held-out pages are given the
-human-corrected layout. The vertical scale is shared within each row of a subfigure and
-differs between the two subfigures.
-The dashed vermillion level is the best of the off-the-shelf VLMs evaluated (Gemini, Claude, Sarvam Vision), chosen per manuscript by the lowest TextEdit over the same test-page slots, with a page the API never returned scored as empty output; it is not fine-tuned and is given the page image only (\texttt{Dvadasha Mahavakyartha Vicara}: Gemini (\texttt{gemini-4-argon}), \texttt{Mahavakyartha}: Gemini (\texttt{gemini-4-argon}), \texttt{Moderate Layout}: Gemini (\texttt{gemini-4-argon}), \texttt{Dense Layout}: Gemini (\texttt{gemini-4-argon}), \texttt{Circular Layout}: Gemini (\texttt{gemini-4-argon})). Its transcription is scored with the spaces inside each line removed, as the ground truth, like the manuscripts, writes words together.
-The two easy-layout manuscripts' layouts are human-checked GNN predictions; the three
-hard-layout manuscripts' layouts are human-corrected.
+human-corrected layout. The vertical scale is shared within each row.
+The dashed vermillion level is the best of the off-the-shelf VLMs evaluated (Gemini, Claude, Sarvam Vision), chosen per manuscript by the lowest TextEdit over the same test-page slots, with a page the API never returned scored as empty output; it is not fine-tuned and is given the page image only (\texttt{Moderate Layout}: Gemini (\texttt{gemini-4-argon}), \texttt{Dense Layout}: Gemini (\texttt{gemini-4-argon}), \texttt{Circular Layout}: Gemini (\texttt{gemini-4-argon})). Its transcription is scored with the spaces inside each line removed, as the ground truth, like the manuscripts, writes words together.
+These manuscripts' layouts are human-corrected.
 }
 \label{fig:oct2026_finetuning_by_layout}
 \end{figure*}
