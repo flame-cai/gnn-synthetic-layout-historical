@@ -1,10 +1,3 @@
-1) Check which manuscripts have manual characters adds/deletes. Revise protocol for these manuscripts.
-2) Test data can be the rest of the page too! (number of nodes - number of grapheme clusters) can be test metric (but for this we will need to match the _new_ graph based text lines to their respective transcriptions, along with object level metric and downstream metrics (Page CER and TextEdit)
-3) weak supervision can be used too - but we need to consider GPU sizes and time take to finetune a page.
-4) RGB Input image, cut square patch, apply masks, gaussian heatmap
-
-
-
 In this application, we have a pipeline which digitized historical manuscripts with complex layouts. In step 1, CRAFT detects the character locations, then a GNN connects characters belonging to the same text-line together, next text-lines are cropped (and unwrapped), and then finally a CNN-BiLSTM-CTC detects the contents of the text-line images in Unicode Format.
 
 Right now, the GNN and CNN-BiLSTM-CTC can be finetuned on target manuscripts. However, CRAFT cannot. Your task is to enable finetuning of CRAFT aswell. The current implementation of CRAFT does not provide fine-tuning code. You task is to write fine-tuning recipe code which allows us to fine-tune the current pre-trained CRAFT model. To do this, you may refer to the code in pseudo-CRAFT directory  (See pseudo-CRAFT/README.md), which has the fine-tuning code of a reimplementation of the original CRAFT paper. However this code will need to be adjusted to allow us to finetune the our CRAFT model - because the architectures of the pseudo-CRAFT model and our CRAFT model differ. To do this, we will need to act as an expert in retrofitting pretrained model weights, to find the right fine tuning recipe and hyperparameters to finetune our CRAFT (not the pths files pseudo-CRAFT provides).
@@ -43,5 +36,8 @@ MISC NOTES:
 - You may try our various ablations, but make sure to clean up space and delete files which are no longer required after the experiements - to save disk space. Keep the original current CRAFT checkpoint backed up.
 - Do not read entire PAGE-XML files or other such large files which can corrupt your context.
 - Use subagents as required. 
+- use conda environment "gnn_layout" of user "kartik"
+- Use tmux to launch runs so that I can log off
+- Use GPU's which are unused (VRAM free and no 100 percent utilization)
 
 Please think carefully, understand the task, and ask me any clarification questions if required.

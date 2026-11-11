@@ -131,5 +131,7 @@ At inference, the interface stays unchanged: image → region heatmap → peak e
 
 In the future, we can also change the GUI to allow user to mark character Quadrilaterals instead of adding a node as a point (the node will be the centroid of the drawn quadrilateral). This can help with strong supervised finetuning. We do this CRAFT can be finetuned using Character/Grapheme Cluster quadrilaterals. The user will connect the centroid nodes of such grapheme cluster quadrilaterals to define the word (tex-line in our case). This way, we wont need to heuristically determine the size of the gaussion of the nodes which user has manually added.
 
+For strong supervision, keep in mind that we want the finetuning to be fast and use less VRAM. 
+
 We should ensure and verify that this strong supervised finetuning does not detereorate performance using metrics (number of detect nodes - number of grapheme clusters in Ground truth transcript), Object Level Metrics, and Downstream metrics TextEdit and Page CER.
 
