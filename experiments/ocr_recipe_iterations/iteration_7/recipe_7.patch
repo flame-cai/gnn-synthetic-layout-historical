@@ -42,8 +42,22 @@
 # unit and harness tests, a harness smoke (OCTOBER_2026_RUN.md run record, "equivalence
 # smoke"), then the paper runs with --ocr-recipe improved_recipe_7. Update the docs
 # (OCTOBER_2026_RUN.md recipe table, ../README.md settings table) when it is adopted.
+# Rebased 2026-11-13 onto the decoders that keep spaces (context lines only; the change is
+# the same).
+diff --git a/.gitignore b/.gitignore
+index 23aa201..d4bdcff 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -83,6 +83,7 @@ experiments/downstream_ocr/results/*
+ !experiments/downstream_ocr/results/oct2026_improved_recipe_4/
+ !experiments/downstream_ocr/results/oct2026_improved_recipe_5/
+ !experiments/downstream_ocr/results/oct2026_improved_recipe_6/
++!experiments/downstream_ocr/results/oct2026_improved_recipe_7/
+ # the compiled preview of all outputs is regenerated from the .tex files
+ experiments/downstream_ocr/figures/*.pdf
+ !experiments/ocr_recipe_iterations/
 diff --git a/app/ocr_active_learning_runtime.py b/app/ocr_active_learning_runtime.py
-index 034922a..3c2d67e 100644
+index c640ba8..36d3f23 100644
 --- a/app/ocr_active_learning_runtime.py
 +++ b/app/ocr_active_learning_runtime.py
 @@ -28,7 +28,7 @@ from recognition.active_learning_recipe import (
@@ -354,7 +368,7 @@ index bcd97d6..8807d45 100644
  
  
 diff --git a/app/recognition/ctc_lm_decoder.py b/app/recognition/ctc_lm_decoder.py
-index 68eaece..c7194f2 100644
+index a57b6d3..2ec5071 100644
 --- a/app/recognition/ctc_lm_decoder.py
 +++ b/app/recognition/ctc_lm_decoder.py
 @@ -1,5 +1,9 @@
@@ -367,7 +381,7 @@ index 68eaece..c7194f2 100644
  
  The OCR recipe's "char_lm_beam" decoder: the text of the pages corrected so far is the
  language model's only data, so it costs nothing before the first correction (greedy
-@@ -61,7 +65,7 @@ class CharNgramModel:
+@@ -63,7 +67,7 @@ class CharNgramModel:
  class CtcCharLmDecoder:
      """Decodes [T, C] CTC log-probabilities over `classes` (index 0 the blank)."""
  
@@ -375,9 +389,9 @@ index 68eaece..c7194f2 100644
 +    def __init__(self, classes, text_lines, *, order=6, alpha=0.5, beta=1.0, beam=16, prune=-12.0, prior_weight=0.0):
          self.symbols = ["<blank>"]
          for c in classes[1:]:
-             if c != " " and c not in self.symbols:
-@@ -70,6 +74,8 @@ class CtcCharLmDecoder:
-         self.group = np.array([0] + [0 if c == " " else index[c] for c in classes[1:]])
+             if c not in self.symbols:
+@@ -72,6 +76,8 @@ class CtcCharLmDecoder:
+         self.group = np.array([0] + [index[c] for c in classes[1:]])
          self.alpha, self.beta, self.beam, self.prune = alpha, beta, beam, prune
          self.lm = CharNgramModel(text_lines, order, len(self.symbols) - 1)
 +        self.prior_weight = prior_weight
@@ -385,7 +399,7 @@ index 68eaece..c7194f2 100644
  
      def _merge(self, logp: np.ndarray) -> np.ndarray:
          merged = np.zeros((logp.shape[0], len(self.symbols)))
-@@ -99,6 +105,8 @@ class CtcCharLmDecoder:
+@@ -101,6 +107,8 @@ class CtcCharLmDecoder:
                      longer = prefix + ch
                      if longer not in lm_score:
                          lm_score[longer] = lm_score[prefix] + self.lm.logprob(prefix, ch)
@@ -394,10 +408,10 @@ index 68eaece..c7194f2 100644
                      if ch == last:  # a repeated symbol needs a blank in between
                          same[1] = _logaddexp(same[1], ps + p)
                          extended[longer][1] = _logaddexp(extended[longer][1], pb + p)
-@@ -107,3 +115,15 @@ class CtcCharLmDecoder:
-             ranked = sorted(extended.items(), key=lambda item: -score(item[0], *item[1]))[: self.beam]
+@@ -110,3 +118,15 @@ class CtcCharLmDecoder:
              beams = {prefix: (pb, ps) for prefix, (pb, ps) in ranked}
-         return max(beams.items(), key=lambda item: score(item[0], *item[1]))[0]
+         best = max(beams.items(), key=lambda item: score(item[0], *item[1]))[0]
+         return " ".join(best.split())
 +
 +
 +# The recipe decoders that decode with a character LM of the corrected text, and their
@@ -411,7 +425,7 @@ index 68eaece..c7194f2 100644
 +def build_lm_decoder(name: str, classes, text_lines) -> CtcCharLmDecoder:
 +    return CtcCharLmDecoder(classes, text_lines, **LM_DECODER_SETTINGS[name])
 diff --git a/app/tests/test_ocr_recipe_revisions_unit.py b/app/tests/test_ocr_recipe_revisions_unit.py
-index ef56701..a31a20b 100644
+index 537347a..1cb7766 100644
 --- a/app/tests/test_ocr_recipe_revisions_unit.py
 +++ b/app/tests/test_ocr_recipe_revisions_unit.py
 @@ -31,7 +31,7 @@ from recognition.active_learning_recipe import (
@@ -422,8 +436,8 @@ index ef56701..a31a20b 100644
 +from recognition.ctc_lm_decoder import CtcCharLmDecoder, build_lm_decoder
  from recognition.dataset import AlignCollate, RandomLineAffine
  from recognition.train import IterateAverage, _train_mode
- 
-@@ -99,6 +99,18 @@ class OcrRecipeRevisionTests(unittest.TestCase):
+ from recognition.utils import CTCLabelConverter
+@@ -100,6 +100,18 @@ class OcrRecipeRevisionTests(unittest.TestCase):
          self.assertEqual((six.augmentation_policy, six.num_iter, six.num_iter_per_history_line, six.max_num_iter),
                           ("random_affine_warp", 360, 10, 2880))
  
@@ -442,7 +456,7 @@ index ef56701..a31a20b 100644
      def test_unknown_revision_and_bad_retention_are_refused(self):
          with self.assertRaisesRegex(ValueError, "Unknown OCR recipe revision"):
              apply_ocr_recipe_revision(DEFAULT_OCR_ACTIVE_LEARNING_RECIPE, "improved_recipe_0")
-@@ -110,7 +122,8 @@ class OcrRecipeRevisionTests(unittest.TestCase):
+@@ -111,7 +123,8 @@ class OcrRecipeRevisionTests(unittest.TestCase):
          payload = DEFAULT_OCR_ACTIVE_LEARNING_RECIPE.to_dict()
          for field in ("freeze_batchnorm", "update_retention", "average_iterates_from", "serve_retention",
                        "replay_all_history", "newest_page_share", "validate_at_checks", "decoder",
@@ -452,7 +466,7 @@ index ef56701..a31a20b 100644
              payload.pop(field)
          self.assertEqual(OcrActiveLearningRecipe(**payload), DEFAULT_OCR_ACTIVE_LEARNING_RECIPE)
  
-@@ -156,6 +169,7 @@ class OcrRecipeRevisionTests(unittest.TestCase):
+@@ -157,6 +170,7 @@ class OcrRecipeRevisionTests(unittest.TestCase):
      def test_decoder_is_greedy_by_default_and_must_be_known(self):
          self.assertEqual(DEFAULT_OCR_ACTIVE_LEARNING_RECIPE.decoder, "greedy")
          self.assertEqual(OcrActiveLearningRecipe(decoder="char_lm_beam").decoder, "char_lm_beam")
@@ -460,7 +474,7 @@ index ef56701..a31a20b 100644
          with self.assertRaisesRegex(ValueError, "decoder"):
              OcrActiveLearningRecipe(decoder="beam")
  
-@@ -216,6 +230,26 @@ class HistoryScaledStepTests(unittest.TestCase):
+@@ -217,6 +231,26 @@ class HistoryScaledStepTests(unittest.TestCase):
          # 47 history lines: 360 without scaling, 10 x 47 = 470, 100 x 47 capped at 2880
          self.assertEqual(seen, [360, 470, 2880])
  
@@ -487,7 +501,7 @@ index ef56701..a31a20b 100644
  
  class HistoryReplayTests(unittest.TestCase):
      LINES = {"p1": 3, "p2": 4, "new": 3}
-@@ -266,6 +300,81 @@ class HistoryReplayTests(unittest.TestCase):
+@@ -267,6 +301,81 @@ class HistoryReplayTests(unittest.TestCase):
          self.assertEqual(bundle["manifest"]["newest_page_copies"], 2)
          self.assertTrue(all(n == 1 for n in lookups["val"].values()))
  
@@ -569,7 +583,7 @@ index ef56701..a31a20b 100644
  
  class RandomLineAffineTests(unittest.TestCase):
      def _line(self):
-@@ -341,6 +450,19 @@ class CtcCharLmDecoderTests(unittest.TestCase):
+@@ -353,6 +462,19 @@ class CtcCharLmDecoderTests(unittest.TestCase):
          self.assertEqual(CtcCharLmDecoder(self.CLASSES, ["ab"] * 20)(self._log_probs(frames)), "ab")
          self.assertEqual(CtcCharLmDecoder(self.CLASSES, ["ac"] * 20)(self._log_probs(frames)), "ac")
  
@@ -587,9 +601,9 @@ index ef56701..a31a20b 100644
 +        self.assertEqual((pmi.alpha, pmi.beta, pmi.prior_weight), (0.5, 0.0, 1.0))
 +
  
- class IterateAverageTests(unittest.TestCase):
-     def test_floats_are_averaged_and_integer_buffers_are_the_latest(self):
-@@ -442,6 +564,17 @@ class CorrectedTextDecoderTests(unittest.TestCase):
+ class CtcGreedyDecodeTests(unittest.TestCase):
+     def test_spaces_are_kept_collapsed_and_trimmed(self):
+@@ -462,6 +584,17 @@ class CorrectedTextDecoderTests(unittest.TestCase):
              self.assertIsNone(recognition_decoder(tmp, SimpleNamespace(character=["[CTCblank]", "a"])))
              self.assertFalse((Path(tmp) / "active_learning").exists())
  
@@ -608,7 +622,7 @@ index ef56701..a31a20b 100644
  class RuntimeRecipeTests(unittest.TestCase):
      def test_the_gui_runs_improved_recipe_6_of_the_base_recipe(self):
 diff --git a/experiments/downstream_ocr/runners.py b/experiments/downstream_ocr/runners.py
-index a316e74..f992e17 100644
+index 2d810cd..2d8bb0d 100644
 --- a/experiments/downstream_ocr/runners.py
 +++ b/experiments/downstream_ocr/runners.py
 @@ -10,7 +10,7 @@ import sys
@@ -620,7 +634,7 @@ index a316e74..f992e17 100644
  from pathlib import Path
  from typing import Callable, Iterable
  
-@@ -584,12 +584,17 @@ def run_local_ocr_with_gt_layout(
+@@ -590,12 +590,17 @@ def run_local_ocr_with_gt_layout(
          )
          current_checkpoint = served_checkpoint = checkpoint
          history_pages = []
@@ -640,7 +654,7 @@ index a316e74..f992e17 100644
                  validation_ratio=0.0,
                  split_seed=42,
                  oversampling_policy=recipe.oversampling_policy,
-@@ -614,10 +619,17 @@ def run_local_ocr_with_gt_layout(
+@@ -620,10 +625,17 @@ def run_local_ocr_with_gt_layout(
                  validate_at_checks=recipe.validate_at_checks,
                  num_iter_per_history_line=recipe.num_iter_per_history_line,
                  max_num_iter=recipe.max_num_iter,
@@ -658,7 +672,7 @@ index a316e74..f992e17 100644
              # the next step continues from output_checkpoint; predictions use the served
              # checkpoint (the same file unless the recipe sets serve_retention)
              current_checkpoint = Path(result.output_checkpoint)
-@@ -627,8 +639,9 @@ def run_local_ocr_with_gt_layout(
+@@ -633,8 +645,9 @@ def run_local_ocr_with_gt_layout(
  
      test_pages = {page_id: prepared_pages[page_id] for page_id in fold.test_page_ids}
      decoder_kwargs = {}
@@ -669,7 +683,7 @@ index a316e74..f992e17 100644
      prediction = generate_prediction_pagexmls(
          checkpoint,
          test_pages,
-@@ -639,6 +652,53 @@ def run_local_ocr_with_gt_layout(
+@@ -645,6 +658,53 @@ def run_local_ocr_with_gt_layout(
      return Path(prediction.prediction_folder)
  
  
@@ -723,7 +737,7 @@ index a316e74..f992e17 100644
  def _corrected_text_lines(pages) -> list[str]:
      """The transcriptions of the corrected pages, one entry per line (the "char_lm_beam"
      decoder's language-model text)."""
-@@ -825,12 +885,19 @@ def run_local_finetuning_ladder(
+@@ -892,12 +952,19 @@ def run_local_finetuning_ladder(
      current_checkpoint = BASE_OCR_CHECKPOINT
      history_pages = []
      ocr_ladder_pages = selected_train if finetune_ocr else ()
@@ -745,7 +759,7 @@ index a316e74..f992e17 100644
              validation_ratio=0.0,
              split_seed=42,
              oversampling_policy=recipe.oversampling_policy,
-@@ -855,10 +922,17 @@ def run_local_finetuning_ladder(
+@@ -922,10 +989,17 @@ def run_local_finetuning_ladder(
              validate_at_checks=recipe.validate_at_checks,
              num_iter_per_history_line=recipe.num_iter_per_history_line,
              max_num_iter=recipe.max_num_iter,
@@ -763,7 +777,7 @@ index a316e74..f992e17 100644
          # the next step continues from output_checkpoint; predictions at this depth use
          # the served checkpoint (the same file unless the recipe sets serve_retention)
          current_checkpoint = Path(result.output_checkpoint)
-@@ -866,7 +940,7 @@ def run_local_finetuning_ladder(
+@@ -933,7 +1007,7 @@ def run_local_finetuning_ladder(
              getattr(result, "served_checkpoint", None) or result.output_checkpoint
          )
          history_pages.append(gt_layout_pages[page_id])
@@ -772,7 +786,7 @@ index a316e74..f992e17 100644
              text_by_count[step_index] = _corrected_text_lines(history_pages)
  
      prediction_dirs: dict[str, Path] = {}
-@@ -917,8 +991,9 @@ def run_local_finetuning_ladder(
+@@ -984,8 +1058,9 @@ def run_local_finetuning_ladder(
              },
          )
          decoder_kwargs = {}
@@ -797,10 +811,10 @@ index 92fb1c2..49cfe42 100644
      RECIPE_SETS[_name] = {
          **RECIPE_SETS["improved_recipe_1"],
 diff --git a/experiments/downstream_ocr/scripts/oct2026_outputs.py b/experiments/downstream_ocr/scripts/oct2026_outputs.py
-index 326452e..8bc80e9 100644
+index 5e7a798..6078eac 100644
 --- a/experiments/downstream_ocr/scripts/oct2026_outputs.py
 +++ b/experiments/downstream_ocr/scripts/oct2026_outputs.py
-@@ -36,6 +36,7 @@ RECIPE_BUNDLES = [
+@@ -37,6 +37,7 @@ RECIPE_BUNDLES = [
      ("improved_recipe_4", "Improved recipe 4", RESULTS / "oct2026_improved_recipe_4"),
      ("improved_recipe_5", "Improved recipe 5", RESULTS / "oct2026_improved_recipe_5"),
      ("improved_recipe_6", "Improved recipe 6", RESULTS / "oct2026_improved_recipe_6"),
@@ -808,7 +822,7 @@ index 326452e..8bc80e9 100644
  ]
  # only recipes whose bundle has been collected: a recipe still running is left out
  RECIPE_BUNDLES = [entry for entry in RECIPE_BUNDLES if (entry[2] / "manifest.json").exists()]
-@@ -53,6 +54,9 @@ RECIPE_CHANGES = {
+@@ -54,6 +55,9 @@ RECIPE_CHANGES = {
                           " corrected text",
      "improved_recipe_6": "each geometric variant of a line also gets a small random grid distortion, and a step"
                           " trains for 10 iterations per previously corrected line (360 to 2880)",
@@ -818,7 +832,7 @@ index 326452e..8bc80e9 100644
  }
  
  # Panel and row titles. Purely presentational: edit freely and re-render.
-@@ -477,7 +481,7 @@ def figure2(bundle: Path = BUNDLE, *, intervals: bool = False, label_side: str =
+@@ -756,7 +760,7 @@ def figure4(bundle: Path = BUNDLE, *, intervals: bool = False, label_side: str =
  
  
  RECIPE_TITLES = {key: title for key, title, _ in RECIPE_BUNDLES}
@@ -953,15 +967,3 @@ index edd3fc6..f7ae6bc 100644
 +
  if __name__ == "__main__":
      unittest.main()
-diff --git a/.gitignore b/.gitignore
-index 555e2f2..12cf13d 100644
---- a/.gitignore
-+++ b/.gitignore
-@@ -83,6 +83,7 @@ experiments/downstream_ocr/results/*
- !experiments/downstream_ocr/results/oct2026_improved_recipe_4/
- !experiments/downstream_ocr/results/oct2026_improved_recipe_5/
- !experiments/downstream_ocr/results/oct2026_improved_recipe_6/
-+!experiments/downstream_ocr/results/oct2026_improved_recipe_7/
- # the compiled preview of all outputs is regenerated from the .tex files
- experiments/downstream_ocr/figures/*.pdf
- !experiments/ocr_recipe_iterations/

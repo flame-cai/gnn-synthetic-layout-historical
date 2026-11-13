@@ -26,6 +26,21 @@ started and stopped before any result, and its files were removed; recipe 7 was 
 for later. Figure 3 ends with recipe 6, which the
 user also made the GUI's OCR recipe (`PRODUCTION.md`, "OCR runtime recipe").
 
+**Spaces (2026-11-13).** Iterations 1-7 and every frozen bundle were run with decoders
+that dropped every space: greedy decoding, `char_lm_beam`, and this harness's `char_lm`
+knob (`iteration_5/char_lm.py`). All three now keep spaces (`PRODUCTION.md`, "Both
+decoders keep spaces"), so new manuscripts that divide words are read with spaces. The
+metrics are unchanged. The five paper manuscripts' ground truth has few spaces inside
+lines (0.03-0.2% of characters; `dense_layout` 1.4%, `circular_layout` 3.1%). On the
+untuned model, keeping spaces moved line CER by at most 0.0006 on the other three and
+lowered it on dense (greedy 0.250 -> 0.248, LM 0.240 -> 0.236) and circular (0.411 ->
+0.407, 0.377 -> 0.369). Reruns will therefore not reproduce the frozen numbers exactly.
+`iteration_7/recipe_7.patch` was rebased onto the change (context lines only).
+The latest recipe (CRAFT + GNN + OCR recipe 6) was rerun with the new decoders. On the same
+fine-tuned models, keeping spaces lowered pooled Page CER by 0.0015-0.0029 and TextEdit by up
+to 0.0010; the gain is all on circular and dense. Details:
+`../craft_recipe_iterations/expA/SPACES_RERUN.md`.
+
 Full settings of each recipe (cumulative):
 
 | Recipe | `freeze_batchnorm` | `update_retention` | `num_iter` | `lr` | step result (`sibling_checkpoint_strategy`) | `serve_retention` | history replayed | `augmentation_policy` | `decoder` |
@@ -109,6 +124,41 @@ repeated, and the write-up says so.
 **Iteration 3 and later** use the same protocol with the newest accepted recipe as the
 base and reference (`control`); the 3x time limit is relative to that base.
 
+### Acceptance gate from iteration 8 on: TextEdit and Page CER (user decision, 2026-11-13)
+
+Iterations 1-7 were screened and accepted on Page CER alone (`run.py` computed no
+TextEdit). From iteration 8 on, both acceptance metrics are part of every step: screening,
+guard and gate. This supersedes the Page-CER-only wording above. Write it into each
+iteration's README before any result.
+
+- **Metrics.** `run.py` writes both to `per_page.csv` and `summary.json`:
+  - Page CER (`micro_page_cer`);
+  - TextEdit (`textedit_all_page_avg`, the harness's headline: mean of per-page ratios over
+    the test-page slots);
+  - Devanagari-relaxed TextEdit, as a diagnostic.
+- **Why both.** Upstream TextEdit's `clean_string` deletes vowel signs, virama, anusvara,
+  visarga and danda (`METRICS.md`), which are 41-43% of the ground-truth characters on
+  `mahavakyartha` and `dvadasha`. A change that only fixes or breaks those marks is
+  invisible to TextEdit. Page CER sees every character, in reading order.
+- **Screening.** Report the change in both metrics from `control`. A candidate goes on only
+  if it is lower on both at every screened depth.
+- **Guard.** For each metric: pooled, not worse than `control` by more than 0.002 at any
+  depth, and no manuscript worse than its untuned model at any depth.
+- **Gate.** All of the following must hold:
+  - **Criterion 1:** lower on both metrics at every screened depth, averaged over the 3
+    seeds. `compare.py` prints both tables and the variants that pass.
+  - **Criterion 2:** the paired page-clustered bootstrap interval lies below 0 for both
+    metrics. Run `compare.gate_both(root, "<variant>", "control", "ext24", (1, 2, 3, 4, 8))`;
+    its `passes` must be true.
+  - **Criteria 3 and 4** as above.
+- **References from before 2026-11-13** have no TextEdit. The `control` of iteration 8 must
+  be rerun with the current `run.py`, not linked to iteration 7's outputs (step 3 of the
+  runbook). Their app/tests/logs outputs were removed on 2026-11-11 anyway.
+- **Retroactive check.** The paper runs give no reason to doubt the recipes accepted on
+  Page CER alone. Figure 3's runs (Experiment B, `joint`) lowered TextEdit at every depth
+  from 1 to 24 pages for recipes 1-6. The one exception is recipe 6 at 8 pages, a tie
+  (+0.0001).
+
 **Then**, for an accepted recipe: production implementation with unit tests, an
 equivalence smoke against `run.py`, and the Experiment A and B joint runs through the
 harness (`scripts/run_improved_recipe_october.sh`), collected into
@@ -148,9 +198,10 @@ recipe is still the original one (adopting a recipe in production is the user's 
 
 5. **Finalists** (better at every depth): add `--seed 2222` and `--seed 3333` runs on ext24,
    and the guard (`<variant> <manuscript> --iteration 4 --depths 1 2 3 --tag ladder3` for
-   all five manuscripts). Gate: `compare.gate(root, "<variant>", "control", "ext24",
-   (1, 2, 3, 4, 8))`; guard: `compare.py --tag ladder3` (pooled change, and
-   worst-vs-untuned < 0).
+   all five manuscripts). Gate: `compare.gate_both(root, "<variant>", "control", "ext24",
+   (1, 2, 3, 4, 8))` (Page CER and TextEdit; before 2026-11-13 `compare.gate`, Page CER
+   only); guard: `compare.py --tag ladder3` (pooled change, and worst-vs-untuned < 0, for
+   both metrics).
 6. **Accept** (all four criteria above; the largest seed-averaged gain wins ties), then edit:
    - `app/recognition/active_learning_recipe.py`: `OCR_RECIPE_REVISIONS["improved_recipe_<N>"]`,
      cumulative (every field changed from the runtime recipe), with a comment;

@@ -1,3 +1,24 @@
+TOOL IMPROVEMENTS NOTES
+
+- nodes deleted not beacuse of false positive - but because of incorrectly click hold drag drawn characters added. In other words, this can confuse the finetuning. (a node which is added and then deleted in the same session should not count a as a negative finetuning)
+- JIT is awesome and a good invariant and  abstraction, but if CRAFT, GNN finetuning are disable, we can pre-infer the next few pages for good inference.
+- are we automatically deleting white spaces from the predictions (ONGOING)
+- the finetuning panel is taking up too much space. 
+- GNN does not train when less than 10 nodes? why? craft_ft_4 (we do have more than 10 nodes easily - even before manual addition of additional nodes)
+- OCR model should not learn from (cropped text-line image, transcript) pairs, if the CRAFT predictions of the grapheme clusters of that text-line have been manually added (more than 20% or so). This is because the cropped text-line image itself is bad due to bad CRAFT predictions.
+- finetuning craft - can we augment? rotate many times!! right now it is not robust at all.
+
+
+
+Okay now I want you to brainstorm and update the CRAFT finetuning recipe, base on the following observations:
+- why does fine-tuning CRAFT on dense_manuscript give slightly worse downstream TextEdit and Page CER? probably because some human corrections make the signal from the expected CRAFT label confusing between what to add and what to delete. Many times the user can delete a node, only to add a new node not far away from the node user just deleted (when the user just wanted to adjust the node location). Use such nodes, can give confusing signals. Perhaps we can consider other types of node edits: which are added anew (without adjustment), or deleted altogether (without adjustment).
+- while finetuning CRAFT can we do some data augmentation? I noticed that rotating an image makes CRAFT fail on some characters which it had previously learnt to detect. It is also not Translation equivariant.
+- can we do some form of domain adaptation, where we use nodes from Text-lines which have _not_ received any manual user edits to adapt the CRAFT model to the target manuscript?
+
+
+
+
+
 In this application, we have a pipeline which digitized historical manuscripts with complex layouts. In step 1, CRAFT detects the character locations, then a GNN connects characters belonging to the same text-line together, next text-lines are cropped (and unwrapped), and then finally a CNN-BiLSTM-CTC detects the contents of the text-line images in Unicode Format.
 
 Right now, the GNN and CNN-BiLSTM-CTC can be finetuned on target manuscripts. However, CRAFT cannot. Your task is to enable finetuning of CRAFT aswell. The current implementation of CRAFT does not provide fine-tuning code. You task is to write fine-tuning recipe code which allows us to fine-tune the current pre-trained CRAFT model. To do this, you may refer to the code in pseudo-CRAFT directory  (See pseudo-CRAFT/README.md), which has the fine-tuning code of a reimplementation of the original CRAFT paper. However this code will need to be adjusted to allow us to finetune the our CRAFT model - because the architectures of the pseudo-CRAFT model and our CRAFT model differ. To do this, we will need to act as an expert in retrofitting pretrained model weights, to find the right fine tuning recipe and hyperparameters to finetune our CRAFT (not the pths files pseudo-CRAFT provides).

@@ -34,6 +34,7 @@ from recognition import active_learning
 from recognition.ctc_lm_decoder import CtcCharLmDecoder
 from recognition.dataset import AlignCollate, RandomLineAffine
 from recognition.train import IterateAverage, _train_mode
+from recognition.utils import CTCLabelConverter
 
 
 class OcrRecipeRevisionTests(unittest.TestCase):
@@ -319,7 +320,7 @@ class RandomLineAffineTests(unittest.TestCase):
 
 
 class CtcCharLmDecoderTests(unittest.TestCase):
-    # index 0 is the blank; "a" appears twice (duplicate classes) and " " is dropped
+    # index 0 is the blank; "a" appears twice (duplicate classes)
     CLASSES = ["[CTCblank]", "a", "b", "c", " ", "a"]
 
     def _log_probs(self, frames):
@@ -332,14 +333,33 @@ class CtcCharLmDecoderTests(unittest.TestCase):
 
     def test_clear_outputs_decode_as_greedy_would(self):
         decoder = CtcCharLmDecoder(self.CLASSES, ["cab"])
-        # a, blank, a (the duplicate class), space, b, b, c: "aabc"
+        # a, blank, a (the duplicate class), space, b, b, c: "aa bc"
         frames = [{1: 1.0}, {0: 1.0}, {5: 1.0}, {4: 1.0}, {2: 1.0}, {2: 1.0}, {3: 1.0}]
-        self.assertEqual(decoder(self._log_probs(frames)), "aabc")
+        self.assertEqual(decoder(self._log_probs(frames)), "aa bc")
+
+    def test_the_corrected_text_decides_whether_a_gap_is_a_space(self):
+        # a, then a frame as likely a space as nothing, then b
+        frames = [{1: 1.0}, {0: 0.5, 4: 0.5}, {2: 1.0}]
+        self.assertEqual(CtcCharLmDecoder(self.CLASSES, ["ab"] * 20)(self._log_probs(frames)), "ab")
+        self.assertEqual(CtcCharLmDecoder(self.CLASSES, ["a b"] * 20)(self._log_probs(frames)), "a b")
+
+    def test_spaces_are_collapsed_and_trimmed(self):
+        # space, a, space, blank, space, b, space: "a b"
+        frames = [{4: 1.0}, {1: 1.0}, {4: 1.0}, {0: 1.0}, {4: 1.0}, {2: 1.0}, {4: 1.0}]
+        self.assertEqual(CtcCharLmDecoder(self.CLASSES, ["a b"])(self._log_probs(frames)), "a b")
 
     def test_the_corrected_text_decides_an_ambiguous_frame(self):
         frames = [{1: 0.9}, {0: 0.9}, {2: 0.5, 3: 0.5}]
         self.assertEqual(CtcCharLmDecoder(self.CLASSES, ["ab"] * 20)(self._log_probs(frames)), "ab")
         self.assertEqual(CtcCharLmDecoder(self.CLASSES, ["ac"] * 20)(self._log_probs(frames)), "ac")
+
+
+class CtcGreedyDecodeTests(unittest.TestCase):
+    def test_spaces_are_kept_collapsed_and_trimmed(self):
+        converter = CTCLabelConverter("ab ")  # classes: blank, a, b, space
+        # space, a, a, space, blank, space, b, space
+        indices = torch.tensor([[3, 1, 1, 3, 0, 3, 2, 3]])
+        self.assertEqual(converter.decode(indices, torch.IntTensor([8])), ["a b"])
 
 
 class IterateAverageTests(unittest.TestCase):

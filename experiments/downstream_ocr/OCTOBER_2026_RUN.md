@@ -315,7 +315,39 @@ manuscripts, `--max-retries 3`, `--timeout-seconds 600`:
    writes words together, so without this Page CER counted word division as error
    (Gemini on `dvadasha`: 1,477 spaces inside lines across 31 pages against the ground
    truth's 8). The metrics are unchanged, TextEdit ignores whitespace either way, and the
-   tool's predictions are not touched.
+   tool's predictions are not touched. (They never held a space: until 2026-11-13 the
+   tool's decoders dropped every space. They keep spaces since then (`PRODUCTION.md`,
+   "Both decoders keep spaces"); every bundle in `results/` predates that change.)
+
+   **Open issue, found 2026-11-13, on hold (user decision): double danda.**
+   - **Mismatch.** The ground truth writes a double danda as `।।` (two U+0964, the project's
+     convention). The VLMs write the standard `॥` (U+0965). The tool learned `।।` and never
+     writes `॥`. No normalization maps one to the other.
+   - **Metric effects.**
+     - Each `॥` costs 2 edits in Page CER and in Devanagari-relaxed TextEdit.
+     - It costs 0 in TextEdit, which deletes dandas.
+     - A perfect transcription written with `॥` scores Page CER 0.075 on `mahavakyartha`,
+       0.040 on `moderate_layout`, 0.0008 on `dvadasha` and 0 on dense and circular.
+       Pooled over the five, 0.014.
+   - **Explains Gemini's mahavakyartha gap.** This is why Gemini's Page CER on
+     `mahavakyartha` (0.129) is three times its TextEdit (0.042). Claude and Sarvam show the
+     same gap there.
+   - **Confirmed on real output.** Re-scoring the released Gemini 3.5 Flash moderate
+     predictions with `॥` -> `।।` lowers their Page CER from 0.285 to 0.251, with TextEdit
+     unchanged.
+   - **The bundles' VLM Page CER is therefore too high** on `mahavakyartha` and `moderate`.
+   - **On hold (user decision, 2026-11-13).** Two possible fixes are noted for later. Do
+     neither until the user says so.
+     - **VLM output normalization.** Map `॥` -> `।।` in `vlm_cache.normalize_vlm_line_text`,
+       like the whitespace step above, then re-score the VLMs. This changes no metric and
+       no tool number, only the VLM rows. It needs the raw VLM cache:
+       `app/tests/logs/oct2026_vlm_cache` is no longer on disk, so a backup or new
+       requests would be needed.
+     - **Ground-truth normalization.** Change the ground-truth convention itself. This is
+       not possible now: every recipe so far was trained and scored on `।।`, so future
+       recipes would no longer be comparable with past ones. It would also reverse the
+       2026-09-26 convention (`।।`, never `॥`) that the OCR training labels follow.
+   - Details: `experiments/craft_recipe_iterations/expA/SPACES_RERUN.md`, caveat 3.
 2. `scripts/make_ablation_tables.py` and `scripts/make_figures.py` hard-code the July
    run roots, manuscript ids and depths 0-3. Add an October run set (roots, the five
    manuscripts, layout groups, depth list), keeping July as the default so the published

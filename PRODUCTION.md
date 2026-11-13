@@ -513,6 +513,14 @@ and greedily (argmax on CPU indices) while no page has been committed with text.
 the former fixed 2000-pixel padding within 0.15 CER points while making
 per-line inference about 2-3x faster.
 
+Both decoders keep spaces (`CTCLabelConverter.decode` in `recognition/utils.py`,
+`CtcCharLmDecoder`): the space is an ordinary output class, fine-tuning labels keep
+the corrected text's spaces, and a decoded line has its runs of spaces collapsed and
+its ends trimmed. A manuscript whose corrected text divides words is therefore read
+with spaces, while the language model of a manuscript written without them keeps
+spaces rare. Until 2026-11-13 both decoders dropped every space, and users had to
+type them back in Read Mode.
+
 The app is manuscript-aware. Local OCR inference loads the current manuscript
 checkpoint from the manuscript OCR registry instead of assuming one global
 active model forever. If no manuscript-local active checkpoint exists, the app

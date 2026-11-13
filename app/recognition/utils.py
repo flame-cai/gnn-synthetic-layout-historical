@@ -45,7 +45,7 @@ class CTCLabelConverter(object):
             for i in range(l):
                 if t[i]!=0 and (not (i > 0 and t[i - 1] == t[i])):  # removing repeated characters and blank.
                   char_list.append(self.character[t[i]])
-            text = ''.join(list(filter((" ").__ne__, char_list)))
+            text = ' '.join(''.join(char_list).split())  # spaces kept; runs collapsed, ends trimmed
             texts.append(text)
         return texts
 

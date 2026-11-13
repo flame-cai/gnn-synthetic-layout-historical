@@ -3,7 +3,9 @@ iteration-5 `char_lm` knob: score = log P_ctc(prefix) + alpha log P_lm(prefix) +
 
 The language model is built from the text of the pages corrected so far (and optionally a
 background text), interpolated Witten-Bell. Duplicate classes of the OCR character set are
-merged and the space class is folded into blank (the greedy decoder drops spaces too).
+merged; the space is an ordinary symbol and the result's spaces are normalized as greedy
+decoding's are (runs collapsed, ends trimmed), as in app/recognition/ctc_lm_decoder.py. Until
+2026-11-13 the space was folded into blank and every space dropped (iterations 5-7 ran so).
 Adapted from the round-3 decoding review's prototype.
 """
 from __future__ import annotations
@@ -72,13 +74,13 @@ class Decoder:
 
     def __init__(self, classes, local_lines, background_lines, *, order=6, background=0.6, alpha=0.5, beta=2.0,
                  beam=16, prune=-12.0):
-        # classes[0] is the blank; duplicates are summed, the space goes to the blank
+        # classes[0] is the blank; duplicates are summed
         self.unique = ["<blank>"]
         for c in classes[1:]:
-            if c != " " and c not in self.unique:
+            if c not in self.unique:
                 self.unique.append(c)
         index = {c: i for i, c in enumerate(self.unique)}
-        self.group = np.array([0] + [0 if c == " " else index[c] for c in classes[1:]])
+        self.group = np.array([0] + [index[c] for c in classes[1:]])
         self.alpha, self.beta, self.beam, self.prune = alpha, beta, beam, prune
         vocab = len(self.unique) - 1
         models, weights = [], []
@@ -125,4 +127,5 @@ class Decoder:
                         nxt[extended][1] = _lse(nxt[extended][1], total + p)
             ranked = sorted(nxt.items(), key=lambda kv: -score(kv[0], *kv[1]))[: self.beam]
             beams = {k: (v[0], v[1]) for k, v in ranked}
-        return max(beams.items(), key=lambda kv: score(kv[0], *kv[1]))[0]
+        best = max(beams.items(), key=lambda kv: score(kv[0], *kv[1]))[0]
+        return " ".join(best.split())

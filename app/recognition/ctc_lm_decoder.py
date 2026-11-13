@@ -4,9 +4,11 @@ text (shallow fusion): score = log P_ctc(prefix) + alpha log P_lm(prefix) + beta
 The OCR recipe's "char_lm_beam" decoder: the text of the pages corrected so far is the
 language model's only data, so it costs nothing before the first correction (greedy
 decoding is used then) and learns the manuscript's spelling as pages are corrected.
-Duplicate classes of the character set are merged and the space class is folded into the
-blank, as the greedy decoder drops spaces too. From experiments/ocr_recipe_iterations
-iteration 5.
+Duplicate classes of the character set are merged. The space is an ordinary symbol, so the
+language model learns whether and where the corrected text divides words; the result's
+spaces are normalized as greedy decoding's are (runs collapsed, ends trimmed). Until
+2026-11-13 the space was folded into the blank and every space dropped. From
+experiments/ocr_recipe_iterations iteration 5.
 """
 from __future__ import annotations
 
@@ -64,10 +66,10 @@ class CtcCharLmDecoder:
     def __init__(self, classes, text_lines, *, order=6, alpha=0.5, beta=1.0, beam=16, prune=-12.0):
         self.symbols = ["<blank>"]
         for c in classes[1:]:
-            if c != " " and c not in self.symbols:
+            if c not in self.symbols:
                 self.symbols.append(c)
         index = {c: i for i, c in enumerate(self.symbols)}
-        self.group = np.array([0] + [0 if c == " " else index[c] for c in classes[1:]])
+        self.group = np.array([0] + [index[c] for c in classes[1:]])
         self.alpha, self.beta, self.beam, self.prune = alpha, beta, beam, prune
         self.lm = CharNgramModel(text_lines, order, len(self.symbols) - 1)
 
@@ -106,4 +108,5 @@ class CtcCharLmDecoder:
                         extended[longer][1] = _logaddexp(extended[longer][1], total + p)
             ranked = sorted(extended.items(), key=lambda item: -score(item[0], *item[1]))[: self.beam]
             beams = {prefix: (pb, ps) for prefix, (pb, ps) in ranked}
-        return max(beams.items(), key=lambda item: score(item[0], *item[1]))[0]
+        best = max(beams.items(), key=lambda item: score(item[0], *item[1]))[0]
+        return " ".join(best.split())

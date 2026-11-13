@@ -834,7 +834,13 @@ def text_decoder(recipe, knobs: dict, history: list):
     return decode
 
 
+RECORD_FIELDS = ("manuscript_id", "fold_id", "page_id", "status", "page_cer", "page_cer_distance", "page_cer_gt_chars",
+                 "textedit", "devanagari_textedit")
+
+
 def evaluate(paths, fold_id: str, page_ids, prediction_dir: Path) -> list[dict]:
+    """Page CER and TextEdit of each test page; both are acceptance metrics (README, "Acceptance gate";
+    TextEdit added 2026-11-13). Devanagari-relaxed TextEdit is recorded as a diagnostic."""
     records = []
     for page_id in page_ids:
         gt = load_pagexml(paths.pagexml_dir / f"{page_id}.xml", repair_geometry=True)
@@ -843,9 +849,9 @@ def evaluate(paths, fold_id: str, page_ids, prediction_dir: Path) -> list[dict]:
         record = evaluate_page(
             manuscript_id=paths.manuscript_id, fold_id=fold_id, page_id=page_id, gt_page=gt, pred_page=pred,
             status="success" if pred_path.exists() else "empty_response", method_id="ocr_gt_layout",
-            calculate_textedit=False, calculate_layout_metrics=False, calculate_page_cer=True,
+            calculate_textedit=True, calculate_layout_metrics=False, calculate_page_cer=True,
         )
-        records.append({k: record[k] for k in ("manuscript_id", "fold_id", "page_id", "status", "page_cer", "page_cer_distance", "page_cer_gt_chars")})
+        records.append({k: record[k] for k in RECORD_FIELDS})
     return records
 
 
@@ -857,7 +863,12 @@ def write_result(out_dir: Path, records: list[dict], extra: dict) -> dict:
         writer.writerows(records)
     distance = sum(float(r["page_cer_distance"]) for r in records)
     chars = sum(float(r["page_cer_gt_chars"]) for r in records)
-    summary = {**extra, "micro_page_cer": distance / chars, "page_cer_distance": distance, "page_cer_gt_chars": chars, "pages": len(records)}
+    summary = {**extra, "micro_page_cer": distance / chars, "page_cer_distance": distance, "page_cer_gt_chars": chars,
+               # the harness's headline TextEdit: unweighted mean of per-page ratios (ALL_page_avg)
+               "textedit_all_page_avg": sum(float(r["textedit"]) for r in records) / len(records),
+               "devanagari_textedit_all_page_avg": (lambda v: sum(v) / len(v) if v else None)(
+                   [float(r["devanagari_textedit"]) for r in records if r["devanagari_textedit"] is not None]),
+               "pages": len(records)}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     return summary
 
