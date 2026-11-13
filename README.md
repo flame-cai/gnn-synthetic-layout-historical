@@ -14,7 +14,13 @@ Once digitized, the manuscripts can be exported in the standard [PAGE-XML](https
 
 
 ## Active Learning
-Corrections made by the human in step 1 (layout corrections) and step 2 (unicode corrections) can be used to interatively fine-tune the respective models, and adapt them to the target manuscript: Graph Neural Network (step 1), and CNN-BiLSTM-CTC (step 2). The Character detector CRAFT used in step 1 is not currently fine-tuned (but can be in the future using an adjusted version of the code in: https://github.com/SakuraRiven/CRAFT)
+Corrections made by the human in step 1 (layout corrections) and step 2 (unicode corrections) can be used to iteratively fine-tune all three models and adapt them to the target manuscript, each with its own opt-in in the GUI:
+
+- the CRAFT character detector, from added and deleted nodes (step 1; manuscripts uploaded with just-in-time character detection);
+- the Graph Neural Network, from corrected graphs (step 1);
+- the CNN-BiLSTM-CTC recognizer, from corrected text (step 2).
+
+New uploads detect characters just in time, page by page, with the manuscript's newest CRAFT checkpoint. Refining the fine-tuning recipes of all three models is ongoing work; see `PRODUCTION.md` and `AGENTS.md`.
 
 
 

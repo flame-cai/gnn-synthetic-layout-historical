@@ -101,6 +101,23 @@ from layout_active_learning_runtime import (
     queue_layout_backfill,
     summarize_manuscript_layout_active_learning,
 )
+from craft_detection import (
+    add_detection_listener as add_craft_detection_listener,
+    ensure_page_detected as ensure_craft_page_detected,
+    freeze_page_detection as freeze_craft_page_detection,
+    is_jit_manuscript,
+    jit_marker as craft_jit_marker,
+    list_manuscript_page_ids,
+    queue_prefetch as queue_craft_prefetch,
+    queue_prefetch_after as queue_craft_prefetch_after,
+    revert_page_detection_freeze as revert_craft_page_detection_freeze,
+)
+from craft_active_learning_runtime import (
+    configure_runtime as configure_craft_runtime,
+    handle_post_craft_save,
+    set_craft_active_learning_enabled,
+    summarize_manuscript_craft_active_learning,
+)
 from ocr_model_manager import ManuscriptAwareOcrModelManager
 from layout_effort_logging import record_layout_effort_save, utc_now_iso as layout_effort_utc_now_iso
 from text_recovery import (
@@ -166,6 +183,7 @@ def _write_manuscript_processing_settings(
     min_distance,
     binarize_threshold=None,
     pipeline_visualization_enabled=None,
+    craft_detection=None,
 ):
     line_segmentation_args = {}
     if binarize_threshold is not None:
@@ -185,6 +203,10 @@ def _write_manuscript_processing_settings(
             "max_line_previews": 24,
         },
     }
+    if craft_detection is not None:
+        # Marks a just-in-time detection manuscript (craft_detection.py);
+        # manuscripts without it keep the legacy upload-time artifacts.
+        settings["craft_detection"] = dict(craft_detection)
     settings_path = _manuscript_processing_settings_path(manuscript_path)
     settings_path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
     return settings
@@ -310,6 +332,28 @@ def _configure_active_learning_runtime():
         JOB_ORCHESTRATOR,
         recipe_config_path=DEFAULT_LAYOUT_RECIPE_CONFIG,
     )
+    configure_craft_runtime(JOB_ORCHESTRATOR)
+
+
+def _get_manuscript_craft_active_learning_state_or_none(manuscript):
+    """CRAFT learning status; page load and saves degrade without it."""
+    try:
+        _configure_active_learning_runtime()
+        return summarize_manuscript_craft_active_learning(
+            Path(UPLOAD_FOLDER) / manuscript, orchestrator=JOB_ORCHESTRATOR
+        )
+    except Exception:
+        traceback.print_exc()
+        return None
+
+
+def _enqueue_upload_visualizations_after_detection(manuscript_root, page, _provenance):
+    # Pipeline stages 1-3 need the heatmap and raw nodes, which a JIT
+    # manuscript only has once the page is detected (not at upload).
+    enqueue_pipeline_visualization(save_upload_visualizations, str(manuscript_root), page)
+
+
+add_craft_detection_listener(_enqueue_upload_visualizations_after_detection)
 
 
 def _get_manuscript_active_learning_state(manuscript):
@@ -1057,6 +1101,9 @@ def upload_manuscript():
         min_distance=min_distance,
         binarize_threshold=binarize_threshold,
         pipeline_visualization_enabled=request.form.get('pipelineVisualizationEnabled'),
+        # New uploads detect characters just in time, page by page, with the
+        # manuscript's newest CRAFT checkpoint (craft_detection.py).
+        craft_detection=craft_jit_marker(),
     )
 
     files = request.files.getlist('images')
@@ -1068,17 +1115,20 @@ def upload_manuscript():
             file.save(os.path.join(images_path, file.filename))
 
     try:
-        process_new_manuscript(manuscript_path, target_longest_side=longest_side, min_distance=min_distance) 
-        processed_pages = []
-        for f in sorted(Path(manuscript_path).glob("gnn-dataset/*_dims.txt")):
-            processed_pages.append(f.name.replace("_dims.txt", ""))
-        for page in processed_pages:
-            enqueue_pipeline_visualization(
-                save_upload_visualizations,
-                manuscript_path,
-                page,
-            )
-            
+        # Resize only: no bulk CRAFT pass. Each page is detected when it is
+        # first opened or prefetched, and its pipeline-visualization stages 1-3
+        # are queued after that detection instead of here.
+        process_new_manuscript(
+            manuscript_path,
+            target_longest_side=longest_side,
+            min_distance=min_distance,
+            run_detection=False,
+        )
+        processed_pages = list_manuscript_page_ids(manuscript_path) or []
+        if processed_pages:
+            # The GUI opens the first page next; start detecting it now.
+            queue_craft_prefetch(manuscript_path, processed_pages[0], orchestrator=JOB_ORCHESTRATOR)
+
         return jsonify({"message": "Processed successfully", "pages": processed_pages})
     except Exception as e:
         import traceback
@@ -1091,11 +1141,11 @@ def get_pages(name):
     Returns list of pages and the ID of the most recently edited page based on XML mtime.
     """
     manuscript_path = Path(UPLOAD_FOLDER) / name
-    dataset_path = manuscript_path / "gnn-dataset"
-    if not dataset_path.exists():
+    # Legacy manuscripts list their upload-time detections (gnn-dataset dims
+    # files); JIT manuscripts list every resized image, detected or not.
+    pages = list_manuscript_page_ids(manuscript_path)
+    if pages is None:
         return jsonify({"pages": [], "last_edited": None}), 404
-    
-    pages = sorted([f.name.replace("_dims.txt", "") for f in dataset_path.glob("*_dims.txt")])
     
     # Determine last edited page
     xml_dir = manuscript_path / "layout_analysis_output" / "page-xml-format"
@@ -1164,6 +1214,49 @@ def start_manuscript_layout_backfill(name):
         return jsonify({"error": str(e)}), 500
 
 
+@app.route('/manuscript/<name>/craft-active-learning', methods=['GET'])
+def get_manuscript_craft_active_learning(name):
+    """CRAFT learning status; reads only (legacy manuscripts: available=false)."""
+    manuscript_path = Path(UPLOAD_FOLDER) / name
+    if not manuscript_path.exists():
+        return jsonify({"error": "Manuscript not found"}), 404
+    try:
+        _configure_active_learning_runtime()
+        return jsonify(
+            summarize_manuscript_craft_active_learning(manuscript_path, orchestrator=JOB_ORCHESTRATOR)
+        )
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/manuscript/<name>/craft-active-learning', methods=['POST'])
+def set_manuscript_craft_active_learning(name):
+    """Turn CRAFT learning on or off for a JIT manuscript (stored server-side)."""
+    manuscript_path = Path(UPLOAD_FOLDER) / name
+    if not manuscript_path.exists():
+        return jsonify({"error": "Manuscript not found"}), 404
+    if not is_jit_manuscript(manuscript_path):
+        return jsonify(
+            {
+                "error": "Character detection learning is only available for manuscripts "
+                "uploaded with just-in-time detection.",
+                "craft_active_learning": summarize_manuscript_craft_active_learning(manuscript_path),
+            }
+        ), 409
+    try:
+        _configure_active_learning_runtime()
+        enabled = bool((request.get_json(silent=True) or {}).get("enabled", False))
+        return jsonify(
+            set_craft_active_learning_enabled(
+                name, manuscript_path, enabled, orchestrator=JOB_ORCHESTRATOR
+            )
+        )
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route('/recognition/readers', methods=['GET'])
 def get_recognition_readers():
     return jsonify(_recognition_reader_capabilities())
@@ -1172,6 +1265,14 @@ def get_recognition_readers():
 def get_page_prediction(manuscript, page):
     manuscript_path = Path(UPLOAD_FOLDER) / manuscript
     try:
+        # JIT manuscripts: make sure this page has raw CRAFT artifacts from the
+        # manuscript's active CRAFT checkpoint (detect on first open, re-detect
+        # an unsaved page after a promotion). Legacy manuscripts: a no-op.
+        # Deliberately here and not inside run_gnn_prediction_for_page, which
+        # experiment code runs on manuscript copies.
+        craft_detection_result = ensure_craft_page_detected(
+            manuscript_path, page, reason="open", orchestrator=JOB_ORCHESTRATOR
+        )
         # Predict with the newest *promoted* layout checkpoint. A fine-tune that
         # is still queued or running is deliberately ignored, so opening a page
         # never waits on training and training is never restarted by navigation.
@@ -1210,6 +1311,8 @@ def get_page_prediction(manuscript, page):
         layout_active_learning = _get_manuscript_layout_active_learning_state_or_none(manuscript)
         response = {
             "image": encoded_string,
+            "craftDetection": craft_detection_result.to_dict(),
+            "craftActiveLearning": _get_manuscript_craft_active_learning_state_or_none(manuscript),
             "layoutActiveLearning": layout_active_learning,
             "layoutCheckpointId": layout_checkpoint_id,
             "layoutRegenerated": force_regenerate_layout,
@@ -1234,6 +1337,8 @@ def get_page_prediction(manuscript, page):
                 textbox_labels=graph_data.get('textbox_labels', []),
             ),
         }
+        # The likely next page is detected in the background (JIT only).
+        queue_craft_prefetch_after(manuscript_path, page, orchestrator=JOB_ORCHESTRATOR)
         return jsonify(response)
         
     except Exception as e:
@@ -1842,19 +1947,43 @@ def save_correction(manuscript, page):
                     traceback.print_exc()
             line_segmentation_args = _load_manuscript_line_segmentation_args(manuscript_path)
             layout_artifacts_regenerated = True
+            # JIT manuscripts: the page's raw CRAFT detection freezes here, at
+            # the first save that writes its corrected graph, restoring the
+            # detection this client loaded if it was replaced since. A no-op
+            # for legacy manuscripts; a failure costs CRAFT supervision only.
+            craft_freeze = None
+            try:
+                craft_freeze = freeze_craft_page_detection(
+                    manuscript_path,
+                    page,
+                    data.get('craftDetectionId'),
+                    orchestrator=JOB_ORCHESTRATOR,
+                )
+            except Exception as craft_freeze_error:
+                print(f"[{page}] Could not freeze CRAFT detection: {craft_freeze_error}")
+                traceback.print_exc()
             layout_processing_started_at = layout_effort_utc_now_iso()
             layout_processing_start = time.perf_counter()
-            result = generate_xml_and_images_for_page(
-                str(manuscript_path),
-                page,
-                textline_labels,
-                graph_data.get('edges', []),
-                line_segmentation_args,
-                textbox_labels=textbox_labels,
-                nodes=nodes_data,
-                text_content=text_content,
-                reading_direction_annotations=reading_direction_annotations,
-            )
+            try:
+                result = generate_xml_and_images_for_page(
+                    str(manuscript_path),
+                    page,
+                    textline_labels,
+                    graph_data.get('edges', []),
+                    line_segmentation_args,
+                    textbox_labels=textbox_labels,
+                    nodes=nodes_data,
+                    text_content=text_content,
+                    reading_direction_annotations=reading_direction_annotations,
+                )
+            except Exception:
+                try:
+                    revert_craft_page_detection_freeze(manuscript_path, page, craft_freeze)
+                except Exception:
+                    traceback.print_exc()
+                raise
+            if craft_freeze is not None and isinstance(result, dict):
+                result['craftDetection'] = craft_freeze.to_dict()
             layout_processing_metrics = {
                 "started_at": layout_processing_started_at,
                 "finished_at": layout_effort_utc_now_iso(),
@@ -1882,6 +2011,26 @@ def save_correction(manuscript, page):
             save_scope=save_scope,
             orchestrator=JOB_ORCHESTRATOR,
         )
+        # CRAFT learning (JIT manuscripts only) records its revision and, when
+        # enabled, queues its job before the GNN job, so the character detector
+        # is updated first. Like layout learning it never fails the save.
+        try:
+            craft_active_learning_result = handle_post_craft_save(
+                manuscript=manuscript,
+                page=page,
+                save_intent=save_intent,
+                save_scope=save_scope,
+                graph_payload=graph_data,
+                manuscript_root=manuscript_path,
+                orchestrator=JOB_ORCHESTRATOR,
+            )
+        except Exception as craft_learning_error:
+            traceback.print_exc()
+            craft_active_learning_result = {
+                "queued_job_ids": [],
+                "error": str(craft_learning_error),
+                "craft_active_learning": _get_manuscript_craft_active_learning_state_or_none(manuscript),
+            }
         # Layout active learning is a follow-up to the save, never a gate on it:
         # the layout artifacts are already written by this point, so a failure
         # here degrades learning rather than costing the user their save.
@@ -1915,6 +2064,8 @@ def save_correction(manuscript, page):
         result['activeLearningQueuedJobIds'] = active_learning_result['queued_job_ids']
         result['layoutActiveLearning'] = layout_active_learning_result['layout_active_learning']
         result['layoutActiveLearningQueuedJobIds'] = layout_active_learning_result['queued_job_ids']
+        result['craftActiveLearning'] = craft_active_learning_result.get('craft_active_learning')
+        result['craftActiveLearningQueuedJobIds'] = craft_active_learning_result.get('queued_job_ids', [])
         result['pageWorkflow'] = _build_page_workflow(
             manuscript_path,
             page,

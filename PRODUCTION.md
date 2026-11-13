@@ -19,8 +19,28 @@ The app supports manuscript digitization with human correction in the loop:
 - OCR through Gemini or the local OCR checkpoint family
 - manual OCR text correction
 - PAGE XML, line-image, OCR-training-format, resized-image, and overlay export
-- manuscript-local active learning for the local OCR model and the layout GNN,
-  as two separate opt-ins
+- manuscript-local active learning for three models, as three separate opt-ins:
+  the local OCR model, the layout GNN, and (for manuscripts uploaded with
+  just-in-time character detection) the CRAFT character detector
+
+Production fine-tuning recipes (2026-11-12):
+
+| Model | Recipe | Defined in | Override |
+| --- | --- | --- | --- |
+| OCR | `improved_recipe_6` | `OCR_RECIPE_REVISIONS` | `OCR_RUNTIME_RECIPE_REVISION` |
+| Layout GNN | `gnn_active_learning.yaml` | `app/pretrained_gnn/` | — |
+| CRAFT | `craft_recipe_1` | `src/craft_finetuning/recipes.py` | `CRAFT_RUNTIME_RECIPE_REVISION` |
+
+`craft_recipe_1` has a known trade-off when the GNN is fine-tuned too.
+In Experiment A it clearly helps circular_layout (mean TextEdit over depths 1-3:
+-0.028 against GNN+OCR), but is slightly worse on dense_layout (+0.013) and
+moderate_layout (+0.001). That is one reason CRAFT learning is its own opt-in.
+
+Brainstorming, screening, refining and optimising the fine-tuning recipes of all
+three models is future work. Candidates are screened and accepted on TextEdit
+and Page CER against the ground-truth transcriptions only, with one recipe for
+every manuscript. See `experiments/craft_recipe_iterations/README.md` and
+`experiments/ocr_recipe_iterations/README.md`.
 
 The production app is not the research harness. It may use a strategy or recipe
 that was selected by research gates, but changing production behavior must be
@@ -33,7 +53,11 @@ Important production runtime files:
 - `app/app.py`
 - `app/frontend/`
 - `app/gnn_inference.py`
+- `app/inference.py` (upload: `resize_manuscript_images`, `process_new_manuscript`)
 - `app/active_learning_jobs.py`
+- `app/craft_detection.py`
+- `app/craft_active_learning_runtime.py`
+- `app/manuscript_craft_registry.py`
 - `app/device_leases.py`
 - `app/job_orchestrator.py`
 - `app/layout_active_learning_runtime.py`
@@ -43,6 +67,8 @@ Important production runtime files:
 - `app/ocr_model_manager.py`
 - `app/pretrained_gnn/gnn_active_learning.yaml`
 - `src/gnn_training/gnn_finetuning.py`
+- `src/craft_finetuning/` (imported, not owned, by the app: `artifacts.py`,
+  `detection.py`, `pages.py`, `train.py`, `recipes.py`)
 - `app/profiling.py`
 - `app/telemetry.py`
 - `app/recognition/active_learning.py`
@@ -63,6 +89,8 @@ Important production/runtime tests:
 
 - `app/tests/test_download_results_export_unit.py`
 - `app/tests/test_active_learning_joint_e2e.py`
+- `app/tests/test_craft_active_learning_unit.py`
+- `app/tests/test_craft_jit_detection_unit.py`
 - `app/tests/test_job_orchestrator_unit.py`
 - `app/tests/test_layout_active_learning_e2e.py`
 - `app/tests/test_layout_active_learning_unit.py`
@@ -88,20 +116,35 @@ app/input_manuscripts/<manuscript>/
 Important manuscript-local paths include:
 
 - `images/`: uploaded original images.
-- `images_resized/`: images resized for layout processing.
+- `images_resized/`: images resized for layout processing. For a JIT manuscript
+  (below) this is the page list.
 - `heatmaps/`: CRAFT heatmaps.
-- `gnn-dataset/`: initial graph-format files from preprocessing.
+- `gnn-dataset/`: initial graph-format files (raw CRAFT peaks and dimensions).
+  Legacy manuscripts got `heatmaps/` and `gnn-dataset/` for every page at
+  upload; a JIT manuscript gets them page by page, when the page is first
+  needed (see "CRAFT Just-In-Time Detection").
 - `processing_settings.json`: upload-time processing settings, including
   `target_longest_side`, `min_distance`, and optional line-segmentation
   overrides such as `BINARIZE_THRESHOLD`. It also records the opt-in
-  `pipeline_visualization` setting.
+  `pipeline_visualization` setting and, for manuscripts uploaded since
+  just-in-time detection, `"craft_detection": {"mode": "jit", "schema_version":
+  1}`. Without that marker a manuscript is legacy.
+- `craft_detection/` (JIT manuscripts only): per-page detection provenance,
+  the versioned detection store, and page locks.
 - `visualizations/<page>/`: optional, disposable pipeline-stage images and a
   `manifest.json`. These are diagnostics only and are never read by layout,
   OCR, exports, or active learning.
 - `node_corrections/`: legacy cumulative node correction summaries used by the
   download metrics export.
 - `layout_analysis_output/gnn-format/`: corrected graph, labels, and dimensions
-  written by layout saves.
+  written by layout saves. A page whose nodes were added by dragging a box
+  around a character in Layout Mode also gets `<page>_node_boxes.json`
+  (`{"schema_version": 1, "coordinate_space": "heatmap", "boxes": {"<node
+  index>": [x0, y0, x1, y1]}}`, heatmap px = GUI image px * 0.5, indexed like
+  `_inputs_unnormalized.txt`). Each layout save rewrites it, or removes it when
+  no node has a box, and page load reattaches the boxes to their nodes
+  (`app/layout_node_boxes.py`). CRAFT fine-tuning reads it as the exact
+  character extent.
 - `layout_analysis_output/_baseline_page_xml/`: baseline-only PAGE XML produced
   from the corrected graph before the production text-line strategy writes final
   `Coords`.
@@ -118,7 +161,9 @@ Important manuscript-local paths include:
 - `active_learning/layout/`: the same for the layout GNN — registry, corrected
   graph snapshots per revision, cached augmentations, checkpoints, training runs,
   and profiling.
-- `active_learning/telemetry/`: shared across both lineages.
+- `active_learning/craft/` (JIT manuscripts only): the same for the CRAFT
+  character detector.
+- `active_learning/telemetry/`: shared across all lineages.
 
 Uploading a manuscript name that already exists currently replaces that
 manuscript directory in `app/app.py`. Treat manuscript names as mutable working
@@ -150,7 +195,9 @@ following real artifacts for every uploaded page under
    other, with the same blue/vermilion correction semantics and per-line CED
    (grapheme edit distance) and CER.
 
-Stages 1--3 are queued after upload. Stages 4--6 are queued after a layout
+Stages 1--3 are queued after upload for a legacy manuscript, and after each
+fresh detection of a page (first open, prefetch, or re-detection) for a JIT
+manuscript, which has no heatmap before that. Stages 4--6 are queued after a layout
 save, but the combined graph comparison is written only when the frontend
 supplies a real pre-correction versus corrected graph difference. The combined
 OCR comparison is written once a committed Read Mode save has both XML
@@ -648,13 +695,17 @@ recipe.
 
 ## Layout Active-Learning Runtime
 
-The app fine-tunes two models, not one. OCR active learning improves the
+The app fine-tunes up to three models. OCR active learning improves the
 recognition model from corrected text; layout active learning improves the
-text-line GNN from corrected graphs. They are separate opt-ins with separate
-lineages, and the GUI exposes one toggle each:
+text-line GNN from corrected graphs; CRAFT active learning (JIT manuscripts
+only, see "CRAFT Active-Learning Runtime") improves the character detector from
+corrected nodes. They are separate opt-ins with separate lineages, and the GUI
+exposes one toggle each:
 
 - **Improve Future Reading** — OCR. Default on, preserving previous behaviour.
 - **Improve Future Layout** — layout GNN. Default off; it trains a second model.
+- **Improve Future Characters** — CRAFT. Default off, stored server-side, and
+  disabled for legacy manuscripts.
 
 Layout state is manuscript-local and lives beside the OCR state:
 
@@ -662,7 +713,7 @@ Layout state is manuscript-local and lives beside the OCR state:
 input_manuscripts/<manuscript>/active_learning/layout/
     registry.json
     checkpoints/<checkpoint_id>/model.pt
-    revisions/<page>/rev_NNNN/gnn-format/     snapshot of the six corrected files
+    revisions/<page>/rev_NNNN/gnn-format/     snapshot of the six corrected files (+ node boxes if any)
     augmentations/<page>/rev_NNNN/            cached 50 variants for replay
     training/<candidate_id>/
     profiling/
@@ -684,7 +735,8 @@ job. Draft autosaves and Read Mode `text_only` commits never touch layout
 lineage, exactly as Layout Mode saves never become OCR supervision.
 
 Each non-duplicate supervised revision snapshots the six `gnn-format` files
-before any job runs, so training uses the graph as it was saved even if the
+(plus `<page>_node_boxes.json` when the page has one; it is optional and never
+decides whether a page counts as corrected) before any job runs, so training uses the graph as it was saved even if the
 user keeps editing while the job is queued.
 
 ### Recipe
@@ -760,7 +812,8 @@ The reverse also holds: training must not start underneath imminent inference.
 Automatic layout jobs (`gnn_fine_tune`, `gnn_rebase`) are queued with a
 `not_before` head start, `LAYOUT_RUNTIME_TRAINING_START_DELAY_SECONDS` (default
 25), and every interactive read pushes that deadline back through
-`defer_layout_training_for_interactive_work(...)`. A user-requested backfill is
+`defer_layout_training_for_interactive_work(...)`, which also defers queued
+`craft_fine_tune` jobs (never OCR jobs). A user-requested backfill is
 not deferred. Preemption remains the backstop for a job that did start: local
 OCR calls `prepare_for_interactive_ocr(...)`, which cancels and requeues any
 running GPU job including a layout one. This deferral was added because the
@@ -819,11 +872,188 @@ execution there. Augmenting one page is sub-second either way.
 alongside the existing `activeLearningEnabled`, and returns
 `layoutActiveLearning` plus `layoutActiveLearningQueuedJobIds`.
 
+## CRAFT Just-In-Time Detection
+
+Manuscripts uploaded before this feature were detected in bulk at upload
+(`segment_graph.images2points`) and are **legacy**: every function in
+`app/craft_detection.py` is a strict no-op for them, they are never detected
+again, and nothing is written for them beyond what the app always wrote.
+
+A manuscript is **JIT** when its `processing_settings.json` has
+`"craft_detection": {"mode": "jit", "schema_version": 1}`, which `/upload`
+writes. Upload then only resizes the images (`process_new_manuscript(...,
+run_detection=False)`) and queues a background prefetch of the first page; no
+heatmaps or raw nodes are written for the other pages. `/upload` and
+`/manuscript/<name>/pages` list a JIT manuscript's pages from
+`images_resized/*.jpg` and a legacy one's from `gnn-dataset/*_dims.txt`, as
+before (`list_manuscript_page_ids`).
+
+A JIT page is detected **when it is first needed**, with the manuscript's
+active CRAFT checkpoint at that moment (`active_learning/craft/registry.json`,
+active -> previous active -> pretrained base; no registry means base):
+
+- `GET /semi-segment/<manuscript>/<page>` calls
+  `ensure_page_detected(..., reason="open")` before GNN inference, then queues
+  a background prefetch of the next page in sorted order. It is deliberately not
+  inside `run_gnn_prediction_for_page`, which experiment code runs on copies.
+- A promoted CRAFT checkpoint queues a prefetch of the page after the last
+  opened one.
+
+Rules:
+
+- A page with saved `gnn-format` nodes, or a frozen provenance, is **frozen**
+  and is never detected again (the fast path reads only).
+- An unsaved, unfrozen page whose detection came from an older checkpoint, or
+  from a page image (sha256) or `min_distance` other than the current ones, is
+  **re-detected on open**. A prefetch never re-detects a page served in the
+  last 10 minutes, so a page someone is correcting is not swapped underneath
+  them, and never waits: a busy page lock or a busy detector means "skip".
+- The page's raw detection **freezes at the first save that writes its
+  corrected graph** (`freeze_page_detection`, called just before
+  `generate_xml_and_images_for_page`). The GUI echoes the `detection_id` it
+  loaded as `craftDetectionId`: if that detection was replaced since, it is
+  restored byte-identically from the store before freezing, because the user's
+  corrections were made against it; an unknown or missing id freezes the live
+  detection with `supervision_usable=false`. If XML generation raises before it
+  wrote the graph, the freeze is reverted.
+
+A detection whose inputs change while it runs (page image, `min_distance`, or
+the JIT marker; typically a re-upload replacing the manuscript directory) is
+discarded before anything is written (`DetectionInputsChanged`).
+
+Live files are exactly the four that upload used to write, byte for byte
+(`craft_finetuning.artifacts.compute_page_artifacts` + `save_artifact_files`,
+fp32, no autocast): `heatmaps/<p>.jpg`, `gnn-dataset/<p>_inputs_normalized.txt`,
+`_inputs_unnormalized.txt`, `_dims.txt`. A real-GPU check on 2026-11-11 found
+JIT output byte-identical to `images2points` and to the cached upload artifacts
+of `vadakautuhala/3976_0002` (the cached `circular_layout/11` node files differ
+only by CRLF line endings).
+
+Per page, JIT manuscripts also get:
+
+```text
+craft_detection/pages/<p>.json               provenance of the live detection
+craft_detection/store/<p>/<detection_id>/    region_score.npz (fp16, key region_score,
+                                             shape (H//2, W//2)) + exact copies of the 4 files
+craft_detection/locks/<p>.lock
+active_learning/telemetry/craft_detection_events.jsonl
+```
+
+Provenance (schema 1): `page_id`, `detection_id` (`<checkpoint>.<utc>.<hex8>`),
+`checkpoint_id`, `checkpoint_path`, `detected_at`, `reason` (open | prefetch |
+save), `device`, `seconds`, `min_distance`, `image {path, sha256, w, h}`,
+`heatmap_shape`, `node_count`, `score_stats {max, p99, frac_above_0.45}`,
+`region_score {path, dtype}`, `served_at`, `frozen`, `frozen_at`,
+`supervision_usable`, `note`. The node files and heatmap JPEG come from the
+fp32 region score; `region_score.npz` is an fp16 copy of it (rounding at most
+~5e-4), kept as the teacher map for CRAFT fine-tuning targets. Writes go store
+first, then the live files
+(temp file + `os.replace`), then the provenance; the store keeps the live
+detection and its predecessor only.
+
+Inference outranks training here too. One detection runs at a time per process;
+a page open waits for it, a prefetch does not. On CUDA out-of-memory a page open
+preempts the running orchestrator job (it is requeued), retries, then falls back
+to CPU; a prefetch gives up. If detection fails on open but older artifacts
+exist, they are served and the failure is logged; otherwise the open fails.
+
+`GET /semi-segment` returns `craftDetection` (`status` ∈ legacy | frozen |
+current | detected | redetected | skipped, `detection_id`, `checkpoint_id`,
+`node_count`, `note`) and `craftActiveLearning`.
+
+## CRAFT Active-Learning Runtime
+
+`app/craft_active_learning_runtime.py` and `app/manuscript_craft_registry.py`,
+the third lineage, for JIT manuscripts only. Legacy manuscripts report
+`available: false` and the GUI disables the toggle with a tooltip.
+
+```text
+input_manuscripts/<manuscript>/active_learning/craft/
+    registry.json        schema_version 1; never written by a read
+    registry.lock        filelock around every load-modify-save
+    checkpoints/<id>/model.pth
+    revisions/<page>/rev_NNNN/   mini manuscript root (below)
+    training/<candidate_id>/report.json
+    profiling/
+```
+
+Unlike the OCR and layout registries, reading never writes (no registry is
+created by asking for status), and every mutation reloads the file under
+`registry.lock` before saving it atomically, so the Flask process and a training
+child cannot lose each other's updates.
+
+**Supervision and revisions.** The boundary is the layout one: a Layout Mode
+commit save with at least one node, on a page whose detection is frozen. Every
+such save records a revision (deduplicated by a hash over the corrected nodes,
+line labels, the drawn node boxes sidecar if present, and the frozen
+`detection_id`) and snapshots a mini manuscript root that
+`craft_finetuning.pages.load_page` reads unchanged: `images_resized/<p>.jpg`,
+the three `gnn-dataset` files, the `gnn-format` inputs/labels/edges/dims/node
+boxes, `processing_settings.json`, `page-xml-format/<p>.xml`, and the page's
+`region_score.npz`. The node edit count is the raw-versus-corrected diff that
+`load_page` computes. After a new snapshot, the page's older snapshots are
+deleted unless one is the page's latest usable revision (the only one a job
+selects) or a running or queued job references it (`in_flight_revision_refs`,
+pending jobs); deletion never leaves `active_learning/craft/revisions/`.
+
+**Training gate.** A job is queued only if the toggle is on, the detection is
+`supervision_usable`, and the page has at least one added or deleted node. A
+save with no node edits records a revision and queues nothing. Queued CRAFT
+jobs of the same manuscript that have not started are cancelled first, because
+each step replays every page. Enabling the toggle while there are unlearned
+edited pages queues one job; turning it off cancels the manuscript's queued
+CRAFT jobs, a job that starts while it is off does nothing, and a job that was
+already training discards its candidate if the toggle is off when it would
+promote. The toggle gates training only: detection always uses the latest
+promoted checkpoint. The CRAFT save hook runs after the OCR hook
+and before the layout hook, so its job is queued ahead of the GNN job.
+
+**The job** (`craft_fine_tune`, isolated child process, `gpu` lease, priority
+`BACKGROUND_TRAINING`, `not_before` head start
+`CRAFT_RUNTIME_TRAINING_START_DELAY_SECONDS`, default 25): resolves the parent
+(the active checkpoint) when it starts; takes the latest usable revision of
+each page with at least one node edit, the 24 most recent pages
+(`CRAFT_RUNTIME_MAX_TRAINING_PAGES`); loads each snapshot with `load_page`,
+names it after the manuscript, and keys its stored region score
+`"<manuscript>/<page>"`; then runs `craft_finetuning.train.finetune` with
+`init_checkpoint = teacher_checkpoint = parent` (None for the base) and the
+recipe `recipes.RUNTIME_CRAFT_RECIPE` in `src/craft_finetuning/recipes.py`
+(`craft_recipe_1`, the only revision in the registry). It uses the full model,
+Adam 1e-4 with backbone 1e-5, 150 steps, frozen BatchNorm, active-pixel
+distillation to the parent checkpoint, a kept-node anchor and
+peak-window-aware additions. It was accepted on 2026-11-11 under its search name
+`craft_recipe_s150_safe`; rejected candidates are only in
+`experiments/craft_recipe_iterations/README.md`. Override it with
+`CRAFT_RUNTIME_RECIPE_REVISION`; an unknown name fails the job, and the active
+checkpoint is kept. The result is saved to a temp file and renamed to
+`checkpoints/<id>/model.pth`, then, under the registry lock, marked, promoted
+(previous = old active), its revisions marked consumed, and unreachable
+checkpoints pruned (only under `active_learning/craft/checkpoints/`; base,
+active, previous, in-flight and pending ones are protected; the pretrained
+`craft_mlt_25k.pth` is never touched). On failure the active checkpoint is
+unchanged and the candidate and training directories are removed. Set
+`CRAFT_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS=0` to keep old checkpoints.
+
+**Routes.**
+
+- `GET /manuscript/<name>/craft-active-learning` — `{available, reason,
+  enabled, code, label, active_checkpoint_id, trained_page_count,
+  untrained_page_count, pending_jobs}`; reads only.
+- `POST /manuscript/<name>/craft-active-learning` with `{enabled}` — stores the
+  toggle in the CRAFT registry; 409 for a legacy manuscript.
+
+`POST /semi-segment/<manuscript>/<page>` accepts `craftDetectionId` and returns
+`craftDetection` (the freeze result), `craftActiveLearning` and
+`craftActiveLearningQueuedJobIds`.
+
 ## Job Orchestration And Device Leases
 
 The app uses a generic job orchestrator for background work. The active
-production integrations are OCR fine-tune/rebase and layout GNN
-fine-tune/rebase/backfill.
+production integrations are OCR fine-tune/rebase, layout GNN
+fine-tune/rebase/backfill, and CRAFT fine-tune (`craft_fine_tune`). JIT CRAFT
+detection does not go through the queue (`craft_batch_infer` stays unused): it
+runs in the request or prefetch thread and preempts a running job only on CUDA
+out-of-memory.
 
 The orchestrator supports:
 
@@ -1105,6 +1335,14 @@ changes no supervision boundary, job, or checkpoint lineage.
   imports.
 - The device lease manager provides exclusive single-resource locking, not full
   multi-device scheduling.
+- `craft_recipe_1` trades a clear gain on circular_layout for a small TextEdit
+  regression on dense_layout and moderate_layout when the GNN is also fine-tuned
+  (see "Purpose And Scope"). Recipe refinement for all three models is future
+  work.
+- JIT CRAFT detection runs in the Flask process (one at a time) and keeps one
+  CRAFT model cached on the GPU it first chose; it does not move between GPUs
+  as their load changes. Re-uploading a legacy manuscript's name replaces it
+  with a new JIT manuscript, as any re-upload replaces the directory.
 - The slow OCR study can still hit Windows `conda run` Unicode output issues;
   trust generated artifacts or use a direct environment Python fallback as
   described in `RESEARCH_HARNESS.md`.
@@ -1185,6 +1423,38 @@ Read Mode previews and export behavior:
 $env:CONDA_NO_PLUGINS='true'
 conda run -n gnn_layout python -m unittest app.tests.test_read_mode_line_image_previews_unit -v
 conda run -n gnn_layout python -m unittest app.tests.test_download_results_export_unit -v
+```
+
+CRAFT just-in-time detection and CRAFT active learning. Fast, no GPU: a fake
+detector and a monkeypatched `finetune` stand in for CRAFT. Run from `app/`:
+
+```powershell
+$env:CONDA_NO_PLUGINS='true'
+conda run -n gnn_layout python -m unittest tests.test_craft_jit_detection_unit -v
+conda run -n gnn_layout python -m unittest tests.test_craft_active_learning_unit -v
+```
+
+All three models together, JIT detection and background fine-tuning, on a real
+GPU. It runs for a few minutes and needs under 10 GB.
+`experiments/craft_recipe_iterations/jit_e2e/health_check_three_models.py`
+drives the real Flask routes (`app.test_client()`) and the real orchestrator
+against a throwaway JIT manuscript, built under its own folder from three
+`circular_layout` images:
+
+- upload resizes only;
+- JIT detection, GNN layout and prefetch;
+- a Layout Mode commit queues CRAFT and GNN jobs, and a Read Mode commit queues an
+  OCR job;
+- a page load does not wait on training;
+- all three models promote;
+- the next page uses the promoted CRAFT, GNN and OCR checkpoints;
+- the frozen page stays frozen;
+- `app/input_manuscripts/` is unchanged.
+
+It writes `health_check_result.json` beside itself. After a pass it deletes its throwaway manuscript; after a failure it keeps it for debugging.
+
+```bash
+CUDA_VISIBLE_DEVICES=<free gpu> python experiments/craft_recipe_iterations/jit_e2e/health_check_three_models.py
 ```
 
 Research gates, slow OCR policy studies, and text-line strategy promotion are

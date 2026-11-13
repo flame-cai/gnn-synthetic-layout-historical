@@ -482,11 +482,17 @@ def _prepare_annotation_tool_predicted_layout_pages(
     preparation_dir: Path,
     gnn_model_path: Path = PRETRAINED_GNN_MODEL,
     gnn_config_path: Path = PRETRAINED_GNN_CONFIG,
+    craft_artifacts_dir: Path | None = None,
 ) -> dict:
     _ensure_app_import_path()
     from gnn_inference import generate_xml_and_images_for_page, run_gnn_prediction_for_page
 
     manuscript_root = _copy_raw_manuscript_for_auto_layout(paths, preparation_dir / "manuscript")
+    if craft_artifacts_dir is not None:
+        # Test pages re-detected by a fold-local fine-tuned CRAFT (craft_ladder.py).
+        from .craft_ladder import overlay
+
+        overlay(Path(craft_artifacts_dir), manuscript_root, fold.test_page_ids)
     line_segmentation_args = _load_manuscript_line_segmentation_args(manuscript_root)
 
     for page_id in fold.test_page_ids:
@@ -659,6 +665,7 @@ def run_local_finetuning_ladder(
     gnn_finetuning_config: str | Path = DEFAULT_GNN_FINETUNING_CONFIG,
     finetune_gnn: bool = True,
     finetune_ocr: bool = True,
+    craft_artifacts_by_count: dict[int, Path] | None = None,
 ) -> dict[str, Path]:
     """Train one corrected-layout OCR ladder and fold-local GNN ladder.
 
@@ -672,6 +679,10 @@ def run_local_finetuning_ladder(
     layout produced by the immutable pretrained GNN. With
     ``finetune_ocr=False`` every depth reuses the immutable base OCR
     checkpoint. Nothing else about the fold, recipe, or evaluation changes.
+
+    ``craft_artifacts_by_count`` (opt-in, from ``craft_ladder.run_craft_ladder``)
+    maps a depth to re-detected test-page CRAFT artifacts, which replace the
+    upload-time heatmaps and nodes of the held-out pages at that depth.
     """
     if not finetune_gnn and not finetune_ocr:
         raise ValueError(
@@ -724,6 +735,26 @@ def run_local_finetuning_ladder(
     if predicted_layout_methods:
         if predicted_layout_test_pages_by_count is not None:
             gnn_ladder_result = None
+        elif not finetune_gnn and craft_artifacts_by_count:
+            if predicted_layout_prepare_fn is None:
+                predicted_layout_prepare_fn = _prepare_annotation_tool_predicted_layout_pages
+            predicted_layout_test_pages_by_count = {}
+            for finetune_page_count in sorted(
+                {method.finetune_page_count for method in predicted_layout_methods}
+            ):
+                predicted_layout_test_pages_by_count[finetune_page_count] = predicted_layout_prepare_fn(
+                    paths=paths,
+                    fold=fold,
+                    preparation_dir=(
+                        ladder_dir
+                        / "predicted_layout_test_pages"
+                        / f"pretrained_gnn_craft_step_{finetune_page_count:02d}"
+                    ),
+                    gnn_model_path=PRETRAINED_GNN_MODEL,
+                    gnn_config_path=PRETRAINED_GNN_CONFIG,
+                    craft_artifacts_dir=craft_artifacts_by_count.get(finetune_page_count),
+                )
+            gnn_ladder_result = None
         elif not finetune_gnn:
             if predicted_layout_prepare_fn is None:
                 predicted_layout_prepare_fn = _prepare_annotation_tool_predicted_layout_pages
@@ -748,17 +779,47 @@ def run_local_finetuning_ladder(
                 gnn_ladder_fn = run_gnn_finetuning_ladder
             if predicted_layout_prepare_fn is None:
                 predicted_layout_prepare_fn = _prepare_annotation_tool_predicted_layout_pages
-            gnn_ladder_result = gnn_ladder_fn(
-                manuscript_root=paths.root,
-                train_page_ids=selected_train,
-                base_checkpoint=PRETRAINED_GNN_MODEL,
-                output_root=ladder_dir / "gnn_finetune",
-                config_path=gnn_finetuning_config,
-            )
-            predicted_layout_test_pages_by_count = {}
             requested_counts = sorted(
                 {method.finetune_page_count for method in predicted_layout_methods}
             )
+            from .craft_ladder import gnn_sync_enabled
+
+            if craft_artifacts_by_count and gnn_sync_enabled():
+                # Experimental: per depth, a GNN ladder on training graphs in CRAFT_k's node style.
+                from .craft_ladder import build_synced_gnn_root
+
+                synced_checkpoints = {}
+                for count in requested_counts:
+                    synced_root = build_synced_gnn_root(
+                        paths=paths,
+                        train_page_ids=selected_train[:count],
+                        craft_dir=craft_artifacts_by_count[count],
+                        output_root=ladder_dir / "gnn_sync_roots" / f"step_{count:02d}",
+                    )
+                    synced = gnn_ladder_fn(
+                        manuscript_root=synced_root,
+                        train_page_ids=selected_train[:count],
+                        base_checkpoint=PRETRAINED_GNN_MODEL,
+                        output_root=ladder_dir / "gnn_finetune_sync" / f"step_{count:02d}",
+                        config_path=gnn_finetuning_config,
+                    )
+                    synced_checkpoints[count] = synced.checkpoint_by_count[count]
+                    synced_summary_path = synced.summary_path
+
+                class _SyncedLadder:
+                    checkpoint_by_count = synced_checkpoints
+                    summary_path = synced_summary_path  # deepest step's ladder summary
+
+                gnn_ladder_result = _SyncedLadder()
+            else:
+                gnn_ladder_result = gnn_ladder_fn(
+                    manuscript_root=paths.root,
+                    train_page_ids=selected_train,
+                    base_checkpoint=PRETRAINED_GNN_MODEL,
+                    output_root=ladder_dir / "gnn_finetune",
+                    config_path=gnn_finetuning_config,
+                )
+            predicted_layout_test_pages_by_count = {}
             for finetune_page_count in requested_counts:
                 try:
                     gnn_checkpoint = gnn_ladder_result.checkpoint_by_count[
@@ -769,6 +830,11 @@ def run_local_finetuning_ladder(
                         f"{fold.fold_id}: GNN ladder did not produce a "
                         f"{finetune_page_count}-page checkpoint."
                     ) from exc
+                craft_kwargs = (
+                    {"craft_artifacts_dir": craft_artifacts_by_count.get(finetune_page_count)}
+                    if craft_artifacts_by_count
+                    else {}
+                )
                 predicted_layout_test_pages_by_count[finetune_page_count] = (
                     predicted_layout_prepare_fn(
                         paths=paths,
@@ -780,6 +846,7 @@ def run_local_finetuning_ladder(
                         ),
                         gnn_model_path=Path(gnn_checkpoint),
                         gnn_config_path=PRETRAINED_GNN_CONFIG,
+                        **craft_kwargs,
                     )
                 )
 
@@ -2129,6 +2196,7 @@ def run_methods_experiment(
     gnn_finetuning_config: str | Path = DEFAULT_GNN_FINETUNING_CONFIG,
     finetune_gnn: bool = True,
     finetune_ocr: bool = True,
+    craft_recipe: str | None = None,
 ) -> dict:
     paths = default_manuscript_paths(manuscript_root)
     output_root = Path(output_root)
@@ -2167,6 +2235,7 @@ def run_methods_experiment(
         gnn_finetuning_config=gnn_finetuning_config,
         finetune_gnn=finetune_gnn,
         finetune_ocr=finetune_ocr,
+        craft_recipe=craft_recipe,
     )
     for method in methods:
         all_records = records_by_method[method.method_id]
@@ -2175,6 +2244,7 @@ def run_methods_experiment(
             "finetuning_ablation": {
                 "gnn_finetuning_enabled": bool(finetune_gnn),
                 "ocr_finetuning_enabled": bool(finetune_ocr),
+                "craft_recipe": craft_recipe,
             },
             "ocr_active_learning_recipe": _ocr_recipe_metadata_for_method(
                 method,
@@ -2231,6 +2301,7 @@ def _run_methods_with_finetuning_ladder(
     gnn_finetuning_config: str | Path = DEFAULT_GNN_FINETUNING_CONFIG,
     finetune_gnn: bool = True,
     finetune_ocr: bool = True,
+    craft_recipe: str | None = None,
 ) -> dict[str, list[dict]]:
     method_list = tuple(methods)
     records_by_method: dict[str, list[dict]] = {method.method_id: [] for method in method_list}
@@ -2257,8 +2328,23 @@ def _run_methods_with_finetuning_ladder(
             )
 
         if finetune_methods:
+            craft_artifacts_by_count = None
+            if craft_recipe:
+                from .craft_ladder import run_craft_ladder
+
+                craft_artifacts_by_count = run_craft_ladder(
+                    paths=paths,
+                    fold=fold,
+                    page_counts=[
+                        method.finetune_page_count
+                        for method in finetune_methods
+                        if not method.uses_gt_layout
+                    ],
+                    recipe_name=craft_recipe,
+                    output_dir=output_root / "runs" / "craft_ladder" / fold.fold_id,
+                )
             reused_pretrained_layout_by_count = None
-            if not finetune_gnn and predicted_layout_test_pages is not None:
+            if not finetune_gnn and predicted_layout_test_pages is not None and not craft_artifacts_by_count:
                 reused_pretrained_layout_by_count = {
                     method.finetune_page_count: predicted_layout_test_pages
                     for method in finetune_methods
@@ -2275,6 +2361,7 @@ def _run_methods_with_finetuning_ladder(
                 ),
                 finetune_gnn=finetune_gnn,
                 finetune_ocr=finetune_ocr,
+                craft_artifacts_by_count=craft_artifacts_by_count,
             )
             for method in finetune_methods:
                 records_by_method[method.method_id].extend(

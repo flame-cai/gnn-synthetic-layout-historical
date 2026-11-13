@@ -521,6 +521,85 @@ class LayoutActiveLearningUnitTests(unittest.TestCase):
         self.assertEqual(len(registry.pending_layout_work()), 1)
         self.assertEqual(registry.get_status()["code"], "queued")
 
+    # ---- lost updates while a training child runs -------------------------
+    #
+    # The training child loads the registry when it starts and writes its
+    # result minutes later; the Flask process keeps recording revisions in the
+    # meantime. The child must write into the registry as it is then, not the
+    # copy it loaded at start.
+
+    def test_finetune_job_keeps_revisions_recorded_while_it_trained(self):
+        from types import SimpleNamespace
+
+        from gnn_training import gnn_finetuning
+
+        _write_graph_files(self._live_graph_dir(), "p1")
+        self._save("p1")
+        job = self.orchestrator.jobs[0]
+        _write_graph_files(self._live_graph_dir(), "p2", node_count=6, edges=((0, 1), (2, 3), (4, 5)))
+        trained = self.root / "trained.pt"
+        trained.write_bytes(b"trained")
+
+        def fake_fine_tune(**kwargs):
+            # The user saves another page in Layout Mode while this step trains.
+            self._save("p2", payload=_graph_payload(node_count=6, edges=((0, 1), (2, 3), (4, 5))))
+            return SimpleNamespace(
+                output_checkpoint=trained,
+                metadata_path=self.root / "metadata.json",
+                selected_epoch=1,
+                selected_metric=0.5,
+            )
+
+        with mock.patch.object(gnn_finetuning, "augment_corrected_graph_page", return_value=("p1__aug_000",)), mock.patch.object(
+            gnn_finetuning, "_process_graph_or_fail", return_value=object()
+        ), mock.patch.object(gnn_finetuning, "fine_tune_gnn_checkpoint", side_effect=fake_fine_tune):
+            result = runtime.run_gnn_finetune_job(dict(job.payload))
+
+        registry = load_registry(self.manuscript_root, base_checkpoint_path=self.base_checkpoint)
+        self.assertTrue(result["promoted"])
+        self.assertEqual(registry.active_checkpoint_id(), job.payload["candidate_id"])
+        self.assertIsNotNone(registry.latest_supervised_commit_revision("p2"))
+        self.assertTrue(registry.has_consumed_revision("p1"))
+        self.assertFalse(registry.has_consumed_revision("p2"))
+
+    def test_pooled_job_keeps_revisions_recorded_while_it_trained(self):
+        from types import SimpleNamespace
+
+        from gnn_training import gnn_finetuning
+
+        _write_graph_files(self._live_graph_dir(), "p1")
+        self._save("p1", enabled=False)
+        runtime.queue_layout_backfill(
+            manuscript="m",
+            manuscript_root=self.manuscript_root,
+            base_checkpoint_path=self.base_checkpoint,
+            orchestrator=self.orchestrator,
+        )
+        job = self.orchestrator.jobs[-1]
+        _write_graph_files(self._live_graph_dir(), "p2", node_count=6, edges=((0, 1), (2, 3), (4, 5)))
+        trained = self.root / "pooled.pt"
+        trained.write_bytes(b"pooled")
+
+        def fake_pooled(**kwargs):
+            self._save("p2", enabled=False, payload=_graph_payload(node_count=6, edges=((0, 1), (2, 3), (4, 5))))
+            return SimpleNamespace(
+                output_checkpoint=trained,
+                page_ids=("p1",),
+                metadata_path=self.root / "metadata.json",
+                summary_path=self.root / "summary.json",
+                selected_epoch=1,
+                selected_metric=0.5,
+                training_sample_count=50,
+            )
+
+        with mock.patch.object(gnn_finetuning, "run_pooled_gnn_finetuning", side_effect=fake_pooled):
+            result = runtime.run_gnn_pooled_job(dict(job.payload))
+
+        registry = load_registry(self.manuscript_root, base_checkpoint_path=self.base_checkpoint)
+        self.assertTrue(result["promoted"])
+        self.assertEqual(registry.active_checkpoint_id(), job.payload["candidate_id"])
+        self.assertIsNotNone(registry.latest_supervised_commit_revision("p2"))
+
 
 if __name__ == "__main__":
     unittest.main()

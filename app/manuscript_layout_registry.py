@@ -16,8 +16,9 @@ The two differences from the OCR registry that matter:
 
 * supervision is a Layout Mode `layout` commit save, not a Read Mode
   `text_only` one, so a revision counts nodes and edges rather than text lines;
-* a revision snapshot copies the six corrected `gnn-format` files, so a job
-  trains on the graph exactly as it was saved even if the user keeps editing.
+* a revision snapshot copies the six corrected `gnn-format` files (and the
+  optional drawn node boxes sidecar), so a job trains on the graph exactly as
+  it was saved even if the user keeps editing.
 """
 from __future__ import annotations
 
@@ -29,6 +30,8 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
+from layout_node_boxes import NODE_BOXES_SUFFIX
 
 
 _ATOMIC_WRITE_RETRIES = 10
@@ -42,6 +45,11 @@ GRAPH_FORMAT_SUFFIXES = (
     "_labels_textline.txt",
     "_labels_textbox.txt",
 )
+
+# Saved beside the six graph files only when the page has drawn character
+# boxes (see `layout_node_boxes.py`). A snapshot copies them when present; they
+# never decide whether a page counts as corrected.
+OPTIONAL_GRAPH_FORMAT_SUFFIXES = (NODE_BOXES_SUFFIX,)
 
 
 def _utc_now_iso() -> str:

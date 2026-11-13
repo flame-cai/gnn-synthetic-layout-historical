@@ -26,7 +26,7 @@ There are also two main motifs of development we have in the vision:
 
 
 ### Active learning: 
-We to iteratively improve AI models (CRAFT,GNN,OCR Models) using manual human annotations, so that the AI models make better subsequent predictions, reducing the burden of manual annotation after each training iteration. Current we are using this to iteratively improve the OCR model, but we aim to do the same for CRAFT and GNN too.
+We to iteratively improve AI models (CRAFT,GNN,OCR Models) using manual human annotations, so that the AI models make better subsequent predictions, reducing the burden of manual annotation after each training iteration. All three models (CRAFT, GNN and the OCR model) can now be fine-tuned manuscript-locally from these corrections, each as a separate opt-in. Brainstorming, screening, refining and optimising their fine-tuning recipes is the next step.
 
 The long-term product target is a manuscript-local active learning loop:
 

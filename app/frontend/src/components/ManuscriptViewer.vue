@@ -75,6 +75,29 @@
             </div>
           </div>
 
+          <!-- CRAFT (character detector) Active Learning Toggle: server-side state;
+               disabled for manuscripts detected in bulk at upload (legacy). -->
+          <div
+            class="workflow-toggle-group"
+            :class="{ 'is-unavailable': !craftActiveLearningMeta.available }"
+            :title="craftActiveLearningExplainer"
+          >
+            <label class="toggle-switch">
+              <input
+                type="checkbox"
+                :checked="craftActiveLearningMeta.enabled"
+                :disabled="!craftActiveLearningMeta.available || craftToggleInFlight"
+                @change="setCraftActiveLearningEnabled($event.target.checked)"
+              >
+              <span class="slider"></span>
+            </label>
+            <div class="workflow-toggle-copy">
+              <span class="workflow-toggle-label">Improve Future Characters</span>
+              <span class="workflow-toggle-subcopy">{{ craftActiveLearningStatus }}</span>
+              <span class="workflow-toggle-meta">{{ craftDetectorStatusLabel }}</span>
+            </div>
+          </div>
+
           <!-- Recognition Mode Specific Controls -->
           <div
             class="workflow-recognition-controls"
@@ -312,7 +335,7 @@
               :width="scaledWidth"
               :height="scaledHeight"
               :viewBox="`0 0 ${scaledWidth} ${scaledHeight}`"
-              :style="{ cursor: isOKeyPressed ? 'crosshair' : 'pointer'}"
+              :style="{ cursor: isOKeyPressed || boxDragPreview ? 'crosshair' : 'pointer'}"
               @click="onBackgroundClick($event)"
               @contextmenu.prevent 
               @mousedown="handleSvgMouseDown"
@@ -321,6 +344,22 @@
               @mouseleave="handleSvgMouseLeave"
               ref="svgOverlayRef"
             >
+              <g
+                v-if="layoutModeActive && nodeBoxOutlines.length > 0"
+                class="node-box-layer"
+                aria-hidden="true"
+              >
+                <rect
+                  v-for="outline in nodeBoxOutlines"
+                  :key="`node-box-${outline.nodeIndex}`"
+                  class="node-box-outline"
+                  :x="outline.x"
+                  :y="outline.y"
+                  :width="outline.width"
+                  :height="outline.height"
+                />
+              </g>
+
               <line
                 v-for="(edge, index) in workingGraph.edges"
                 :key="`edge-${index}`"
@@ -358,9 +397,20 @@
                 :y1="scaleY(workingGraph.nodes[selectedNodes[0]].y)"
                 :x2="tempEndPoint.x"
                 :y2="tempEndPoint.y"
+                class="temp-edge-line"
                 stroke="#ff9500"
                 :stroke-width="tempEdgeStrokeWidth"
                 stroke-dasharray="5,5"
+              />
+
+              <rect
+                v-if="layoutModeActive && boxDragPreview"
+                class="node-box-drag-preview"
+                aria-hidden="true"
+                :x="scaleX(boxDragPreview[0])"
+                :y="scaleY(boxDragPreview[1])"
+                :width="scaleX(boxDragPreview[2] - boxDragPreview[0])"
+                :height="scaleY(boxDragPreview[3] - boxDragPreview[1])"
               />
 
               <g
@@ -615,6 +665,7 @@
               <div class="card-text">
                 <h4>Points</h4>
                 <p><span class="key-badge">L-Click</span> Add point</p>
+                <p><span class="key-badge">L-Drag</span> Box a character to add its point</p>
                 <p><span class="key-badge">R-Click</span> Delete point</p>
               </div>
             </div>
@@ -990,6 +1041,12 @@ const activeLearningStatus = ref('Not updating right now')
 const layoutActiveLearningEnabled = ref(localStorage.getItem('layout_active_learning_enabled') === 'true')
 const layoutActiveLearningStatus = ref('Not improving layout right now')
 const layoutBackfillInFlight = ref(false)
+// CRAFT learning is stored server-side per manuscript (not in localStorage):
+// it exists only for manuscripts uploaded with just-in-time detection.
+const craftToggleInFlight = ref(false)
+// The CRAFT detection this page was loaded with; echoed on save so the backend
+// freezes exactly the raw nodes the user corrected (JIT manuscripts only).
+const craftDetectionId = ref(null)
 const replaceLayoutInFlight = ref(false)
 // Set from the backend: true when this page's graph came from the human's
 // saved corrections rather than a fresh model prediction.
@@ -1040,6 +1097,17 @@ const layoutActiveLearningMeta = reactive({
   trained_page_count: 0,
   untrained_corrected_page_count: 0,
   backfill_available: false,
+})
+const craftActiveLearningMeta = reactive({
+  available: false,
+  reason: null,
+  enabled: false,
+  code: 'unavailable',
+  label: '',
+  active_checkpoint_id: 'base',
+  trained_page_count: 0,
+  untrained_page_count: 0,
+  pending_jobs: [],
 })
 const pageWorkflow = reactive({
   state: 'missing_page_xml',
@@ -1708,6 +1776,34 @@ const layoutModelStatusLabel = computed(() => {
   if (!checkpointId || checkpointId === 'base') return 'Layout Model: Built-in'
   const trained = layoutActiveLearningMeta.trained_page_count || 0
   return `Layout Model: Learned From ${trained} Page${trained === 1 ? '' : 's'}`
+})
+
+const craftDetectorStatusLabel = computed(() => {
+  const checkpointId = craftActiveLearningMeta.active_checkpoint_id
+  if (!checkpointId || checkpointId === 'base') return 'Character Detector: Built-in'
+  const trained = craftActiveLearningMeta.trained_page_count || 0
+  return `Character Detector: Learned From ${trained} Page${trained === 1 ? '' : 's'}`
+})
+
+const craftActiveLearningStatus = computed(() => {
+  if (!craftActiveLearningMeta.available) return 'Not available for this manuscript'
+  return craftActiveLearningMeta.label || 'Not improving character detection right now'
+})
+
+const craftActiveLearningExplainer = computed(() => {
+  if (!craftActiveLearningMeta.available) {
+    return (
+      'Improve Future Characters is not available for this manuscript: its characters were ' +
+      'detected all at once when it was uploaded. Upload the manuscript again to detect each ' +
+      'page when it is opened and learn the character detector from your node corrections.'
+    )
+  }
+  return (
+    'Improve Future Characters (character detector active learning): each page whose ' +
+    'character nodes you add or delete and save in Layout Mode is used to fine-tune the ' +
+    'character detector for this manuscript, so pages you open later start with better ' +
+    'nodes. Runs in the background; pages you have saved are never re-detected.'
+  )
 })
 
 const ocrActiveLearningExplainer =
@@ -2430,11 +2526,56 @@ const applyLayoutActiveLearningState = (payload = {}) => {
   layoutActiveLearningMeta.backfill_available = Boolean(payload.backfill_available)
 }
 
+const applyCraftActiveLearningState = (payload = {}) => {
+  craftActiveLearningMeta.available = Boolean(payload.available)
+  craftActiveLearningMeta.reason = payload.reason || null
+  craftActiveLearningMeta.enabled = Boolean(payload.enabled)
+  craftActiveLearningMeta.code = payload.code || (payload.available ? 'idle' : 'unavailable')
+  craftActiveLearningMeta.label = payload.label || ''
+  craftActiveLearningMeta.active_checkpoint_id = payload.active_checkpoint_id || 'base'
+  craftActiveLearningMeta.trained_page_count = payload.trained_page_count || 0
+  craftActiveLearningMeta.untrained_page_count = payload.untrained_page_count || 0
+  craftActiveLearningMeta.pending_jobs = Array.isArray(payload.pending_jobs) ? payload.pending_jobs : []
+}
+
+const setCraftActiveLearningEnabled = async (enabled) => {
+  if (!localManuscriptName.value || craftToggleInFlight.value) return
+  if (!craftActiveLearningMeta.available) return
+  craftToggleInFlight.value = true
+  // Optimistic, then replaced by the server's answer (or reverted on error).
+  craftActiveLearningMeta.enabled = Boolean(enabled)
+  try {
+    const response = await fetch(
+      `${import.meta.env.VITE_BACKEND_URL}/manuscript/${localManuscriptName.value}/craft-active-learning`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: Boolean(enabled) }),
+      }
+    )
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      if (data.craft_active_learning) applyCraftActiveLearningState(data.craft_active_learning)
+      throw new Error(data.error || 'Could not change character detection learning')
+    }
+    applyCraftActiveLearningState(data)
+    rescheduleActiveLearningPolling(activeLearningPollDelayMs.immediate)
+  } catch (err) {
+    craftActiveLearningMeta.enabled = !enabled
+    error.value = err.message
+    console.warn('[craft-active-learning] toggle failed', err)
+  } finally {
+    craftToggleInFlight.value = false
+  }
+}
+
 const activeLearningNeedsFastPolling = () =>
   activeLearningMeta.pending_jobs.length > 0 ||
   ['queued', 'running', 'paused_for_ocr'].includes(activeLearningMeta.code) ||
   layoutActiveLearningMeta.pending_jobs.length > 0 ||
-  ['queued', 'running'].includes(layoutActiveLearningMeta.code)
+  ['queued', 'running'].includes(layoutActiveLearningMeta.code) ||
+  craftActiveLearningMeta.pending_jobs.length > 0 ||
+  ['queued', 'running'].includes(craftActiveLearningMeta.code)
 
 const currentActiveLearningPollDelay = () =>
   activeLearningNeedsFastPolling() ? activeLearningPollDelayMs.active : activeLearningPollDelayMs.idle
@@ -2460,12 +2601,14 @@ const refreshActiveLearningState = async () => {
   activeLearningPollInFlight = true
   try {
     const base = `${import.meta.env.VITE_BACKEND_URL}/manuscript/${localManuscriptName.value}`
-    const [ocrResponse, layoutResponse] = await Promise.all([
+    const [ocrResponse, layoutResponse, craftResponse] = await Promise.all([
       fetch(`${base}/active-learning`),
       fetch(`${base}/layout-active-learning`),
+      fetch(`${base}/craft-active-learning`),
     ])
     if (ocrResponse.ok) applyActiveLearningState(await ocrResponse.json())
     if (layoutResponse.ok) applyLayoutActiveLearningState(await layoutResponse.json())
+    if (craftResponse.ok) applyCraftActiveLearningState(await craftResponse.json())
   } catch (err) {
     console.warn('Active learning state refresh failed', err)
   } finally {
@@ -3047,6 +3190,130 @@ const deleteNode = (nodeIndex) => {
     modifications.value.push({ type: 'node_delete' });
 }
 
+// --- Drag-to-box node add ---
+// Press on the page background, drag and release to draw an axis-aligned box
+// around one character: a node is added at the box centroid and keeps the box
+// as `node.box = [x0, y0, x1, y1]` (image coordinates, like node x/y). The box
+// is the character's exact extent for CRAFT fine-tuning; the backend saves it
+// to `<page>_node_boxes.json`. A press that moves less than
+// BOX_DRAG_MIN_SCREEN_PX is a plain click and is left to onBackgroundClick.
+const BOX_DRAG_MIN_SCREEN_PX = 4
+const BOX_DRAG_MIN_SIDE_SCREEN_PX = 2
+const boxDragPreview = ref(null)
+let boxDragStart = null
+
+const canAddNodeFromBackground = () =>
+  layoutModeActive.value &&
+  !recognitionModeActive.value &&
+  !isAKeyPressed.value &&
+  !isDKeyPressed.value &&
+  !isEKeyPressed.value &&
+  !isOKeyPressed.value
+
+// clientX/Y are CSS px; browser zoom makes one CSS px cover several screen px.
+const screenPxToCssPx = (screenPx) =>
+  screenPx / (browserZoomLevel.value > 0 ? browserZoomLevel.value : 1)
+
+const clampedImagePointFromClient = (clientX, clientY) => {
+  if (!svgOverlayRef.value) return null
+  const rect = svgOverlayRef.value.getBoundingClientRect()
+  const [width, height] = dimensions.value
+  return [
+    clamp((clientX - rect.left) / scaleFactor, 0, width),
+    clamp((clientY - rect.top) / scaleFactor, 0, height),
+  ]
+}
+
+const boxFromDragPoints = (start, end) => [
+  Math.min(start[0], end[0]),
+  Math.min(start[1], end[1]),
+  Math.max(start[0], end[0]),
+  Math.max(start[1], end[1]),
+]
+
+const boxDragMovedPastClick = (start, event) =>
+  Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) >=
+  screenPxToCssPx(BOX_DRAG_MIN_SCREEN_PX)
+
+// Only the bare background starts a box. The dashed temp edge ends under the
+// cursor and has no handler of its own, so a press on it is a background press.
+const isBoxDragStartTarget = (target) =>
+  target === svgOverlayRef.value || Boolean(target?.classList?.contains('temp-edge-line'))
+
+const preventSelectionDuringBoxDrag = (event) => event.preventDefault()
+
+const cancelBoxDrag = () => {
+  window.removeEventListener('mousemove', handleBoxDragMouseMove)
+  window.removeEventListener('mouseup', handleBoxDragMouseUp)
+  document.removeEventListener('selectstart', preventSelectionDuringBoxDrag)
+  boxDragStart = null
+  boxDragPreview.value = null
+}
+
+const beginBoxDrag = (event) => {
+  if (event.button !== 0 || !canAddNodeFromBackground() || !isBoxDragStartTarget(event.target)) return
+  const point = clampedImagePointFromClient(event.clientX, event.clientY)
+  if (!point) return
+  cancelBoxDrag()
+  boxDragStart = { clientX: event.clientX, clientY: event.clientY, point }
+  // Window listeners, so a drag that leaves the page still ends cleanly.
+  window.addEventListener('mousemove', handleBoxDragMouseMove)
+  window.addEventListener('mouseup', handleBoxDragMouseUp)
+  document.addEventListener('selectstart', preventSelectionDuringBoxDrag)
+}
+
+const handleBoxDragMouseMove = (event) => {
+  if (!boxDragStart) return
+  if (!boxDragMovedPastClick(boxDragStart, event)) {
+    boxDragPreview.value = null
+    return
+  }
+  const point = clampedImagePointFromClient(event.clientX, event.clientY)
+  boxDragPreview.value = point ? boxFromDragPoints(boxDragStart.point, point) : null
+}
+
+const handleBoxDragMouseUp = (event) => {
+  if (event.button !== 0) return
+  const start = boxDragStart
+  cancelBoxDrag()
+  // A plain click, a modifier key pressed mid-drag, or a box too thin to
+  // outline a character all fall through to onBackgroundClick, as before.
+  if (!start || !boxDragMovedPastClick(start, event) || !canAddNodeFromBackground()) return
+  const end = clampedImagePointFromClient(event.clientX, event.clientY)
+  if (!end) return
+  const box = boxFromDragPoints(start.point, end)
+  const minSideImagePx = screenPxToCssPx(BOX_DRAG_MIN_SIDE_SCREEN_PX) / scaleFactor
+  if (box[2] - box[0] < minSideImagePx || box[3] - box[1] < minSideImagePx) return
+  addNodeWithBox(box)
+  // The release also clicks the overlay; that click must not add a second
+  // node. Cleared after this event turn in case the click lands elsewhere.
+  suppressNextBackgroundClick = true
+  window.setTimeout(() => { suppressNextBackgroundClick = false }, 0)
+}
+
+const addNodeWithBox = (box) => {
+  const [x0, y0, x1, y1] = box
+  workingGraph.nodes.push({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, s: 0, box: [x0, y0, x1, y1] })
+  modifications.value.push({ type: 'node_add' })
+  recordInstantLayoutEffortEdit('drag_box_add_node')
+}
+
+const nodeBoxOutlines = computed(() => {
+  const outlines = []
+  workingGraph.nodes.forEach((node, nodeIndex) => {
+    const box = node?.box
+    if (!Array.isArray(box) || box.length !== 4) return
+    outlines.push({
+      nodeIndex,
+      x: scaleX(box[0]),
+      y: scaleY(box[1]),
+      width: scaleX(box[2] - box[0]),
+      height: scaleY(box[3] - box[1]),
+    })
+  })
+  return outlines
+})
+
 const downloadResults = async () => {
     try {
         const response = await fetch(`${import.meta.env.VITE_BACKEND_URL}/download-results/${localManuscriptName.value}`);
@@ -3116,6 +3383,8 @@ const fetchPageData = async (manuscript, page, isRefresh = false, autoPrepareRec
 
   error.value = null
   recognitionRecoveryPrompt.value = null
+  craftDetectionId.value = null
+  cancelBoxDrag()
   modifications.value = []
   resetLayoutEffortSession()
   readingDirectionAnnotations.value = {}
@@ -3144,6 +3413,8 @@ const fetchPageData = async (manuscript, page, isRefresh = false, autoPrepareRec
 
     dimensions.value = data.dimensions
     pageHasSavedLayout.value = Boolean(data.layoutFromSavedGraph)
+    craftDetectionId.value = data.craftDetection?.detection_id || null
+    if (data.craftActiveLearning) applyCraftActiveLearningState(data.craftActiveLearning)
 
     if (data.image) imageData.value = data.image;
     points.value = data.points.map((p) => ({ coordinates: [p[0], p[1]], segment: null }))
@@ -3780,7 +4051,11 @@ const scheduleReadingDirectionHover = (point) => {
 }
 
 const handleSvgMouseDown = (event) => {
-  if (!layoutModeActive.value || !isOKeyPressed.value || recognitionModeActive.value) return
+  if (!layoutModeActive.value || recognitionModeActive.value) return
+  if (!isOKeyPressed.value) {
+    beginBoxDrag(event)
+    return
+  }
   event.preventDefault()
   event.stopPropagation()
   suppressNextBackgroundClick = true
@@ -4085,6 +4360,8 @@ const handleGlobalKeyUp = (e) => {
 }
 
 const handleWindowBlur = () => {
+  // The mouseup of a drag may never arrive once the window loses focus.
+  cancelBoxDrag()
   if (isOKeyPressed.value) flushPendingReadingDirectionHover()
   finishActiveLayoutEffortKeyHolds()
   if (!isOKeyPressed.value) return
@@ -4262,6 +4539,7 @@ const saveModifications = async (background = false, options = {}) => {
     recognitionEngine: recognitionEngine.value, // <--- NEW PARAMETER
     activeLearningEnabled: activeLearningEnabled.value,
     layoutActiveLearningEnabled: layoutActiveLearningEnabled.value,
+    craftDetectionId: craftDetectionId.value,
     saveIntent: background ? 'draft' : 'commit',
     saveScope,
     layoutEffort: layoutEffortForSave,
@@ -4293,6 +4571,8 @@ const saveModifications = async (background = false, options = {}) => {
     const data = await res.json()
     if (data.activeLearning) applyActiveLearningState(data.activeLearning)
     if (data.layoutActiveLearning) applyLayoutActiveLearningState(data.layoutActiveLearning)
+    if (data.craftActiveLearning) applyCraftActiveLearningState(data.craftActiveLearning)
+    if (data.craftDetection?.detection_id) craftDetectionId.value = data.craftDetection.detection_id
     rescheduleActiveLearningPolling(activeLearningPollDelayMs.immediate)
     if (data.pageWorkflow) applyPageWorkflow(data.pageWorkflow)
 
@@ -4609,6 +4889,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleGlobalKeyDown)
   window.removeEventListener('keyup', handleGlobalKeyUp)
   window.removeEventListener('blur', handleWindowBlur)
+  cancelBoxDrag()
   if(autoSaveInterval.value) clearInterval(autoSaveInterval.value);
   if (readerSwitchNoticeTimeoutId !== null) {
     window.clearTimeout(readerSwitchNoticeTimeoutId)
@@ -4950,6 +5231,14 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   padding-right: 2px;
 }
 
+.workflow-toggle-group.is-unavailable {
+  opacity: 0.55;
+}
+
+.workflow-toggle-group.is-unavailable .slider {
+  cursor: not-allowed;
+}
+
 .workflow-toggle-copy {
   display: flex;
   flex-direction: column;
@@ -5198,6 +5487,24 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .graph-overlay.is-visible { opacity: 1; pointer-events: auto; }
 .reading-direction-overlay {
   pointer-events: none;
+}
+/* Drawn character boxes: visual only, so presses reach the background and
+   nodes underneath. */
+.node-box-layer,
+.node-box-outline,
+.node-box-drag-preview {
+  pointer-events: none;
+}
+.node-box-outline {
+  fill: none;
+  stroke: rgba(0, 229, 255, 0.45);
+  stroke-width: 1;
+}
+.node-box-drag-preview {
+  fill: rgba(255, 149, 0, 0.08);
+  stroke: #ff9500;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
 }
 .reading-direction-arrow {
   pointer-events: none;

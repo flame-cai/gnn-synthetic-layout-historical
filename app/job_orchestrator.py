@@ -25,7 +25,8 @@ class JobType(str, Enum):
     OCR_INFER = "ocr_infer"
     OCR_FINE_TUNE = "ocr_fine_tune"
     OCR_REBASE = "ocr_rebase"
-    CRAFT_BATCH_INFER = "craft_batch_infer"
+    CRAFT_BATCH_INFER = "craft_batch_infer"  # unused: JIT detection bypasses the queue
+    CRAFT_FINE_TUNE = "craft_fine_tune"
     GNN_PAGE_INFER = "gnn_page_infer"
     GNN_FINE_TUNE = "gnn_fine_tune"
     GNN_REBASE = "gnn_rebase"

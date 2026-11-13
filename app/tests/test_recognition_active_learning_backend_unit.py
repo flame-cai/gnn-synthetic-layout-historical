@@ -1291,6 +1291,57 @@ class RecognitionActiveLearningBackendUnitTest(unittest.TestCase):
         self.assertEqual(reloaded.find_revision("233_0001", 1)["consumed_into_checkpoint_id"], "ocr_233_0001_r0001")
         self.assertEqual(reloaded.data["checkpoints"]["ocr_233_0001_r0001"]["status"], "active")
 
+    def test_train_candidate_step_keeps_revisions_recorded_while_it_trained(self):
+        # The training child loads the registry at start and writes the
+        # candidate minutes later; a revision the Flask process recorded in the
+        # meantime must survive that write.
+        from types import SimpleNamespace
+
+        manuscript_root, base_checkpoint = self._make_manuscript_root("lost_update_during_training")
+        configure_runtime(base_checkpoint, orchestrator=None)
+        registry = load_registry(manuscript_root, base_checkpoint)
+        revision_payload = {
+            "save_intent": "commit",
+            "supervision_present": True,
+            "recognition_engine": "local",
+            "text_line_count": 1,
+            "text_non_empty_line_count": 1,
+        }
+        registry.record_page_revision("233_0001", {"content_hash": "page-1", **revision_payload})
+        trained = manuscript_root / "trained.pth"
+        trained.write_text("trained", encoding="utf-8")
+
+        def fake_fine_tune(**kwargs):
+            concurrent = load_registry(manuscript_root, base_checkpoint)
+            concurrent.record_page_revision("233_0002", {"content_hash": "page-2", **revision_payload})
+            return SimpleNamespace(output_checkpoint=str(trained), served_checkpoint=None)
+
+        with (
+            mock.patch("ocr_active_learning_runtime._prepare_revision_pages", return_value=[SimpleNamespace(records=[1])]),
+            mock.patch("ocr_active_learning_runtime.fine_tune_checkpoint_on_pages", side_effect=fake_fine_tune),
+            mock.patch(
+                "ocr_active_learning_runtime._compact_candidate_artifacts",
+                return_value=(str(trained), {"enabled": False}),
+            ),
+        ):
+            result = run_ocr_finetune_job(
+                {
+                    "manuscript_root": str(manuscript_root),
+                    "base_checkpoint_path": str(base_checkpoint),
+                    "candidate_id": "ocr_233_0001_r0001",
+                    "parent_checkpoint_id": "base",
+                    "parent_checkpoint_path": str(base_checkpoint),
+                    "training_revision_ref": {"page_id": "233_0001", "revision_number": 1},
+                    "history_revision_refs": [],
+                }
+            )
+
+        reloaded = load_registry(manuscript_root, base_checkpoint)
+        self.assertTrue(result["promoted"])
+        self.assertEqual(reloaded.active_checkpoint_id(), "ocr_233_0001_r0001")
+        self.assertIsNotNone(reloaded.find_revision("233_0002", 1))
+        self.assertIsNone(reloaded.find_revision("233_0002", 1).get("consumed_into_checkpoint_id"))
+
     def test_compact_candidate_artifacts_preserves_model_and_removes_training_materialization(self):
         manuscript_root, base_checkpoint = self._make_manuscript_root("compact_candidate")
         registry = load_registry(manuscript_root, base_checkpoint)

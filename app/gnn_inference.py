@@ -37,6 +37,7 @@ from recognition.pagexml_line_dataset import (
     sort_lines_for_page_level_cer,
 )
 from profiling import create_layout_save_timing_recorder
+from layout_node_boxes import load_node_boxes_sidecar, write_node_boxes_sidecar
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_ROOT) not in sys.path:
@@ -56,6 +57,10 @@ LOADED_CONFIG = None
 LOADED_MODEL_KEY = None
 DEVICE = None
 LOGGER = logging.getLogger(__name__)
+
+# Frontend nodes (and drawn node boxes) are in resized-image pixels; the saved
+# gnn-format files are in heatmap pixels, which are half that.
+FRONTEND_IMAGE_TO_HEATMAP_SCALE = 0.5
 
 
 def get_default_text_line_segmentation_strategy() -> str:
@@ -253,7 +258,7 @@ def generate_xml_and_images_for_page(
 
     with timing.chunk("materialize_graph_points", {"frontend_nodes_provided": nodes is not None}):
         if nodes is not None:
-            scale_factor = 0.5 
+            scale_factor = FRONTEND_IMAGE_TO_HEATMAP_SCALE
             for n in nodes:
                 img_x, img_y = float(n['x']), float(n['y'])
                 hm_x, hm_y, hm_s = img_x * scale_factor, img_y * scale_factor, 0.0
@@ -265,6 +270,9 @@ def generate_xml_and_images_for_page(
             points_normalized = np.array(points_normalized)
             np.savetxt(gnn_format_dir / f"{page_id}_inputs_unnormalized.txt", points_unnormalized, fmt='%f')
             np.savetxt(gnn_format_dir / f"{page_id}_inputs_normalized.txt", points_normalized, fmt='%f')
+            # Drawn character boxes are indexed by the node rows just written,
+            # so they are rewritten (or a stale sidecar removed) with them.
+            write_node_boxes_sidecar(gnn_format_dir, page_id, nodes, scale_factor)
             if raw_dims_path.exists():
                 # copyfile, not copy: copy() also chmods the destination, and chmod
                 # is EPERM when an existing artifact is owned by another user -- a
@@ -736,16 +744,17 @@ def run_gnn_prediction_for_page(
     anything. The caller decides whether to keep them by saving.
     """
     print(f"Fetching data for page: {page_id}")
-    
+
     base_path = Path(manuscript_path)
-    raw_input_dir = base_path / "gnn-dataset"               
-    history_dir = base_path / "layout_analysis_output" / "gnn-format" 
-    
+    raw_input_dir = base_path / "gnn-dataset"
+    history_dir = base_path / "layout_analysis_output" / "gnn-format"
+
     # --- 1. Load Node Data (Prioritize Modified History) ---
     modified_norm_path = history_dir / f"{page_id}_inputs_normalized.txt"
     modified_dims_path = history_dir / f"{page_id}_dims.txt"
-    
-    if modified_norm_path.exists() and modified_dims_path.exists():
+
+    nodes_from_saved_corrections = modified_norm_path.exists() and modified_dims_path.exists()
+    if nodes_from_saved_corrections:
         print(f"--> Loading USER-MODIFIED node definitions from {history_dir}")
         file_path = modified_norm_path
         dims_path = modified_dims_path
@@ -781,7 +790,20 @@ def run_gnn_prediction_for_page(
         } 
         for p in points_normalized
     ]
-    
+    if nodes_from_saved_corrections:
+        # Boxes drawn in Layout Mode index the saved node rows; reattach them so
+        # they survive reloads and the next save rewrites them unchanged.
+        heatmap_max_dimension = float(max(dims[0], dims[1]))
+        node_boxes = load_node_boxes_sidecar(
+            history_dir,
+            page_id,
+            [(float(p[0]) * heatmap_max_dimension, float(p[1]) * heatmap_max_dimension) for p in points_normalized],
+        )
+        for node_index, heatmap_box in node_boxes.items():
+            nodes_payload[node_index]["box"] = [
+                value / FRONTEND_IMAGE_TO_HEATMAP_SCALE for value in heatmap_box
+            ]
+
     response = {
         "nodes": nodes_payload,
         "edges": [],

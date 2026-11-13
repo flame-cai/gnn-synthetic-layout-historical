@@ -8,7 +8,11 @@ from segmentation.segment_graph import images2points
 
 
 
-def process_new_manuscript(manuscript_path, target_longest_side=3500, min_distance=20):
+def resize_manuscript_images(manuscript_path, target_longest_side=3500):
+    """Write ``images_resized/<page>.jpg`` for every uploaded image.
+
+    Returns the page ids written, or None when the upload has no ``images/``.
+    """
     source_images_path = os.path.join(manuscript_path, "images")
     # We will save processed (and potentially resized) images here
     # to avoid modifying source files while iterating over them.
@@ -21,11 +25,11 @@ def process_new_manuscript(manuscript_path, target_longest_side=3500, min_distan
         # Verify source exists
         if not os.path.exists(source_images_path):
             print(f"Error: Source directory {source_images_path} not found.")
-            return
+            return None
 
     except Exception as e:
         print(f"An error occurred setting up directories: {e}")
-        return
+        return None
 
     # Valid image extensions to look for
     valid_extensions = {'.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff', '.webp', '.AVIF', '.avif', '.jp2'}
@@ -34,6 +38,7 @@ def process_new_manuscript(manuscript_path, target_longest_side=3500, min_distan
     files = [f for f in os.listdir(source_images_path) if os.path.isfile(os.path.join(source_images_path, f))]
 
     print(f"Found {len(files)} files in {source_images_path}...")
+    written_page_ids = []
 
     for filename in files:
         # Skip non-image files based on extension
@@ -88,12 +93,29 @@ def process_new_manuscript(manuscript_path, target_longest_side=3500, min_distan
                 save_path = os.path.join(resized_images_path, new_filename)
                 
                 image.save(save_path, "JPEG")
+                written_page_ids.append(base_filename)
                 print(f"Processed: {new_filename}")
 
         except Exception as img_err:
             # This block catches the ValueError raised above and prints the message
             print(f"Failed to process image {filename}: {img_err}")
             continue
+
+    return written_page_ids
+
+
+def process_new_manuscript(manuscript_path, target_longest_side=3500, min_distance=20, run_detection=True):
+    """Resize the uploaded images and, unless ``run_detection`` is False, run
+    CRAFT over every page at once (the legacy bulk path).
+
+    The app uploads with ``run_detection=False``: pages are then detected just
+    in time by ``craft_detection.ensure_page_detected``.
+    """
+    if resize_manuscript_images(manuscript_path, target_longest_side=target_longest_side) is None:
+        return
+    if not run_detection:
+        return
+    resized_images_path = os.path.join(manuscript_path, "images_resized")
 
     # Point the inference function to the new resized/processed folder
     print("Running images2points on processed folder...")

@@ -48,9 +48,11 @@ The app currently supports:
 - manual grouping of text lines into text regions
 - OCR using either the local Sanskrit checkpoint or Gemini
 - PAGE-XML export and cropped line-image export
-- manuscript-local active learning for **both** models, as two separate
-  opt-ins: OCR from corrected text (Read Mode commits) and the layout GNN from
-  corrected graphs (Layout Mode commits)
+- manuscript-local active learning for **three** models, as three separate
+  opt-ins: OCR from corrected text (Read Mode commits), the layout GNN from
+  corrected graphs (Layout Mode commits), and the CRAFT character detector from
+  corrected nodes (Layout Mode commits; only for manuscripts uploaded with
+  just-in-time CRAFT detection)
 
 Important app paths:
 
@@ -60,6 +62,10 @@ Important app paths:
 - `app/layout_active_learning_runtime.py` and `app/manuscript_layout_registry.py`:
   manuscript-local layout (GNN) active learning, mirroring the OCR runtime and
   registry. See "Layout Active-Learning Runtime" in `PRODUCTION.md`.
+- `app/craft_detection.py`, `app/craft_active_learning_runtime.py` and
+  `app/manuscript_craft_registry.py`: just-in-time CRAFT detection and CRAFT
+  active learning (the third lineage). See "CRAFT Just-In-Time Detection" and
+  "CRAFT Active-Learning Runtime" in `PRODUCTION.md`.
 - `app/tests/`: headless evaluation dataset, OCR fine-tuning verifier, unit tests, and generated local run artifacts.
 
 The layout GNN is fine-tuned manuscript-locally from Layout Mode commit saves,
@@ -75,11 +81,29 @@ experiment hyperparameters and keeps deleted-node supervision off. A per-save
 step continues the active checkpoint incrementally, while a backfill or rebase
 pools every corrected page into one run. Inference always outranks training:
 page load never waits on a job, and queued training yields to interactive reads.
+New uploads are **JIT** manuscripts (`processing_settings.json` has
+`"craft_detection": {"mode": "jit"}`): upload only resizes, and each page is
+CRAFT-detected when first opened or prefetched with the manuscript's active
+CRAFT checkpoint; its raw detection freezes at its first Layout Mode save.
+After each such save with at least one node edit, a `craft_fine_tune` job
+(when its toggle is on) continues the active CRAFT checkpoint on the edited
+pages, using `src/craft_finetuning/` (the app imports it; do not fork it).
+Manuscripts without the marker are **legacy**: detected in bulk at their
+upload, never re-detected, and the JIT/CRAFT code is a strict no-op for them.
 OCR active learning in the GUI runs the OCR recipe revision `improved_recipe_6`
 (`ocr_active_learning_runtime._runtime_recipe()`, overridable with
 `OCR_RUNTIME_RECIPE_REVISION`); the experiment harness applies its own
 `--ocr-recipe` to the base recipe `_base_runtime_recipe()` instead, so the GUI's
 choice never changes the experiments.
+CRAFT active learning in the GUI runs `craft_recipe_1`
+(`src/craft_finetuning/recipes.py::RUNTIME_CRAFT_RECIPE`, overridable with
+`CRAFT_RUNTIME_RECIPE_REVISION`). It helps circular_layout clearly and is slightly
+worse on dense_layout and moderate_layout when the GNN is fine-tuned too.
+Brainstorming, screening, refining and optimising the fine-tuning recipes of all
+three models (CRAFT, GNN, OCR) is future work. Screen and accept candidates on
+TextEdit and Page CER against the ground-truth transcriptions only: per-line
+counts, node sets and corrected layouts are diagnostics, not gold. Use one recipe
+for every manuscript.
 Full contract in `PRODUCTION.md`.
 
 ## Research And Production Docs
@@ -103,6 +127,7 @@ Read these before changing behavior:
 - `METRICS.md`: the committed PAGE-XML vs PAGE-XML evaluation code in `experiments/downstream_ocr/` — TextEdit, Devanagari-relaxed TextEdit, Page CER and object/pixel layout metrics; committed together with the rest of the downstream-OCR harness, its scripts, documents (`experiments/downstream_ocr/OCTOBER_2026_RUN.md`), rendered paper figures and tables, and frozen results bundles (`experiments/downstream_ocr/results/oct2026*/`); `experiments/ocr_recipe_iterations/` (the LLM + verifier OCR recipe iterations) is committed too, and the rest of `experiments/` is not (see `.gitignore`)
 - `experiments/downstream_ocr/OCTOBER_2026_RUN.md`: the October 2026 downstream-OCR experiments (five manuscripts, 3- and 24-page fine-tuning, VLM baselines) — specification, decisions, run record, and how the paper's figures and tables are collected and rendered
 - `experiments/ocr_recipe_iterations/README.md`: the LLM + verifier OCR fine-tuning recipe iterations behind Figure 3 — protocol, history of accepted recipes (`OCR_RECIPE_REVISIONS`), and the runbook for the next iteration
+- `experiments/craft_recipe_iterations/README.md`: CRAFT fine-tuning recipe search (protocol, decision log, the accepted `craft_recipe_1`, Experiment A ablation, the dense_layout trade-off, rejected ideas not to revisit); `MORNING_SUMMARY.md` there is the short status
 - `experiments/ocr_recipe_iterations/RECIPES.md`: what each improved OCR recipe (`improved_recipe_1` to `_7`) changed, why, what it costs and what it gained, in plain words; the GUI runs `improved_recipe_6`
 - `dataset_release/DATASET.md`: the released ground-truth dataset — label layers, coordinate spaces, evaluation folds, the multi-modal LLM baseline predictions, and how the release is built
 

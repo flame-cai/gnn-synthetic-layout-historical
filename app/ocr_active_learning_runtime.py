@@ -1353,6 +1353,15 @@ def _train_candidate_step(job_payload: dict) -> dict:
     )
     write_profile_summary(registry.profiling_root, "ocr_fine_tune", summary)
 
+    # Training took minutes, and the Flask process kept writing this registry
+    # (new revisions, queued jobs, status). Write the candidate into the
+    # registry as it is now, not into the copy loaded at job start, which would
+    # erase those writes. There is no cross-process lock on this registry, so
+    # this narrows the window to the few writes below rather than closing it.
+    registry = _load_registry_for_manuscript(
+        job_payload["manuscript_root"], base_checkpoint_path=job_payload.get("base_checkpoint_path")
+    )
+
     # predictions use the served checkpoint when the recipe sets serve_retention; the
     # next step still continues from the output checkpoint (model.pth)
     served_source = getattr(fine_tune_result, "served_checkpoint", None)

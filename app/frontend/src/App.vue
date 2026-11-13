@@ -52,7 +52,7 @@
           <input type="file" multiple @change="handleFileChange" accept="image/*" />
         </div>
         <button @click="upload" :disabled="uploading">
-          {{ uploading ? 'Processing (Step 1-3)...' : 'Start Processing' }}
+          {{ uploading ? 'Uploading Pages...' : 'Start Processing' }}
         </button>
         <div v-if="uploadStatus" class="status">{{ uploadStatus }}</div>
       </div>
@@ -109,7 +109,7 @@ const handleFileChange = (e) => {
 const upload = async () => {
   if (selectedFiles.value.length === 0) return alert('Select files')
   uploading.value = true
-  uploadStatus.value = 'Uploading and generating heatmaps/points. This may take a while...'
+  uploadStatus.value = 'Uploading and resizing pages. Characters are detected on each page when you open it.'
 
   const thresholdOverride = String(formBinarizationThreshold.value ?? '').trim()
   if (thresholdOverride !== '') {

@@ -42,6 +42,7 @@ from pathlib import Path
 from job_orchestrator import JobOrchestrator, JobPriority, JobType, QueuedJob
 from manuscript_layout_registry import (
     GRAPH_FORMAT_SUFFIXES,
+    OPTIONAL_GRAPH_FORMAT_SUFFIXES,
     ManuscriptLayoutRegistry,
     load_registry,
 )
@@ -108,14 +109,23 @@ def defer_layout_training_for_interactive_work(
     orchestrator: JobOrchestrator | None = None,
     delay_seconds: float | None = None,
 ) -> list[str]:
-    """Push queued layout training back because interactive work is starting."""
+    """Push queued layout training back because interactive work is starting.
+
+    Covers the automatic page-layout jobs of both layout lineages: the GNN
+    (`gnn_fine_tune`, `gnn_rebase`) and the CRAFT character detector
+    (`craft_fine_tune`). OCR training is never deferred here.
+    """
     orchestrator = _get_orchestrator(orchestrator)
     if orchestrator is None or not hasattr(orchestrator, "defer_queued_jobs"):
         return []
     delay = training_start_delay_seconds() if delay_seconds is None else float(delay_seconds)
     return orchestrator.defer_queued_jobs(
         delay,
-        job_types={JobType.GNN_FINE_TUNE.value, JobType.GNN_REBASE.value},
+        job_types={
+            JobType.GNN_FINE_TUNE.value,
+            JobType.GNN_REBASE.value,
+            JobType.CRAFT_FINE_TUNE.value,
+        },
     )
 
 
@@ -286,7 +296,8 @@ def discover_corrected_page_ids(manuscript_root: str | Path) -> list[str]:
 def _snapshot_page_revision(
     registry: ManuscriptLayoutRegistry, page_id: str, revision_number: int
 ) -> Path:
-    """Freeze the six corrected graph files for this revision.
+    """Freeze the six corrected graph files for this revision, plus the drawn
+    node boxes sidecar when the page has one.
 
     Training reads the snapshot, never the live files, so a job that starts
     while the user keeps editing trains on the graph that was actually saved.
@@ -310,6 +321,10 @@ def _snapshot_page_revision(
             f"Cannot snapshot layout revision {page_id}#{revision_number}; "
             f"missing corrected graph files: {missing}"
         )
+    for suffix in OPTIONAL_GRAPH_FORMAT_SUFFIXES:
+        source = source_dir / f"{page_id}{suffix}"
+        if source.is_file():
+            shutil.copy2(source, graph_dir / source.name)
     return snapshot_root
 
 
@@ -1127,6 +1142,14 @@ def run_gnn_finetune_job(job_payload: dict) -> dict:
     )
     write_profile_summary(registry.profiling_root, "gnn_fine_tune", summary)
 
+    # Training took minutes, and the Flask process kept writing this registry
+    # (new revisions, queued jobs, status). Write the result into the registry
+    # as it is now, not into the copy loaded at job start, which would erase
+    # those writes. The layout registry has no cross-process lock, so this
+    # narrows the window to the few writes below rather than closing it.
+    registry = _load_registry_for_manuscript(
+        job_payload["manuscript_root"], base_checkpoint_path=job_payload.get("base_checkpoint_path")
+    )
     checkpoint_path = _compact_candidate_checkpoint(
         registry, candidate_id, Path(step_result.output_checkpoint)
     )
@@ -1215,6 +1238,10 @@ def run_gnn_pooled_job(job_payload: dict) -> dict:
     )
     write_profile_summary(registry.profiling_root, job_type, summary)
 
+    # As in run_gnn_finetune_job: never write back the copy loaded at start.
+    registry = _load_registry_for_manuscript(
+        job_payload["manuscript_root"], base_checkpoint_path=job_payload.get("base_checkpoint_path")
+    )
     checkpoint_path = _compact_candidate_checkpoint(
         registry, candidate_id, Path(pooled_result.output_checkpoint)
     )

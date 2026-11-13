@@ -545,9 +545,14 @@ def manuscript_page_from_image(image_path: str | Path) -> tuple[Path, str]:
     for candidate in image_path.parents:
         if (candidate / "gnn-dataset").is_dir():
             return candidate, image_path.stem
+        # A just-in-time detection manuscript has no gnn-dataset/ until a page
+        # is first opened, but always has images_resized/. layout_analysis_output
+        # holds its own images_resized/ copy and is never the root.
+        if (candidate / "images_resized").is_dir() and candidate.name != "layout_analysis_output":
+            return candidate, image_path.stem
     raise ValueError(
         "Could not find the manuscript root above the image; expected an "
-        "ancestor containing gnn-dataset/."
+        "ancestor containing gnn-dataset/ or images_resized/."
     )
 
 

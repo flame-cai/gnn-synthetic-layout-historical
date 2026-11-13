@@ -140,6 +140,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     methods.add_argument(
+        "--craft-recipe",
+        default=None,
+        help=(
+            "Opt-in: named CRAFT fine-tuning recipe (src/craft_finetuning/recipes.py). At each "
+            "fine-tuning depth, CRAFT is fine-tuned on the fold's training pages and only the "
+            "held-out test pages are re-detected with it. Default: the original CRAFT everywhere."
+        ),
+    )
+    methods.add_argument(
         "--no-gnn-finetuning",
         action="store_true",
         help=(
@@ -332,6 +341,7 @@ def main(argv: list[str] | None = None) -> None:
                 gnn_finetuning_config=args.gnn_finetuning_config,
                 finetune_gnn=finetune_gnn,
                 finetune_ocr=finetune_ocr,
+                craft_recipe=args.craft_recipe,
             )
         else:
             combined_input_roots = []
@@ -355,6 +365,7 @@ def main(argv: list[str] | None = None) -> None:
                     gnn_finetuning_config=args.gnn_finetuning_config,
                     finetune_gnn=finetune_gnn,
                     finetune_ocr=finetune_ocr,
+                    craft_recipe=args.craft_recipe,
                 )
                 combined_input_roots.append(manuscript_output_root)
             write_combined_table_report(
