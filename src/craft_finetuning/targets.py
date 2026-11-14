@@ -23,10 +23,16 @@ character-box targets.
 Everything outside the returned ``edit_mask`` is supervised by the teacher
 itself (distillation), which preserves the heatmap shape that peak extraction
 (0.4 of the page range) and the polygon code (0.45) were tuned on.
+
+Optional edit selection (iteration 6, all off by default): a deleted peak with
+an added node close by is a re-positioned detection ("move", ``resolve_moves``),
+not a negative plus a positive, and both stay kept; geometry-aware selection
+(``_geometry_select``) trains only the edits anchored detection can make.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 
 import numpy as np
@@ -46,8 +52,24 @@ class TargetConfig:
     keep_floor: float = 0.2
     nms_aware: bool = False  # added node inside another node's peak window: render below that node's peak
     nms_yield: float = 0.85
-    box_sigma_divisor: float = 4.0
-    use_additions: bool = True  # False: learn only from deletions (added nodes stay distillation targets)  # drawn box -> sigma = side / divisor (CRAFT char-box Gaussian)
+    box_sigma_divisor: float = 4.0  # drawn box -> sigma = side / divisor (CRAFT char-box Gaussian)
+    use_additions: bool = True  # False: learn only from deletions (added nodes stay distillation targets)
+    # Iteration 6 (2026-11-13); every default keeps the earlier targets.
+    # Moves: a deleted raw peak and an added node closer than
+    # move_radius_frac * min_distance are one detection the user re-positioned
+    # (delete + add), not a false positive plus a missed character; both are
+    # treated as kept (no edit). 0 disables.
+    move_radius_frac: float = 0.0
+    use_split: bool = True  # False: an added node inside a kept blob is no edit (the blob stays the teacher's)
+    use_paste: bool = True  # False: an added node with no teacher blob is no edit
+    # Geometry-aware edit selection: scales from the page's own corrected graph
+    # (geometry.layout_geometry([page])). Move radius = move_radius_pitch * pitch;
+    # a deletion is trained only off the text (>= del_offtext_pitch * pitch from
+    # every corrected node); an addition only >= add_min_pitch * pitch from every
+    # kept raw peak. 0 disables each rule.
+    move_radius_pitch: float = 0.0
+    del_offtext_pitch: float = 0.0
+    add_min_pitch: float = 0.0
 
 
 @dataclass
@@ -100,6 +122,64 @@ def _render_gaussian(shape, center_xy, cov, peak, truncate) -> tuple[slice, slic
     return slice(y0, y1), slice(x0, x1), g.astype(np.float32)
 
 
+def resolve_moves(page: PageAnnotation, radius: float) -> tuple[PageAnnotation, int]:
+    """Pair deleted raw peaks with added nodes closer than ``radius`` (greedy,
+    nearest first, one-to-one) and treat each pair as one kept detection at the
+    raw peak. Returns a new page (the input is not modified) and the pair count."""
+    dels = np.flatnonzero(page.raw_deleted)
+    adds = np.flatnonzero(page.node_added)
+    if radius <= 0 or not len(dels) or not len(adds):
+        return page, 0
+    dist = np.linalg.norm(page.raw_xy[dels][:, None, :] - page.nodes_xy[adds][None, :, :], axis=2)
+    cand = sorted((dist[i, j], i, j) for i, j in zip(*np.nonzero(dist < radius)))
+    raw_deleted, node_added = page.raw_deleted.copy(), page.node_added.copy()
+    raw_to_node, node_to_raw = page.raw_to_node.copy(), page.node_to_raw.copy()
+    used_d, used_a, n = set(), set(), 0
+    for _, i, j in cand:
+        if i in used_d or j in used_a:
+            continue
+        used_d.add(i)
+        used_a.add(j)
+        d, a = int(dels[i]), int(adds[j])
+        raw_deleted[d], node_added[a] = False, False
+        raw_to_node[d], node_to_raw[a] = a, d
+        n += 1
+    return dataclasses.replace(
+        page, raw_deleted=raw_deleted, node_added=node_added, raw_to_node=raw_to_node, node_to_raw=node_to_raw
+    ), n
+
+
+def _geometry_select(page: PageAnnotation, cfg: TargetConfig) -> tuple[PageAnnotation, dict]:
+    """Keep only the edits geometry-aware anchored detection can make; the rest
+    become no-edit (kept). Scales come from the page's own pitch; a page with too
+    little text for a pitch is returned unchanged."""
+    from .geometry import layout_geometry
+
+    geo = layout_geometry([page])
+    out = {"geo_moved": 0, "geo_del_ontext": 0, "geo_add_close": 0}
+    if geo is None:
+        return page, out
+    pitch = geo["pitch"]
+    if cfg.move_radius_pitch > 0:
+        page, out["geo_moved"] = resolve_moves(page, cfg.move_radius_pitch * pitch)
+    raw_deleted, node_added = page.raw_deleted.copy(), page.node_added.copy()
+    if cfg.del_offtext_pitch > 0 and raw_deleted.any() and len(page.nodes_xy):
+        dels = np.flatnonzero(raw_deleted)
+        d = np.linalg.norm(page.raw_xy[dels][:, None, :] - page.nodes_xy[None, :, :], axis=2).min(axis=1)
+        ontext = dels[d < cfg.del_offtext_pitch * pitch]
+        raw_deleted[ontext] = False  # treated as kept: no negative on in-line peaks
+        out["geo_del_ontext"] = int(len(ontext))
+    if cfg.add_min_pitch > 0 and node_added.any():
+        kept = page.raw_xy[~page.raw_deleted]
+        adds = np.flatnonzero(node_added)
+        if len(kept):
+            d = np.linalg.norm(page.nodes_xy[adds][:, None, :] - kept[None, :, :], axis=2).min(axis=1)
+            close = adds[d < cfg.add_min_pitch * pitch]
+            node_added[close] = False  # no edit (node_to_raw stays -1, so it is simply not rendered)
+            out["geo_add_close"] = int(len(close))
+    return dataclasses.replace(page, raw_deleted=raw_deleted, node_added=node_added), out
+
+
 def build_page_target(page: PageAnnotation, teacher: np.ndarray, config: TargetConfig | None = None) -> PageTarget:
     cfg = config or TargetConfig()
     shape = teacher.shape
@@ -107,6 +187,12 @@ def build_page_target(page: PageAnnotation, teacher: np.ndarray, config: TargetC
     target = teacher.copy()
     edit = np.zeros(shape, dtype=bool)
     counts = {"suppressed": 0, "merged": 0, "split": 0, "pasted": 0}
+    if cfg.move_radius_frac > 0:
+        page, counts["moved"] = resolve_moves(page, cfg.move_radius_frac * page.min_distance)
+    if cfg.move_radius_pitch > 0 or cfg.del_offtext_pitch > 0 or cfg.add_min_pitch > 0:
+        page, geo_counts = _geometry_select(page, cfg)
+        for key, value in geo_counts.items():
+            counts[key] = counts.get(key, 0) + value
 
     n_raw = len(page.raw_xy)
     if n_raw == 0 and len(page.nodes_xy) == 0:
@@ -200,8 +286,9 @@ def build_page_target(page: PageAnnotation, teacher: np.ndarray, config: TargetC
         for a, row, col in zip(added, add_rows, add_cols):
             host = int(basins[row, col]) - 1
             if host >= 0 and not page.raw_deleted[host] and raw_blob[host] > 0 and blobs[row, col] == raw_blob[host]:
-                split_groups.setdefault(host, []).append(int(a))
-            else:
+                if cfg.use_split:
+                    split_groups.setdefault(host, []).append(int(a))
+            elif cfg.use_paste:
                 pasted.append(int(a))
 
     # Peak-window competition: peaks closer than min_distance/2 (Chebyshev) cannot

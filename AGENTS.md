@@ -95,10 +95,18 @@ OCR active learning in the GUI runs the OCR recipe revision `improved_recipe_6`
 `OCR_RUNTIME_RECIPE_REVISION`); the experiment harness applies its own
 `--ocr-recipe` to the base recipe `_base_runtime_recipe()` instead, so the GUI's
 choice never changes the experiments.
-CRAFT active learning in the GUI runs `craft_recipe_1`
+CRAFT active learning in the GUI runs `craft_recipe_2`
 (`src/craft_finetuning/recipes.py::RUNTIME_CRAFT_RECIPE`, overridable with
-`CRAFT_RUNTIME_RECIPE_REVISION`). It helps circular_layout clearly and is slightly
-worse on dense_layout and moderate_layout when the GNN is fine-tuned too.
+`CRAFT_RUNTIME_RECIPE_REVISION`; user decision 2026-11-14). It is `craft_recipe_1`
+training plus "moves", with anchored detection: the base CRAFT detects every page,
+and the fine-tuned model only deletes and adds nodes. It removes `craft_recipe_1`'s
+dense_layout regression and ties elsewhere; it missed its pre-registered acceptance
+rule by 0.0002 TextEdit and was adopted by the user. It is also the leading CRAFT
+candidate in the Experiment A harness (`--craft-recipe craft_recipe_2`), which detects
+the same anchored way.
+The overnight separator post-processing of GNN outputs (cutting predicted links over
+coloured rules or blank channels) was dropped as not generalizable. Its cues belong in
+future GNN pre-training and feature engineering (`GNN_PRETRAINING_IMPROVEMENTS.md`).
 Brainstorming, screening, refining and optimising the fine-tuning recipes of all
 three models (CRAFT, GNN, OCR) is future work. Screen and accept candidates on
 TextEdit and Page CER against the ground-truth transcriptions only: per-line
@@ -129,6 +137,7 @@ Read these before changing behavior:
 - `experiments/ocr_recipe_iterations/README.md`: the LLM + verifier OCR fine-tuning recipe iterations behind Figure 3 — protocol, history of accepted recipes (`OCR_RECIPE_REVISIONS`), and the runbook for the next iteration
 - `experiments/craft_recipe_iterations/README.md`: CRAFT fine-tuning recipe search (protocol, decision log, the accepted `craft_recipe_1`, Experiment A ablation, the dense_layout trade-off, rejected ideas not to revisit); `MORNING_SUMMARY.md` there is the short status
 - `experiments/ocr_recipe_iterations/RECIPES.md`: what each improved OCR recipe (`improved_recipe_1` to `_7`) changed, why, what it costs and what it gained, in plain words; the GUI runs `improved_recipe_6`
+- `GNN_PRETRAINING_IMPROVEMENTS.md`: what the dropped separator post-processing taught about line merges, and the plan to move its colour, blank-space and size cues into GNN features and synthetic pre-training, with invariants that hold across manuscripts
 - `dataset_release/DATASET.md`: the released ground-truth dataset — label layers, coordinate spaces, evaluation folds, the multi-modal LLM baseline predictions, and how the release is built
 
 

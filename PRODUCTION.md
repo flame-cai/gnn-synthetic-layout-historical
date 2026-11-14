@@ -23,18 +23,24 @@ The app supports manuscript digitization with human correction in the loop:
   the local OCR model, the layout GNN, and (for manuscripts uploaded with
   just-in-time character detection) the CRAFT character detector
 
-Production fine-tuning recipes (2026-11-12):
+Production fine-tuning recipes (2026-11-14):
 
 | Model | Recipe | Defined in | Override |
 | --- | --- | --- | --- |
 | OCR | `improved_recipe_6` | `OCR_RECIPE_REVISIONS` | `OCR_RUNTIME_RECIPE_REVISION` |
 | Layout GNN | `gnn_active_learning.yaml` | `app/pretrained_gnn/` | — |
-| CRAFT | `craft_recipe_1` | `src/craft_finetuning/recipes.py` | `CRAFT_RUNTIME_RECIPE_REVISION` |
+| CRAFT | `craft_recipe_2` | `src/craft_finetuning/recipes.py` | `CRAFT_RUNTIME_RECIPE_REVISION` |
 
-`craft_recipe_1` has a known trade-off when the GNN is fine-tuned too.
-In Experiment A it clearly helps circular_layout (mean TextEdit over depths 1-3:
--0.028 against GNN+OCR), but is slightly worse on dense_layout (+0.013) and
-moderate_layout (+0.001). That is one reason CRAFT learning is its own opt-in.
+`craft_recipe_2` (since 2026-11-14, user decision; `craft_recipe_1` before) is
+`craft_recipe_1` training plus "moves", with anchored detection: the base CRAFT
+still detects every page, and the fine-tuned model only deletes and adds nodes.
+- **Why it replaced `craft_recipe_1`.** `craft_recipe_1` clearly helps circular_layout
+  in Experiment A, but is worse on dense_layout when the GNN is fine-tuned too.
+  `craft_recipe_2` removes that dense_layout regression and ties elsewhere: mean
+  TextEdit over depths 1-3, 3 CRAFT seeds, paired, dense_layout 0.2494 against 0.2620.
+- **Acceptance.** It missed its pre-registered acceptance rule by 0.0002 TextEdit at
+  3 pages, inside seed noise. See "Anchored detection (fusion)".
+- CRAFT learning remains its own opt-in.
 
 Brainstorming, screening, refining and optimising the fine-tuning recipes of all
 three models is future work. Candidates are screened and accepted on TextEdit
@@ -952,7 +958,8 @@ Provenance (schema 1): `page_id`, `detection_id` (`<checkpoint>.<utc>.<hex8>`),
 save), `device`, `seconds`, `min_distance`, `image {path, sha256, w, h}`,
 `heatmap_shape`, `node_count`, `score_stats {max, p99, frac_above_0.45}`,
 `region_score {path, dtype}`, `served_at`, `frozen`, `frozen_at`,
-`supervision_usable`, `note`. The node files and heatmap JPEG come from the
+`supervision_usable`, `note`, and `fusion` for anchored detections only (below).
+The node files and heatmap JPEG come from the
 fp32 region score; `region_score.npz` is an fp16 copy of it (rounding at most
 ~5e-4), kept as the teacher map for CRAFT fine-tuning targets. Writes go store
 first, then the live files
@@ -969,6 +976,62 @@ exist, they are served and the failure is logged; otherwise the open fails.
 current | detected | redetected | skipped, `detection_id`, `checkpoint_id`,
 `node_count`, `note`) and `craftActiveLearning`.
 
+Models stay cached between pages in two slots: the pretrained base and the
+manuscript's fine-tuned checkpoint, so an anchored detection does not reload
+one to run the other. A CUDA out-of-memory clears both.
+
+### Anchored detection (fusion)
+
+Research in CRAFT iteration 6 (`experiments/craft_recipe_iterations/it6/README.md`)
+found that a fine-tuned CRAFT should not replace the base detector on dense
+text: any weight update re-draws many fragile peaks. It should only edit the
+base detection. Production supports this. The runtime recipe `craft_recipe_2`
+turns it on (since 2026-11-14); `craft_recipe_1` checkpoints still detect alone.
+
+- **When.** The active checkpoint is fine-tuned (not `base`) and its sidecar
+  `active_learning/craft/checkpoints/<id>/detection.json` has
+  `fusion.enabled: true` (written by training, see below). Otherwise detection
+  is exactly as before: the base checkpoint, and any fine-tuned checkpoint
+  without that sidecar or with fusion off (every `craft_recipe_1` checkpoint,
+  and older ones), detect alone, byte for byte as today.
+- **How** (`src/craft_finetuning/fusion.py`, `fuse_scores`). The base CRAFT
+  detects the page as usual; the fine-tuned model (the editor) runs on the same
+  device. Thresholds are the app's peak threshold, 0.4 of each map's range.
+  - Delete a base peak where the editor's normalized score is 0.4 or below.
+  - Add an editor peak where the base score is 0.4 or below and no surviving
+    base peak is within `min_distance`.
+  - Every other node stays where the base put it.
+- **Geometry-aware rules** (`FusionConfig.geometry`; off in every recipe: screened in
+  iteration 6 without a gain, kept for research).
+  Scales come from the sidecar's layout geometry: `pitch` is the median
+  same-line nearest-node distance of the checkpoint's training pages.
+  - A deletion is vetoed if a surviving base peak is within `del_pitch` (1.5)
+    pitches: text is never thinned from inside a line.
+  - An addition needs `add_pitch` (0.6) pitches from every surviving peak
+    instead of `min_distance`.
+  - Without a usable geometry (fewer than 10 same-line neighbours), the fixed
+    rules above apply.
+- **Map.** With `map_mode: "orig"` (default) the published region score is the
+  base map, with deleted basins set to min(base, editor) and added basins to
+  max(base, editor), so no polygon shrinks except where a blob is deleted.
+  `"k"` publishes the editor's own map instead.
+- **Editor phase averaging.** `editor_tta_shift` (even image px, default 0)
+  averages the editor's map over 4 sub-stride shifts before it decides. Base
+  map and node positions are never phase-averaged.
+- **Published like any detection.** The four live files, the fp16
+  `region_score.npz` (the fused map), the store and the freeze rules are
+  unchanged. Provenance adds `fusion`: `enabled`, `config` (the `FusionConfig`
+  fields), `geometry`, `geometry_used`, `stats` (`orig_peaks`, `k_peaks`,
+  `deleted`, `added`, `delete_vetoed_on_text`), `base_checkpoint_id`,
+  `base_checkpoint_path`, `sidecar_path`. The detection event logs `fusion`
+  stats too.
+- **Choke point.** `craft_detection._detect_page` is called by every attempt of
+  `_run_detection` (first try, OOM retry, CPU fallback), so a fused detection
+  stays fused on every path. It calls `_detect_fn` (which tests replace with a
+  fake) once per model.
+- **Cost.** Two CRAFT passes per page instead of one, plus peak extraction on
+  both maps.
+
 ## CRAFT Active-Learning Runtime
 
 `app/craft_active_learning_runtime.py` and `app/manuscript_craft_registry.py`,
@@ -980,6 +1043,7 @@ input_manuscripts/<manuscript>/active_learning/craft/
     registry.json        schema_version 1; never written by a read
     registry.lock        filelock around every load-modify-save
     checkpoints/<id>/model.pth
+    checkpoints/<id>/detection.json   detection sidecar (below)
     revisions/<page>/rev_NNNN/   mini manuscript root (below)
     training/<candidate_id>/report.json
     profiling/
@@ -1026,21 +1090,71 @@ names it after the manuscript, and keys its stored region score
 `"<manuscript>/<page>"`; then runs `craft_finetuning.train.finetune` with
 `init_checkpoint = teacher_checkpoint = parent` (None for the base) and the
 recipe `recipes.RUNTIME_CRAFT_RECIPE` in `src/craft_finetuning/recipes.py`
-(`craft_recipe_1`, the only revision in the registry). It uses the full model,
-Adam 1e-4 with backbone 1e-5, 150 steps, frozen BatchNorm, active-pixel
-distillation to the parent checkpoint, a kept-node anchor and
-peak-window-aware additions. It was accepted on 2026-11-11 under its search name
-`craft_recipe_s150_safe`; rejected candidates are only in
+(`craft_recipe_2` since 2026-11-14; `craft_recipe_1` before). Training is
+`craft_recipe_1`'s, plus moves (below).
+- `craft_recipe_1` uses the full model, Adam 1e-4 with backbone 1e-5, 150 steps,
+  frozen BatchNorm, active-pixel distillation to the parent checkpoint, a kept-node
+  anchor and peak-window-aware additions.
+- It was accepted on 2026-11-11 under its search name `craft_recipe_s150_safe`.
+- Rejected candidates are only in
 `experiments/craft_recipe_iterations/README.md`. Override it with
 `CRAFT_RUNTIME_RECIPE_REVISION`; an unknown name fails the job, and the active
 checkpoint is kept. The result is saved to a temp file and renamed to
-`checkpoints/<id>/model.pth`, then, under the registry lock, marked, promoted
+`checkpoints/<id>/model.pth`, its detection sidecar is written next to it, and
+then, under the registry lock, it is marked, promoted
 (previous = old active), its revisions marked consumed, and unreachable
 checkpoints pruned (only under `active_learning/craft/checkpoints/`; base,
 active, previous, in-flight and pending ones are protected; the pretrained
 `craft_mlt_25k.pth` is never touched). On failure the active checkpoint is
 unchanged and the candidate and training directories are removed. Set
 `CRAFT_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS=0` to keep old checkpoints.
+
+**Detection sidecar** (`checkpoints/<id>/detection.json`, schema 1). Tells JIT
+detection how to use the checkpoint.
+
+- Fields: `checkpoint_id`, `parent_checkpoint_id`, `recipe`, `fusion` (the
+  recipe's `FusionConfig`, from `recipes.fusion_config`), `geometry`
+  (`layout_geometry` of the job's training pages: `pitch`, `line_gap`,
+  `n_nodes`; null with fewer than 10 same-line neighbours), `geometry_pages`,
+  `created_at`.
+- Written before promotion, so no detection sees the checkpoint without it.
+- It lives in the checkpoint's directory: promotion (registry pointers only)
+  keeps it; pruning and failure cleanup remove it with the weights. The
+  registry's checkpoint record names it (`detection_sidecar_path`).
+- Written for every recipe. With `craft_recipe_1` it says `fusion.enabled:
+  false`, and detection is unchanged. Checkpoints trained before the sidecar
+  existed have none and also detect as before.
+
+**`craft_recipe_2`: the runtime recipe since 2026-11-14 (user decision).**
+`CRAFT_RUNTIME_RECIPE_REVISION=craft_recipe_1` runs the previous recipe.
+
+- Training: `craft_recipe_1` plus moves (`target.move_radius_frac` 0.5). A
+  deleted peak with an added node within half the peak window is one
+  re-positioned detection, not a negative plus a positive; both stay kept.
+- Detection: anchored with the fixed rules (`CRAFT_RECIPE_FUSION`: `geometry`
+  false, `editor_tta_shift` 0, `map_mode` orig).
+- **Paired results.** Mean TextEdit over 1-3 pages, 3 CRAFT seeds, with the same
+  GNN_k / OCR_k:
+  - dense_layout: 0.2494, against 0.2620 for `craft_recipe_1` and 0.2517 without
+    CRAFT fine-tuning;
+  - circular_layout: 0.3657 against 0.3643;
+  - the other three manuscripts tie within 0.001.
+- **Acceptance.** Pooled over the five manuscripts, the TextEdit change against
+  `craft_recipe_1` is -0.0007 / -0.0004 / +0.0002 at 1 / 2 / 3 pages, and Page CER is
+  lower at every depth.
+  - The pre-registered stage-3 rule ("no higher at any depth") missed by 0.0002 at
+    depth 3, inside seed noise.
+  - The user adopted it on 2026-11-14 for removing `craft_recipe_1`'s dense_layout
+    regression.
+- **Experiment A harness.** `--craft-recipe craft_recipe_2` re-detects test pages with
+  the same anchored detection (`experiments/downstream_ocr/craft_ladder.py`,
+  `_write_fused_artifacts`). On dense_layout fold 1 it reproduced the iteration-6
+  runs' node counts exactly.
+- Also ported, off by default and used by no recipe: equivariance augmentation
+  (`RecipeConfig.aug_prob`, `aug_rot_deg`, `aug_shift_px`), geometry-aware edit
+  selection (`target.move_radius_pitch`, `del_offtext_pitch`,
+  `add_min_pitch`), `target.use_split` / `use_paste`. With their defaults,
+  training is unchanged.
 
 **Routes.**
 
@@ -1343,14 +1457,20 @@ changes no supervision boundary, job, or checkpoint lineage.
   imports.
 - The device lease manager provides exclusive single-resource locking, not full
   multi-device scheduling.
-- `craft_recipe_1` trades a clear gain on circular_layout for a small TextEdit
-  regression on dense_layout and moderate_layout when the GNN is also fine-tuned
-  (see "Purpose And Scope"). Recipe refinement for all three models is future
-  work.
-- JIT CRAFT detection runs in the Flask process (one at a time) and keeps one
-  CRAFT model cached on the GPU it first chose; it does not move between GPUs
-  as their load changes. Re-uploading a legacy manuscript's name replaces it
+- `craft_recipe_2` removed `craft_recipe_1`'s dense_layout regression, but on the
+  other manuscripts it only ties `craft_recipe_1` (see "Purpose And Scope").
+  Recipe refinement for all three models is future work.
+- JIT CRAFT detection runs in the Flask process (one at a time) and keeps up to
+  two CRAFT models cached (the pretrained base and one fine-tuned checkpoint)
+  on the GPU it first chose; it does not move between GPUs as their load
+  changes. Switching between manuscripts with different fine-tuned checkpoints
+  still reloads that slot. Re-uploading a legacy manuscript's name replaces it
   with a new JIT manuscript, as any re-upload replaces the directory.
+- Anchored detection runs two CRAFT passes per page. A fused page's stored
+  detection (raw nodes and `region_score.npz`) is the fused one, so later
+  fine-tuning on that page starts from the fused map; the iteration-6 research
+  trained on base-detector artifacts. With `craft_recipe_2` as the runtime recipe,
+  every fine-tuned JIT detection is fused.
 - The slow OCR study can still hit Windows `conda run` Unicode output issues;
   trust generated artifacts or use a direct environment Python fallback as
   described in `RESEARCH_HARNESS.md`.
@@ -1440,6 +1560,8 @@ detector and a monkeypatched `finetune` stand in for CRAFT. Run from `app/`:
 $env:CONDA_NO_PLUGINS='true'
 conda run -n gnn_layout python -m unittest tests.test_craft_jit_detection_unit -v
 conda run -n gnn_layout python -m unittest tests.test_craft_active_learning_unit -v
+conda run -n gnn_layout python -m unittest tests.test_craft_anchored_detection_unit -v
+conda run -n gnn_layout python -m unittest tests.test_craft_fusion_unit -v
 ```
 
 All three models together, JIT detection and background fine-tuning, on a real

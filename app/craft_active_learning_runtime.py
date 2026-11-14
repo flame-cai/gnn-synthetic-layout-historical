@@ -23,7 +23,11 @@ Loop:
    manuscript are cancelled first, because every step replays all pages.
 4. The job (an isolated child process; skipped while the toggle is off) resolves the active checkpoint at
    start, fine-tunes it on the latest usable revision of each edited page (the
-   24 most recent), and promotes the result. Later JIT detections use it.
+   24 most recent), writes the checkpoint's detection sidecar (recipe, its
+   fusion settings, and the layout geometry of the training pages), and
+   promotes the result. Later JIT detections use it: as a replacement for the
+   base detector, or, when the recipe enables fusion, as an editor of the base
+   detection (`craft_detection`, anchored detection).
 
 Inference outranks training: jobs wait out the same `not_before` head start as
 layout jobs, page opens never wait for training, and a page open that runs out
@@ -53,6 +57,7 @@ from manuscript_craft_registry import (
     replace_atomic_with_retry,
     update_registry,
     utc_now_iso,
+    write_checkpoint_sidecar,
     write_json_atomic,
 )
 from telemetry import append_jsonl
@@ -141,7 +146,8 @@ def _deferred_start_timestamp() -> str | None:
 
 def runtime_recipe_name() -> str:
     """`CRAFT_RUNTIME_RECIPE_REVISION`, else `recipes.RUNTIME_CRAFT_RECIPE`
-    (``craft_recipe_1`` as of 2026-11-11)."""
+    (``craft_recipe_2`` since 2026-11-14: moves plus anchored detection;
+    ``craft_recipe_1`` before)."""
     explicit = (os.environ.get(_RECIPE_ENV) or "").strip()
     if explicit:
         return explicit
@@ -729,6 +735,19 @@ def _finetune(pages, cfg, device, **kwargs):
     return finetune(pages, cfg, device, **kwargs)
 
 
+def _recipe_fusion(name: str) -> dict:
+    """The recipe's detection-time settings (``FusionConfig`` fields)."""
+    from craft_finetuning.recipes import fusion_config
+
+    return fusion_config(name).to_dict()
+
+
+def _layout_geometry(pages) -> dict | None:
+    from craft_finetuning.geometry import layout_geometry
+
+    return layout_geometry(pages)
+
+
 def _load_training_pages(manuscript_root: Path, manuscript: str, revisions: list[dict]):
     from craft_finetuning.pages import load_page
 
@@ -824,6 +843,7 @@ def run_craft_finetune_job(job_payload: dict) -> dict:
         pages, maps, refs = _load_training_pages(root, manuscript, revisions)
         recipe_name = runtime_recipe_name()
         cfg = _recipe_config(recipe_name)
+        fusion = _recipe_fusion(recipe_name)  # resolved before training, so a bad entry fails fast
         device = _training_device()
         if getattr(device, "type", str(device)) == "cuda" and torch.cuda.is_available():
             torch.cuda.set_device(device)
@@ -857,6 +877,21 @@ def run_craft_finetune_job(job_payload: dict) -> dict:
         torch.save(state, tmp_checkpoint)
         checkpoint_path = candidate_dir / "model.pth"
         replace_atomic_with_retry(tmp_checkpoint, checkpoint_path)
+        # Written before promotion, so no detection can use the checkpoint
+        # without it; it shares the checkpoint directory, so promotion keeps it
+        # and pruning or a failure removes it with the weights.
+        sidecar_path = write_checkpoint_sidecar(
+            checkpoint_path,
+            {
+                "checkpoint_id": candidate_id,
+                "parent_checkpoint_id": parent_id,
+                "recipe": recipe_name,
+                "fusion": fusion,
+                "geometry": _layout_geometry(pages),
+                "geometry_pages": [ref["page_id"] for ref in refs],
+                "created_at": utc_now_iso(),
+            },
+        )
         report_path = training_dir / "report.json"
         write_json_atomic(
             report_path,
@@ -891,6 +926,7 @@ def run_craft_finetune_job(job_payload: dict) -> dict:
                         "revision_refs": refs,
                         "recipe": recipe_name,
                         "report_path": str(report_path),
+                        "detection_sidecar_path": str(sidecar_path),
                     }
                 )
                 registry.promote_candidate(candidate_id, summary)

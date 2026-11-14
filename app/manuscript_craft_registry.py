@@ -8,9 +8,17 @@ never gets one.
     active_learning/craft/registry.json
     active_learning/craft/registry.lock
     active_learning/craft/checkpoints/<checkpoint_id>/model.pth
+    active_learning/craft/checkpoints/<checkpoint_id>/detection.json   detection sidecar
     active_learning/craft/revisions/<page>/rev_NNNN/     mini manuscript root
     active_learning/craft/training/<candidate_id>/
     active_learning/craft/profiling/
+
+The detection sidecar records the recipe a checkpoint was trained with, how
+JIT detection uses it (anchored detection or not) and the layout geometry of
+its training pages. It lives in the checkpoint's own directory, so promotion
+(which only moves registry pointers) keeps it, and pruning removes it together
+with the weights. Checkpoints trained before it existed have none and replace
+the base detector, as before.
 
 Two rules differ from the other two registries, deliberately:
 
@@ -42,6 +50,8 @@ SCHEMA_VERSION = 1
 APP_ROOT = Path(__file__).resolve().parent
 BASE_CHECKPOINT_PATH = APP_ROOT / "segmentation" / "pretrained_unet_craft" / "craft_mlt_25k.pth"
 BASE_CHECKPOINT_ID = "base"
+DETECTION_SIDECAR_FILENAME = "detection.json"
+DETECTION_SIDECAR_SCHEMA_VERSION = 1
 REGISTRY_LOCK_TIMEOUT_SECONDS = 120.0
 
 _ATOMIC_WRITE_RETRIES = 10
@@ -105,6 +115,27 @@ def write_json_atomic(path: Path, payload: dict) -> None:
 
 def craft_runtime_root(manuscript_root: str | Path) -> Path:
     return Path(manuscript_root) / "active_learning" / "craft"
+
+
+def checkpoint_sidecar_path(checkpoint_path: str | Path) -> Path:
+    """``checkpoints/<id>/detection.json`` next to ``checkpoints/<id>/model.pth``."""
+    return Path(checkpoint_path).parent / DETECTION_SIDECAR_FILENAME
+
+
+def write_checkpoint_sidecar(checkpoint_path: str | Path, payload: dict) -> Path:
+    path = checkpoint_sidecar_path(checkpoint_path)
+    write_json_atomic(path, {"schema_version": DETECTION_SIDECAR_SCHEMA_VERSION, **payload})
+    return path
+
+
+def read_checkpoint_sidecar(checkpoint_path: str | Path) -> dict | None:
+    """A fine-tuned checkpoint's detection sidecar; None if absent or unreadable.
+    Never call it for the pretrained base, which has none."""
+    try:
+        payload = json.loads(checkpoint_sidecar_path(checkpoint_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def _initial_payload(manuscript_root: Path) -> dict:
@@ -210,6 +241,7 @@ class ManuscriptCraftRegistry:
             "revision_refs": copy.deepcopy(list(payload.get("revision_refs") or [])),
             "recipe": payload.get("recipe"),
             "report_path": payload.get("report_path"),
+            "detection_sidecar_path": payload.get("detection_sidecar_path"),
             "created_at": payload.get("created_at") or utc_now_iso(),
         }
         self.data.setdefault("checkpoints", {})[checkpoint_id] = record

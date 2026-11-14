@@ -1,6 +1,11 @@
 TOOL IMPROVEMENTS NOTES
-
-- nodes deleted not beacuse of false positive - but because of incorrectly click hold drag drawn characters added. In other words, this can confuse the finetuning. (a node which is added and then deleted in the same session should not count a as a negative finetuning)
+- Workflow
+    - read GDL chapter
+    - make synthetic manuscript data
+    - use the research harness to improve.
+    - repeat.
+- vadakautuhala is actually a reviewed layout, it just not showing.
+- near by node neighbours learn faster than far away node neighbours...(for craft finetuning..)
 - JIT is awesome and a good invariant and  abstraction, but if CRAFT, GNN finetuning are disable, we can pre-infer the next few pages for good inference.
 - are we automatically deleting white spaces from the predictions (ONGOING)
 - the finetuning panel is taking up too much space. 
@@ -9,15 +14,40 @@ TOOL IMPROVEMENTS NOTES
 - finetuning craft - can we augment? rotate many times!! right now it is not robust at all.
 
 
+Act as an expert in Geometric Deep Learning, Data effiency, use of domain knowledge and inductive biases, graph neural networks, domain adaptation, model retrofitting, and LLM+verifer harnesses.
 
-Okay now I want you to brainstorm and update the CRAFT finetuning recipe, base on the following observations:
-- why does fine-tuning CRAFT on dense_manuscript give slightly worse downstream TextEdit and Page CER? probably because some human corrections make the signal from the expected CRAFT label confusing between what to add and what to delete. Many times the user can delete a node, only to add a new node not far away from the node user just deleted (when the user just wanted to adjust the node location). Use such nodes, can give confusing signals. Perhaps we can consider other types of node edits: which are added anew (without adjustment), or deleted altogether (without adjustment).
+In this application, we have a pipeline which digitized historical manuscripts with complex layouts. In step 1, CRAFT detects the character locations, then a GNN connects characters belonging to the same text-line together, next text-lines are cropped (and unwrapped), and then finally a CNN-BiLSTM-CTC detects the contents of the text-line images in Unicode Format.
+
+The repository also has a LLM+verfier harness. This harness can be used as follows:
+The LLM (You) comes up with better and better finetuning, domain adaptation recipes and pipeline updates, and the verifier check and quantifies which recipes helped significantly (using metrics TextEdit and Page CER).
+
+Using this LLM+verfier harness, I want you the LLM to brainstorm and update the CRAFT finetuning recipes (CRAFT finetuning recipe 2), based on the following observations, and then add the new recipe to Experiment A figures. We expect the newer discovered recipe to be better than the current recipe: where we finetune CRAFT, finetune GNN, finetune OCR model (and do not remove white spaces)
+
+
+Focus on the below points. You have all day to brainstorm, test, filter, investigate failure cause, juxtapose winners, brainstorm - repeat:
+
 - while finetuning CRAFT can we do some data augmentation? I noticed that rotating an image makes CRAFT fail on some characters which it had previously learnt to detect. It is also not Translation equivariant.
-- can we do some form of domain adaptation, where we use nodes from Text-lines which have _not_ received any manual user edits to adapt the CRAFT model to the target manuscript?
+- can we do some form of domain adaptation, where we use correctly predicted nodes by CRAFT from Text-lines which have _not_ received any manual user edits, to adapt the CRAFT model to the target manuscript? (but don't consider weak supervision finetuning right now). Maybe a mix of already correct, and user corrected nodes can do good..
+- please check if any hyperparameters can be tuned better so that we get a better curve in Experiment A. The Gaussian label mean vector and covariance matric, spacing between gaussians, (this might connect to using correctly predicted characters by CRAFT for finetuning). These are important because the downstream text-line image cropping relies heavily on CRAFT outputs (and also relies on ink based heuristics - which are also very important)
+- Right now, when OCR model is being finetuned on page 3, it is training on the original text-line image crops of that page (derived from the original pretrained CRAFT heatmap + ink heuristics. These text-line crops are NOT derived from the 2 page finetuned CRAFT and GNN right? So this is something we should be considering). What could happen when doing on test set of that fold is that: 3 page finetuned CRAFT can crop text-line images in such a way that causes a distribution drift from the text-line image crops the OCR model has seen. So in some sense the CRAFT, GNN and OCR are being finetuned independently, and not in "harmony" - whatever that could mean. Similarly, the finetuned CRAFT can also throw off the GNN from the distribution it is used to? How can this problem be handled properly? I guess the heirarchy of dependence is: CRAFT->GNN->OCR model, with the OCR model being the most downstream one.
 
 
+Please study the architecture of CRAFT and understand it well. 
+You have all day to brainstorm, test, filter, juxtapose, brainstorm - repeat. 
+Keep cleaning up failed candidate finetuned models (but keep track of the learning we get from them to brainstorm better.)
+Initially only use the manuscripts circular_layout, and dense layout as testing ground. Once we have a winning recipe, then apply it to the remaining 3 manuscripts in experiment A.
+Clear up space safely from time to time by deleting failed candidate recipe finetuned models.
+
+Do not let your context be corrupted by side quests. Use dedicated subagents if required.
+Use conda environment "gnn_layout" of user "kartik"
+Use tmux to launch runs so that I can log off
+
+I will be back tomorrow morning after 24 hours.
 
 
+___________
+- Recipe 2 inspiration: why does fine-tuning CRAFT on dense_manuscript give slightly worse downstream TextEdit and Page CER? probably because some human corrections make the signal from the expected CRAFT label confusing between what to add and what to delete. Many times the user can delete a node, only to add a new node not far away from the node user just deleted (when the user just wanted to adjust the node location). Use such nodes, can give confusing signals. Perhaps we can consider other types of node edits: which are added anew (without adjustment), or deleted altogether (without adjustment). Please study the kinds of edits dense_manuscript has received and think about this how to handle this to disentangle mixed signalling. Similarly, sometimes nodes are deleted by user not because they were false positive - but because of incorrectly added nodes by user. i.e user adds a node, realizes they made a mistake, and then delete the node. In other words, this can confuse the finetuning. (a node which is added and then deleted in the same session should not count a as a negative finetuning)
+_________
 
 In this application, we have a pipeline which digitized historical manuscripts with complex layouts. In step 1, CRAFT detects the character locations, then a GNN connects characters belonging to the same text-line together, next text-lines are cropped (and unwrapped), and then finally a CNN-BiLSTM-CTC detects the contents of the text-line images in Unicode Format.
 
@@ -62,3 +92,4 @@ MISC NOTES:
 - Use GPU's which are unused (VRAM free and no 100 percent utilization)
 
 Please think carefully, understand the task, and ask me any clarification questions if required.
+

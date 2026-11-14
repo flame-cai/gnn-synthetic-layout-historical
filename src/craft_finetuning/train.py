@@ -13,6 +13,9 @@ Recipe ("correction-aware self-distillation"):
   squared error over the remaining pixels (region channel only; the pipeline
   never reads the affinity channel).
 * BatchNorm running statistics stay frozen (tiny batches from 1-3 pages).
+* Optional equivariance augmentation (``aug_prob``, off by default): the
+  student sees a rotated / shifted crop and must output the equally
+  transformed target of the original crop.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
+import torch.nn.functional as F
 from scipy import ndimage
 
 from .detection import load_craft, loadImage, region_score
@@ -59,6 +63,14 @@ class RecipeConfig:
     color_jitter: float = 0.15
     scale_jitter: float = 0.0  # crops resampled by a factor in [1-j, 1+j] (augmentation only)
     ema_decay: float = 0.0  # >0: return an exponential moving average of the trained weights
+    # Equivariance augmentation (iteration 6): a share ``aug_prob`` of each batch
+    # is rotated (+-aug_rot_deg) and shifted (+-aug_shift_px image px); the student
+    # must output the equally rotated / shifted target of the UN-augmented crop
+    # (teacher anchor and edits computed in the original frame), f(T x) = T g(x).
+    # aug_prob 0 (default) draws no random numbers, so training is unchanged.
+    aug_prob: float = 0.0
+    aug_rot_deg: float = 0.0
+    aug_shift_px: float = 0.0
     # Where the unedited target comes from. "crop" (default, used in production):
     # a frozen copy of the starting model run on the same crop; production starts
     # from and anchors to the manuscript's active checkpoint, while edit targets
@@ -192,6 +204,21 @@ def _crop_batch(pages: list[PreparedPage], cfg: RecipeConfig, rng: np.random.Gen
     return images, targets, edits, keeps, valid
 
 
+def _affine_thetas(n: int, cfg: RecipeConfig, rng: np.random.Generator, crop_px: int) -> tuple[np.ndarray, np.ndarray]:
+    """Per-sample 2x3 affine matrices (normalized coords, output -> input) and a selection mask."""
+    sel = rng.random(n) < cfg.aug_prob
+    thetas = np.tile(np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32), (n, 1, 1))
+    for i in np.flatnonzero(sel):
+        a = np.deg2rad(rng.uniform(-cfg.aug_rot_deg, cfg.aug_rot_deg)) if cfg.aug_rot_deg > 0 else 0.0
+        tx, ty = (rng.uniform(-cfg.aug_shift_px, cfg.aug_shift_px, 2) * 2.0 / crop_px) if cfg.aug_shift_px > 0 else (0.0, 0.0)
+        thetas[i] = [[np.cos(a), -np.sin(a), tx], [np.sin(a), np.cos(a), ty]]
+    return thetas, sel
+
+
+def _warp(t: torch.Tensor, grid: torch.Tensor, mode: str, padding: str) -> torch.Tensor:
+    return F.grid_sample(t, grid, mode=mode, padding_mode=padding, align_corners=False)
+
+
 def _to_input(images_uint8: np.ndarray, device, jitter: float, rng: np.random.Generator) -> torch.Tensor:
     x = torch.from_numpy(images_uint8).to(device).float()  # B, H, W, 3 (0..255)
     if jitter > 0:
@@ -271,11 +298,28 @@ def finetune(
         t = torch.from_numpy(targets).to(device)
         e = torch.from_numpy(edits).to(device)
         v = torch.from_numpy(valid).to(device)
+        kp = torch.from_numpy(keeps).to(device)
+        thetas = None
+        if cfg.aug_prob > 0:  # never draws from rng otherwise
+            thetas, sel = _affine_thetas(x.shape[0], cfg, rng, cfg.crop_px)
+            if not sel.any():
+                thetas = None
         with torch.autocast(device_type=torch.device(device).type, dtype=torch.float16, enabled=cfg.amp):
             if cfg.anchor == "crop":
                 with torch.no_grad():
                     anchor = teacher(x)[..., 0].float().clamp(0, 1)
-            pred = student(x)[..., 0].float()
+            x_in = x
+            if thetas is not None:
+                # Student sees T x; target, anchor and masks are warped by the same T.
+                th = torch.from_numpy(thetas).to(device)
+                x_in = _warp(x, F.affine_grid(th, list(x.shape), align_corners=False), "bilinear", "reflection")
+                grid_map = F.affine_grid(th, [x.shape[0], 1, t.shape[1], t.shape[2]], align_corners=False)
+                t = _warp(t[:, None], grid_map, "bilinear", "zeros")[:, 0]
+                if cfg.anchor == "crop":
+                    anchor = _warp(anchor[:, None].float(), grid_map, "bilinear", "zeros")[:, 0]
+                masks = _warp(torch.stack([e, v, kp], 1).float(), grid_map, "nearest", "zeros") > 0.5
+                e, v, kp = masks[:, 0], masks[:, 1], masks[:, 2]
+            pred = student(x_in)[..., 0].float()
         if cfg.anchor == "crop":
             goal = torch.where(e, t, anchor)
             rest_valid = v
@@ -306,7 +350,7 @@ def finetune(
         loss_rest = err[rest_px].mean() if rest_px.any() else err.sum() * 0.0
         loss = loss_edit + cfg.distill_weight * loss_rest
         if cfg.keep_weight > 0:
-            keep_px = torch.from_numpy(keeps).to(device) & v & ~e
+            keep_px = kp & v & ~e
             if keep_px.any():
                 loss = loss + cfg.keep_weight * err[keep_px].mean()
         optimizer.zero_grad(set_to_none=True)

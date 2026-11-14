@@ -22,13 +22,15 @@ import numpy as np
 from .detection import loadImage, peaks_from_score, region_score
 
 
-def compute_page_artifacts(model, image_path: str | Path, min_distance: int, device):
+def compute_page_artifacts(model, image_path: str | Path, min_distance: int, device, tta_shift: int = 0):
     """Detect one page in memory: ``(score, raw_points, normalized, dims_text)``.
 
     ``score`` is the float32 region score (H // 2, W // 2); ``dims_text`` is the
-    exact ``_dims.txt`` content. Nothing is written."""
+    exact ``_dims.txt`` content. Nothing is written. ``tta_shift`` > 0 phase-
+    averages the score (``detection.region_score``); anchored detection uses it
+    for the fine-tuned editor only. 0 (default) is the upload's single pass."""
     image = loadImage(str(image_path))
-    score = region_score(model, image, device)
+    score = region_score(model, image, device, tta_shift=tta_shift)
     raw_points = peaks_from_score(score, min_distance)
     longest = max(score.shape)
     normalized = raw_points / longest if longest > 0 else raw_points

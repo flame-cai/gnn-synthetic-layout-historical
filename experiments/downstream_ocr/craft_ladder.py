@@ -3,7 +3,11 @@
 For each requested depth k, CRAFT is fine-tuned on the fold's first k
 training pages (pooled, from the original checkpoint, with the named recipe
 from ``src/craft_finetuning/recipes.py``). The fold's held-out test pages are
-then re-detected with it. Their heatmaps and nodes are written to
+then re-detected with it, the way the GUI detects for that recipe: a recipe with
+anchored detection (``fusion_config(recipe).enabled``, e.g. ``craft_recipe_2``)
+lets the original CRAFT detect and CRAFT_k only edit that detection
+(``fusion.fuse_with_config``, as ``app/craft_detection._detect_page``); otherwise
+CRAFT_k detects alone. Their heatmaps and nodes are written to
 ``<output_dir>/step_<k>/`` with the same layout as a manuscript root, so
 ``overlay_artifacts`` can copy them over the per-depth manuscript copy that
 predicted-layout preparation makes.
@@ -22,6 +26,8 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
+import numpy as np
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_ROOT = REPO_ROOT / "src"
 
@@ -37,10 +43,15 @@ def run_craft_ladder(*, paths, fold, page_counts, recipe_name: str, output_dir: 
 
     from craft_finetuning.artifacts import write_artifacts
     from craft_finetuning.pages import load_page, manuscript_min_distance
-    from craft_finetuning.recipes import recipe_config
+    from craft_finetuning.recipes import fusion_config, recipe_config
     from craft_finetuning.train import finetune
 
     cfg = recipe_config(recipe_name)
+    # Detection as the GUI does it for this recipe (app/craft_detection._detect_page): with
+    # anchored detection (craft_recipe_2), the original CRAFT detects each test page and
+    # CRAFT_k only edits that detection; otherwise CRAFT_k replaces it.
+    fusion = fusion_config(recipe_name)
+    base_model = None
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     min_distance = manuscript_min_distance(paths.root)
     output_dir = Path(output_dir)
@@ -54,6 +65,7 @@ def run_craft_ladder(*, paths, fold, page_counts, recipe_name: str, output_dir: 
             "train_page_ids": list(fold.train_page_ids[:count]),
             "test_page_ids": list(fold.test_page_ids),
             "gnn_sync": gnn_sync_enabled(),
+            "fusion": fusion.to_dict() if fusion.enabled else None,
         }
         manifest_path = step_dir / "craft_manifest.json"
         if manifest_path.exists():
@@ -71,9 +83,19 @@ def run_craft_ladder(*, paths, fold, page_counts, recipe_name: str, output_dir: 
         pages_to_write = list(fold.test_page_ids)
         if gnn_sync_enabled():
             pages_to_write += [p for p in fold.train_page_ids[:count] if p not in pages_to_write]
-        written = write_artifacts(
-            model, step_dir, pages_to_write, min_distance, device, image_dir=paths.root / "images_resized"
-        )
+        if fusion.enabled:
+            if base_model is None:
+                from craft_finetuning.detection import load_craft
+
+                base_model = load_craft(None, device)
+            written = _write_fused_artifacts(
+                base_model, model, fusion, pages, step_dir, pages_to_write, min_distance, device,
+                image_dir=paths.root / "images_resized",
+            )
+        else:
+            written = write_artifacts(
+                model, step_dir, pages_to_write, min_distance, device, image_dir=paths.root / "images_resized"
+            )
         del model
         if device.type == "cuda":
             torch.cuda.empty_cache()
@@ -84,6 +106,43 @@ def run_craft_ladder(*, paths, fold, page_counts, recipe_name: str, output_dir: 
         )
         result[count] = step_dir
     return result
+
+
+def _write_fused_artifacts(base_model, editor_model, fusion, train_pages, step_dir: Path, page_ids, min_distance: int,
+                           device, image_dir: Path) -> list[dict]:
+    """Anchored detection of ``page_ids`` into ``step_dir`` (the same four artifact files as
+    ``write_artifacts``): base region score, editor (CRAFT_k) region score, then
+    ``fusion.fuse_with_config``, as ``app/craft_detection._detect_page`` does in the GUI. The
+    layout geometry of the training pages is used only when the recipe's fusion turns
+    geometry on (no recipe does as of 2026-11-14)."""
+    from craft_finetuning.artifacts import compute_page_artifacts, save_artifact_files
+    from craft_finetuning.fusion import fuse_with_config
+    from craft_finetuning.geometry import layout_geometry
+
+    geometry = layout_geometry(train_pages) if fusion.geometry else None
+    heatmap_dir, data_dir = Path(step_dir) / "heatmaps", Path(step_dir) / "gnn-dataset"
+    heatmap_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for page_id in page_ids:
+        image_path = Path(image_dir) / f"{page_id}.jpg"
+        base_score, _, _, dims_text = compute_page_artifacts(base_model, image_path, min_distance, device)
+        editor_score = compute_page_artifacts(
+            editor_model, image_path, min_distance, device, tta_shift=int(fusion.editor_tta_shift)
+        )[0]
+        score, raw_points, stats = fuse_with_config(base_score, editor_score, min_distance, fusion, geometry)
+        longest = max(score.shape)
+        normalized = raw_points / longest if longest > 0 else raw_points
+        save_artifact_files(
+            score, raw_points, normalized, dims_text,
+            heatmap_path=heatmap_dir / f"{page_id}.jpg",
+            normalized_path=data_dir / f"{page_id}_inputs_normalized.txt",
+            unnormalized_path=data_dir / f"{page_id}_inputs_unnormalized.txt",
+            dims_path=data_dir / f"{page_id}_dims.txt",
+        )
+        written.append({"page_id": page_id, "nodes": int(len(raw_points)), "heatmap_shape": list(score.shape),
+                        "fusion": {k: (int(v) if isinstance(v, (int, np.integer)) else v) for k, v in stats.items()}})
+    return written
 
 
 def overlay(craft_dir: Path | None, manuscript_copy: Path, page_ids) -> None:

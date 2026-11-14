@@ -27,6 +27,13 @@ Rules:
   it runs -- a re-upload replacing the manuscript -- is never published.
 * The live files are exactly the four that upload used to write, byte for byte
   (`craft_finetuning.artifacts`), so everything downstream is unchanged.
+* Anchored detection: when the active checkpoint is fine-tuned and its
+  detection sidecar (`checkpoints/<id>/detection.json`) enables fusion, the
+  pretrained base still detects the page and the fine-tuned model only deletes
+  and adds nodes (`craft_finetuning.fusion`, with the sidecar's layout
+  geometry). The fused map and nodes are published like any detection, and
+  the provenance records the fusion. The base checkpoint, and a fine-tuned one
+  without such a sidecar, detect exactly as before.
 
 On disk, per page (JIT manuscripts only):
 
@@ -58,7 +65,7 @@ import traceback
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 import filelock
 import numpy as np
@@ -66,6 +73,8 @@ import numpy as np
 from manuscript_craft_registry import (
     BASE_CHECKPOINT_ID,
     BASE_CHECKPOINT_PATH,
+    checkpoint_sidecar_path,
+    read_checkpoint_sidecar,
     read_registry,
     replace_atomic_with_retry,
     shared_file_lock,
@@ -73,6 +82,9 @@ from manuscript_craft_registry import (
     write_json_atomic,
 )
 from telemetry import append_jsonl
+
+if TYPE_CHECKING:  # imported lazily at run time: it pulls in torch and CRAFT
+    from craft_finetuning.fusion import FusionConfig
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -324,7 +336,11 @@ def resolve_active_checkpoint(manuscript_root: str | Path) -> tuple[str, Path]:
 # ---------------------------------------------------------------------------
 
 _INFERENCE_LOCK = threading.Lock()
-_MODEL_CACHE: dict = {"key": None, "model": None}
+# Two slots, so anchored detection (the base and the fine-tuned model on every
+# page) never evicts one model to load the other. The pretrained base always
+# uses its own slot; a CUDA out-of-memory clears both (`_clear_model_cache`).
+_MODEL_CACHE: dict = {"key": None, "model": None}  # the manuscript's fine-tuned checkpoint
+_BASE_MODEL_CACHE: dict = {"key": None, "model": None}  # the pretrained base
 
 
 class InferenceBusy(RuntimeError):
@@ -380,10 +396,23 @@ def _checkpoint_key(checkpoint_path: Path) -> tuple[str, int]:
     return str(resolved), resolved.stat().st_mtime_ns
 
 
+def _is_base_checkpoint_path(checkpoint_path: Path) -> bool:
+    return Path(checkpoint_path).resolve() == BASE_CHECKPOINT_PATH.resolve()
+
+
+def _cache_slot(checkpoint_path: Path) -> dict:
+    return _BASE_MODEL_CACHE if _is_base_checkpoint_path(checkpoint_path) else _MODEL_CACHE
+
+
+def _clear_model_cache() -> None:
+    for slot in (_MODEL_CACHE, _BASE_MODEL_CACHE):
+        slot.update(key=None, model=None)
+
+
 def _preferred_device(checkpoint_path: Path):
     """Keep the cached model's device while the checkpoint is unchanged;
     otherwise pick the least-used visible GPU, as upload detection did."""
-    cached = _MODEL_CACHE.get("key")
+    cached = _cache_slot(checkpoint_path).get("key")
     if cached is not None and cached[:2] == _checkpoint_key(checkpoint_path):
         return cached[2]
     from segmentation.segment_graph import get_least_used_gpu
@@ -396,24 +425,87 @@ def _model_for(checkpoint_path: Path, device, cache: bool = True):
 
     if not cache:
         return load_craft(checkpoint_path, device)
+    slot = _cache_slot(checkpoint_path)
     key = (*_checkpoint_key(checkpoint_path), device)
-    if _MODEL_CACHE.get("key") != key:
-        _MODEL_CACHE.update(key=None, model=None)
+    if slot.get("key") != key:
+        slot.update(key=None, model=None)
         _release_cuda()
-        _MODEL_CACHE.update(model=load_craft(checkpoint_path, device), key=key)
-    return _MODEL_CACHE["model"]
+        slot.update(model=load_craft(checkpoint_path, device), key=key)
+    return slot["model"]
 
 
-def _detect_fn(checkpoint_path: Path, image_path: Path, min_distance: int, device, cache_model: bool = True):
+def _detect_fn(
+    checkpoint_path: Path, image_path: Path, min_distance: int, device, cache_model: bool = True, tta_shift: int = 0
+):
     """Detect one page in memory: ``(score, raw_points, normalized, dims_text)``.
 
     fp32, no autocast: byte-identical to `segment_graph.images2points` for the
-    same checkpoint. Tests replace this function with a fake detector.
+    same checkpoint. ``tta_shift`` > 0 phase-averages the score (anchored
+    detection's editor only; callers pass it only when it is > 0). Tests replace
+    this function with a fake detector.
     """
     from craft_finetuning.artifacts import compute_page_artifacts
 
     model = _model_for(checkpoint_path, device, cache=cache_model)
-    return compute_page_artifacts(model, image_path, min_distance, device)
+    return compute_page_artifacts(model, image_path, min_distance, device, tta_shift=tta_shift)
+
+
+@dataclass(frozen=True)
+class FusionPlan:
+    """Anchored detection with a fine-tuned checkpoint, from its sidecar."""
+
+    config: FusionConfig
+    geometry: dict | None
+    sidecar_path: str
+
+
+def fusion_plan_for(checkpoint_id: str, checkpoint_path: Path) -> FusionPlan | None:
+    """None (plain detection with the checkpoint) for the base checkpoint and for
+    a fine-tuned one whose sidecar is missing or does not enable fusion."""
+    if str(checkpoint_id) == BASE_CHECKPOINT_ID or _is_base_checkpoint_path(checkpoint_path):
+        return None
+    sidecar = read_checkpoint_sidecar(checkpoint_path)
+    fusion = (sidecar or {}).get("fusion")
+    if not isinstance(fusion, dict) or not fusion.get("enabled"):
+        return None
+    from craft_finetuning.fusion import FusionConfig, geometry_pitch
+
+    geometry = sidecar.get("geometry")
+    return FusionPlan(
+        config=FusionConfig.from_dict(fusion),
+        geometry=dict(geometry) if geometry_pitch(geometry) else None,
+        sidecar_path=str(checkpoint_sidecar_path(checkpoint_path)),
+    )
+
+
+def _detect_page(
+    checkpoint_path: Path, image_path: Path, min_distance: int, device, fusion: FusionPlan | None, cache_model: bool = True
+):
+    """One page: ``((score, raw_points, normalized, dims_text), fusion_stats)``.
+
+    Without a fusion plan this is exactly ``_detect_fn`` with the checkpoint
+    (stats None). With one, the pretrained base detects the page and the
+    checkpoint only edits that detection (``fusion.fuse_with_config``); both
+    run on ``device``, and the fused map and points are returned in the same
+    form as a plain detection.
+    """
+    if fusion is None:
+        return _detect_fn(checkpoint_path, image_path, min_distance, device, cache_model=cache_model), None
+    from craft_finetuning.fusion import fuse_with_config
+
+    base_score, _, _, dims_text = _detect_fn(BASE_CHECKPOINT_PATH, image_path, min_distance, device, cache_model=cache_model)
+    tta = {"tta_shift": int(fusion.config.editor_tta_shift)} if fusion.config.editor_tta_shift else {}
+    editor_score = _detect_fn(checkpoint_path, image_path, min_distance, device, cache_model=cache_model, **tta)[0]
+    score, raw_points, stats = fuse_with_config(
+        np.asarray(base_score, dtype=np.float32),
+        np.asarray(editor_score, dtype=np.float32),
+        min_distance,
+        fusion.config,
+        fusion.geometry,
+    )
+    longest = max(score.shape)
+    normalized = raw_points / longest if longest > 0 else raw_points
+    return (score, raw_points, normalized, dims_text), stats
 
 
 def _preempt_running_training(orchestrator) -> str | None:
@@ -431,40 +523,53 @@ def _preempt_running_training(orchestrator) -> str | None:
     return job_id
 
 
-def _run_detection(checkpoint_path: Path, image_path: Path, min_distance: int, *, reason: str, orchestrator=None):
-    """Returns ``((score, raw_points, normalized, dims_text), device_name, note)``.
+def _run_detection(
+    checkpoint_path: Path,
+    image_path: Path,
+    min_distance: int,
+    *,
+    reason: str,
+    orchestrator=None,
+    fusion: FusionPlan | None = None,
+):
+    """Returns ``((score, raw_points, normalized, dims_text), device_name, note, fusion_stats)``.
 
     One detection at a time per process. A page open waits for the slot; a
     prefetch does not. On CUDA OOM a page open preempts the running training
     job (it is requeued), retries, then falls back to CPU; a prefetch gives up.
+    Every attempt goes through ``_detect_page``, so a fused detection stays
+    fused on the retry and on the CPU.
     """
     if not _INFERENCE_LOCK.acquire(blocking=reason != "prefetch"):
         raise InferenceBusy("another detection is running")
     try:
         device = _preferred_device(checkpoint_path)
         try:
-            return _detect_fn(checkpoint_path, image_path, min_distance, device), str(device), None
+            result, stats = _detect_page(checkpoint_path, image_path, min_distance, device, fusion)
+            return result, str(device), None, stats
         except Exception as exc:
             if str(device) == "cpu" or not _is_cuda_oom(exc):
                 raise
-            _MODEL_CACHE.update(key=None, model=None)
+            _clear_model_cache()
             _release_cuda()
             if reason == "prefetch":
                 raise
         preempted = _preempt_running_training(orchestrator)
         _release_cuda()
         try:
-            result = _detect_fn(checkpoint_path, image_path, min_distance, device)
-            return result, str(device), f"cuda_oom_retried_after_preempting:{preempted}"
+            result, stats = _detect_page(checkpoint_path, image_path, min_distance, device, fusion)
+            return result, str(device), f"cuda_oom_retried_after_preempting:{preempted}", stats
         except Exception as exc:
             if not _is_cuda_oom(exc):
                 raise
-            _MODEL_CACHE.update(key=None, model=None)
+            _clear_model_cache()
             _release_cuda()
         import torch
 
-        result = _detect_fn(checkpoint_path, image_path, min_distance, torch.device("cpu"), cache_model=False)
-        return result, "cpu", f"cuda_oom_cpu_fallback_after_preempting:{preempted}"
+        result, stats = _detect_page(
+            checkpoint_path, image_path, min_distance, torch.device("cpu"), fusion, cache_model=False
+        )
+        return result, "cpu", f"cuda_oom_cpu_fallback_after_preempting:{preempted}", stats
     finally:
         _release_cuda()
         _INFERENCE_LOCK.release()
@@ -518,9 +623,10 @@ def _detect_and_publish(
     # never land in the new manuscript.
     inputs = _detection_inputs(paths)
     min_distance = inputs["min_distance"]
+    fusion = fusion_plan_for(checkpoint_id, checkpoint_path)
     started = time.perf_counter()
-    (score, raw_points, normalized, dims_text), device_name, note = _run_detection(
-        checkpoint_path, paths.image, min_distance, reason=reason, orchestrator=orchestrator
+    (score, raw_points, normalized, dims_text), device_name, note, fusion_stats = _run_detection(
+        checkpoint_path, paths.image, min_distance, reason=reason, orchestrator=orchestrator, fusion=fusion
     )
     seconds = time.perf_counter() - started
     score = np.asarray(score, dtype=np.float32)
@@ -584,6 +690,17 @@ def _detect_and_publish(
         "note": note,
         "previous_detection_id": (previous or {}).get("detection_id"),
     }
+    if fusion is not None:  # absent for plain detections, so their provenance is unchanged
+        provenance["fusion"] = {
+            "enabled": True,
+            "config": fusion.config.to_dict(),
+            "geometry": fusion.geometry,
+            "geometry_used": bool(fusion.config.geometry and fusion.geometry),
+            "stats": fusion_stats,
+            "base_checkpoint_id": BASE_CHECKPOINT_ID,
+            "base_checkpoint_path": str(BASE_CHECKPOINT_PATH),
+            "sidecar_path": fusion.sidecar_path,
+        }
     write_json_atomic(store_dir / STORE_PROVENANCE_FILENAME, provenance)
     try:
         _assert_inputs_unchanged("before_publish")
@@ -609,6 +726,7 @@ def _detect_and_publish(
         node_count=provenance["node_count"],
         note=note,
         pruned_detection_ids=pruned,
+        **({"fusion": fusion_stats} if fusion is not None else {}),
     )
     _notify_detected(paths, provenance)
     return provenance

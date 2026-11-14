@@ -2,15 +2,25 @@
 
 Each revision is a set of overrides on ``RecipeConfig`` / ``TargetConfig``
 defaults. Accepted revisions are appended, never edited, so results stay
-reproducible by name. Only accepted revisions live here. Rejected candidates and
-the decision log are in ``experiments/craft_recipe_iterations/README.md``, and
-their definitions are frozen in that folder's ``expA/code_snapshot*`` copies.
+reproducible by name. Only accepted revisions live here, plus provisional ones
+marked as such. Rejected candidates and the decision log are in
+``experiments/craft_recipe_iterations/README.md``, and their definitions are
+frozen in that folder's ``expA/code_snapshot*`` and ``it6/code_snapshot`` copies.
+
+A revision may also say how its checkpoints are used at detection time
+(``CRAFT_RECIPE_FUSION``, read with ``fusion_config``). Without an entry, a
+fine-tuned checkpoint replaces the base detector, as ``craft_recipe_1`` does.
+With ``enabled``, it is used for anchored detection (``fusion.py``): the base
+CRAFT still detects every page, and the fine-tuned model only deletes and adds
+nodes, with scales from the manuscript's layout geometry (character pitch),
+which training stores next to each checkpoint.
 """
 
 from __future__ import annotations
 
 from dataclasses import fields
 
+from .fusion import FusionConfig
 from .targets import TargetConfig
 from .train import RecipeConfig
 
@@ -38,9 +48,47 @@ CRAFT_RECIPE_REVISIONS: dict[str, dict] = {
     },
 }
 
+# The runtime recipe since 2026-11-14 (user decision). Iteration 6
+# (experiments/craft_recipe_iterations/it6/README.md):
+# - training: craft_recipe_1 plus "moves" (a deleted peak with an added node
+#   within half the peak window is one re-positioned detection, not a negative
+#   plus a positive; search name c6_move);
+# - detection: anchored with the fixed rules (CRAFT_RECIPE_FUSION below): the
+#   base CRAFT detects, the fine-tuned model only deletes base peaks its score
+#   rejects (<= the 0.4 peak threshold) and adds peaks a full peak window away
+#   from every base peak where the base score is <= 0.4.
+# Paired results (search name fuse_move; same GNN_k / OCR_k as the baseline run;
+# mean TextEdit over 1-3 pages, 3 CRAFT seeds): dense 0.2494 against 0.2620 for
+# craft_recipe_1 and 0.2517 without CRAFT fine-tuning; circular 0.3657 against
+# 0.3643; moderate, mahavakyartha and dvadasha tie within 0.001. Pooled over the
+# five manuscripts: -0.0007 / -0.0004 / +0.0002 TextEdit at 1 / 2 / 3 pages,
+# Page CER -0.0015 / -0.0019 / -0.0012. Its pre-registered rule (a) "no higher at
+# any depth" missed by 0.0002 at depth 3 (inside seed noise); the user adopted it
+# on 2026-11-14 for removing craft_recipe_1's dense_layout regression. The
+# geometry-aware rules and a phase-averaged editor were screened and gave no gain,
+# so they are off.
+CRAFT_RECIPE_REVISIONS["craft_recipe_2"] = {
+    **CRAFT_RECIPE_REVISIONS["craft_recipe_1"],
+    "target.move_radius_frac": 0.5,
+}
+
+# Detection-time settings per revision (FusionConfig fields). No entry: the
+# fine-tuned checkpoint replaces the base detector.
+CRAFT_RECIPE_FUSION: dict[str, dict] = {
+    "craft_recipe_2": {
+        "enabled": True,
+        "geometry": False,
+        "del_pitch": 1.5,
+        "add_pitch": 0.6,
+        "editor_tta_shift": 0,
+        "map_mode": "orig",
+    },
+}
+
 # The recipe the GUI's CRAFT active learning runs (override with the
-# CRAFT_RUNTIME_RECIPE_REVISION environment variable).
-RUNTIME_CRAFT_RECIPE = "craft_recipe_1"
+# CRAFT_RUNTIME_RECIPE_REVISION environment variable). craft_recipe_2 since
+# 2026-11-14 (user decision); craft_recipe_1 before.
+RUNTIME_CRAFT_RECIPE = "craft_recipe_2"
 
 
 def recipe_config(name: str) -> RecipeConfig:
@@ -54,3 +102,11 @@ def recipe_config(name: str) -> RecipeConfig:
         else:
             setattr(cfg, key, value)
     return cfg
+
+
+def fusion_config(name: str) -> FusionConfig:
+    """How checkpoints of recipe ``name`` are used at detection time; disabled
+    (the checkpoint replaces the base) for a recipe without a fusion entry."""
+    if name not in CRAFT_RECIPE_REVISIONS:
+        raise KeyError(f"unknown CRAFT recipe {name!r}; known: {sorted(CRAFT_RECIPE_REVISIONS)}")
+    return FusionConfig(**CRAFT_RECIPE_FUSION.get(name, {}))
