@@ -644,6 +644,19 @@ def get_existing_line_image_previews(manuscript, page, xml_path):
     return previews
 
 
+def _pair_dandas_in_text_content(text_content):
+    """A save payload's line texts in the ground-truth convention: each pair of
+    adjacent dandas (left to right) written as one double danda (``।।`` -> ``॥``)."""
+    from recognition.text_alphabet import pair_dandas
+
+    if not isinstance(text_content, dict):
+        return text_content
+    return {
+        line_id: (pair_dandas(value) if isinstance(value, str) else value)
+        for line_id, value in text_content.items()
+    }
+
+
 def update_page_text_content(xml_path, text_content=None, confidences=None):
     xml_path = Path(xml_path)
     if not xml_path.exists():
@@ -1879,7 +1892,9 @@ def save_correction(manuscript, page):
         data.get('textboxLabels'),
         len(nodes_data),
     )
-    text_content = data.get('textContent') 
+    # Ground-truth convention since 2026-11-14: a double danda is ॥; a typed ।। is
+    # paired on save (recognition/text_alphabet.py). Nothing else in the text changes.
+    text_content = _pair_dandas_in_text_content(data.get('textContent'))
     reading_direction_annotations = data.get('readingDirectionAnnotations') or []
     
     run_recognition = data.get('runRecognition', False)

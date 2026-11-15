@@ -17,6 +17,11 @@ from collections import defaultdict
 
 import numpy as np
 
+try:  # the ground truth writes ॥, the model's alphabet has only । (recognition/text_alphabet.py)
+    from .text_alphabet import to_model_alphabet
+except ImportError:  # pragma: no cover - script execution fallback
+    from text_alphabet import to_model_alphabet
+
 NEG = -1e30
 
 
@@ -71,7 +76,8 @@ class CtcCharLmDecoder:
         index = {c: i for i, c in enumerate(self.symbols)}
         self.group = np.array([0] + [index[c] for c in classes[1:]])
         self.alpha, self.beta, self.beam, self.prune = alpha, beta, beam, prune
-        self.lm = CharNgramModel(text_lines, order, len(self.symbols) - 1)
+        # the corrected text in the model's own alphabet, the one its outputs are written in
+        self.lm = CharNgramModel([to_model_alphabet(line) for line in text_lines], order, len(self.symbols) - 1)
 
     def _merge(self, logp: np.ndarray) -> np.ndarray:
         merged = np.zeros((logp.shape[0], len(self.symbols)))

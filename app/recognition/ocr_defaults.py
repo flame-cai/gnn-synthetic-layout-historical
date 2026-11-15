@@ -10,10 +10,12 @@ import torch.nn.functional as F
 try:
     from .dataset import AlignCollate, RawDataset
     from .model import Model
+    from .text_alphabet import from_model_alphabet
     from .utils import AttnLabelConverter, CTCLabelConverter
 except ImportError:  # pragma: no cover - script execution fallback
     from dataset import AlignCollate, RawDataset
     from model import Model
+    from text_alphabet import from_model_alphabet
     from utils import AttnLabelConverter, CTCLabelConverter
 
 
@@ -186,6 +188,8 @@ def run_line_image_inference_from_loaded_model(image_root: str | Path, model, co
                 _, preds_index = preds.max(2)
                 preds_str = converter.decode(preds_index, length_for_pred)
 
+            # the model writes a double danda as two dandas; the ground truth as ॥
+            preds_str = [from_model_alphabet(text) for text in preds_str]
             preds_prob = F.softmax(preds, dim=2)
             preds_max_prob, _ = preds_prob.max(dim=2)
 

@@ -1,0 +1,272 @@
+"""GPU queue for Experiment C fold jobs on a shared machine.
+
+    python experiments/downstream_ocr/scripts/expc_gpu_queue.py <queue_dir>
+
+``<queue_dir>/jobs.txt`` lists one job per line: ``<manuscript> <seed> <fold_id>``. It is
+re-read every poll: new lines are queued, unfinished jobs no longer listed are deferred (a
+running one finishes), and relisting a deferred job re-queues it.
+Rules (AGENTS.md and the GPU-sharing decisions of 2026-11-13):
+
+* a GPU is used only after no foreign compute process has been on it for
+  ``FREE_WINDOW`` seconds (foreign = command line without this repository's path:
+  other users, and other projects running as the same uid);
+* at most ``MAX_JOBS_PER_GPU`` of our jobs per GPU, a second one only while the
+  card's memory use stays under ``SECOND_JOB_MAX_USED_MB``;
+* our processes are never counted as foreign, other processes are never touched;
+* GPU state is logged every ``STATE_LOG_SECONDS``; a foreign process that appears
+  on a GPU we use is logged, and no further job starts there until it is gone.
+
+Code: jobs run from a frozen snapshot of the working tree, ``<queue_dir>/code`` (made by
+``expc_snapshot.py`` when the queue first starts, reused when it restarts), so edits made
+while the queue runs never reach its jobs. ``EXPC_SNAPSHOT=0`` runs from the live
+repository instead (logged as a warning).
+
+``<queue_dir>/config.json`` (optional, re-read every poll, so a running queue can be
+retuned without a restart) may set ``max_jobs_per_gpu`` and ``second_job_max_used_mb``;
+each change is logged. It overrides the environment variables.
+
+State: ``status.json`` (per job: queued / running / done / failed, GPU, pid, exit
+code, times), ``queue.log``, ``gpu_state.log``, one log per job under ``logs/``.
+The queue exits when every job is done or failed and writes ``FINISHED.json``;
+``FAILED_ANY`` is touched as soon as a job fails, so a watcher can react early.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+PY = "/home/kartik/.conda/envs/gnn_layout/bin/python"
+FREE_WINDOW = int(os.environ.get("EXPC_FREE_WINDOW", 600))
+MAX_JOBS_PER_GPU = int(os.environ.get("EXPC_MAX_JOBS_PER_GPU", 2))
+SECOND_JOB_MAX_USED_MB = int(os.environ.get("EXPC_SECOND_JOB_MAX_USED_MB", 20000))
+POLL_SECONDS = 60
+STATE_LOG_SECONDS = 600
+OURS = str(REPO)
+# absolute on the command line, so our jobs are recognisable; overridable (smoke runs)
+OUTPUT_ROOT = Path(os.environ.get("EXPC_OUTPUT_ROOT", REPO / "app" / "tests" / "logs" / "expC")).resolve()
+EXTRA_ARGS = os.environ.get("EXPC_EXTRA_ARGS", "").split()  # e.g. "--smoke --max-test-pages 2"
+# GPUs whose recent history is known to be free of foreign processes (e.g. from the previous
+# queue's gpu_state.log when restarting): waive the start-up window only if none is on them now
+KNOWN_FREE_GPUS = {int(x) for x in os.environ.get("EXPC_KNOWN_FREE_GPUS", "").replace(",", " ").split()}
+SNAPSHOT = os.environ.get("EXPC_SNAPSHOT", "1") != "0"
+
+
+def code_dir_for(qdir: Path, log) -> Path:
+    """The queue's frozen code snapshot (made once, reused on restart), or the live repo."""
+    if not SNAPSHOT:
+        log("WARNING: EXPC_SNAPSHOT=0, jobs run from the live repository (edits during the run reach them)")
+        return REPO
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import expc_snapshot
+
+    dest = qdir / "code"
+    if (dest / "SNAPSHOT.json").exists():
+        meta = json.loads((dest / "SNAPSHOT.json").read_text())
+        log(f"code: reusing snapshot {dest} (tree {meta['tree_sha256'][:16]}, made {meta['created_at']})")
+    else:
+        meta = expc_snapshot.make_snapshot(dest)
+        log(f"code: snapshot {dest}: {meta['copied_files']} files, tree {meta['tree_sha256'][:16]}, "
+            f"HEAD {meta['git_head'][:10]}, {len(meta['git_status'])} uncommitted paths")
+    return dest
+
+
+def sh(cmd: list[str]) -> str:
+    return subprocess.run(cmd, capture_output=True, text=True, check=False).stdout
+
+
+def _ancestors(pid: int, limit: int = 20) -> set[int]:
+    out = set()
+    for _ in range(limit):
+        try:
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        except OSError:
+            break
+        pid = int(fields[1])  # ppid
+        if pid <= 1:
+            break
+        out.add(pid)
+    return out
+
+
+def gpu_state(our_pids: set[int] = frozenset()) -> dict:
+    gpus = {}
+    for line in sh(["nvidia-smi", "--query-gpu=index,uuid,memory.used,utilization.gpu", "--format=csv,noheader,nounits"]).splitlines():
+        index, uuid, used, util = [x.strip() for x in line.split(",")]
+        gpus[uuid] = {"index": int(index), "used_mb": int(used), "util": int(util), "procs": []}
+    for line in sh(["nvidia-smi", "--query-compute-apps=gpu_uuid,pid,used_memory", "--format=csv,noheader,nounits"]).splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) != 3 or parts[0] not in gpus:
+            continue
+        pid = int(parts[1])
+        try:
+            args = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            args = ""
+        ours = OURS in args or pid in our_pids or bool(_ancestors(pid) & set(our_pids))
+        gpus[parts[0]]["procs"].append({"pid": pid, "mb": int(parts[2]) if parts[2].isdigit() else None,
+                                        "ours": ours, "args": args[:160]})
+    return {g["index"]: g for g in gpus.values()}
+
+
+def main() -> None:
+    qdir = Path(sys.argv[1]).resolve()
+    (qdir / "logs").mkdir(parents=True, exist_ok=True)
+    status_path = qdir / "status.json"
+    status = json.loads(status_path.read_text()) if status_path.exists() else {}
+    running: dict[str, subprocess.Popen] = {}
+    foreign_last_seen: dict[int, float] = {}
+    started_at = time.time()
+    last_state_log = 0.0
+
+    def log(message: str) -> None:
+        with (qdir / "queue.log").open("a") as handle:
+            handle.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}\n")
+
+    def save() -> None:
+        tmp = status_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(status, indent=1))
+        os.replace(tmp, status_path)
+
+    limits = {"max_jobs_per_gpu": MAX_JOBS_PER_GPU, "second_job_max_used_mb": SECOND_JOB_MAX_USED_MB}
+
+    def reload_limits() -> None:
+        path = qdir / "config.json"
+        if not path.exists():
+            return
+        try:
+            wanted = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            log(f"config.json unreadable, keeping {limits}: {exc}")
+            return
+        for name in limits:
+            if name in wanted and int(wanted[name]) != limits[name]:
+                log(f"config.json: {name} {limits[name]} -> {int(wanted[name])}")
+                limits[name] = int(wanted[name])
+
+    def sync_jobs(startup: bool) -> None:
+        """jobs.txt is the source of truth for what runs, re-read every poll: new lines are
+        queued, unfinished jobs it no longer lists are deferred (kept in status.json; one
+        already running is left to finish), and listing a deferred job again re-queues it."""
+        try:
+            lines = (qdir / "jobs.txt").read_text().splitlines()
+        except OSError as exc:
+            log(f"jobs.txt unreadable, keeping the current list: {exc}")
+            return
+        listed = {"|".join(line.split()) for line in lines if line.strip() and not line.startswith("#")}
+        changed = []
+        for line in lines:
+            key = "|".join(line.split())
+            if key in listed and key not in status:
+                status[key] = {"state": "queued"}
+                changed.append(f"{key} new")
+        for key, entry in status.items():
+            if key not in listed and (entry["state"] == "queued" or (startup and entry["state"] == "running")):
+                entry["state"] = "deferred"
+                changed.append(f"{key} deferred")
+            elif key in listed and entry["state"] == "deferred":
+                entry["state"] = "queued"
+                changed.append(f"{key} queued")
+        if changed and not startup:
+            log(f"jobs.txt: {len(changed)} change(s): {changed[:6]}{' ...' if len(changed) > 6 else ''}")
+            save()
+
+    code_dir = code_dir_for(qdir, log)
+    sync_jobs(startup=True)
+    for key, entry in status.items():  # a restarted queue re-runs what was running
+        if entry["state"] == "running":
+            entry["state"] = "queued"
+    save()
+    reload_limits()
+    log(f"start: {sum(e['state'] == 'queued' for e in status.values())} queued, "
+        f"{sum(e['state'] == 'deferred' for e in status.values())} deferred (not in jobs.txt); FREE_WINDOW={FREE_WINDOW}s; "
+        f"limits {limits}; output root {OUTPUT_ROOT}; extra args {EXTRA_ARGS}")
+    while True:
+        reload_limits()
+        sync_jobs(startup=False)
+        now = time.time()
+        gpus = gpu_state({proc.pid for proc in running.values()})
+        for index, gpu in gpus.items():
+            if any(not p["ours"] for p in gpu["procs"]):
+                foreign_last_seen[index] = now
+            elif index not in foreign_last_seen:
+                if index in KNOWN_FREE_GPUS:  # history checked by hand before this restart
+                    foreign_last_seen[index] = started_at - FREE_WINDOW
+                    log(f"GPU {index}: no foreign process now and listed in EXPC_KNOWN_FREE_GPUS; free window waived")
+                else:
+                    foreign_last_seen[index] = started_at  # unknown history: wait a full window from start
+        if now - last_state_log >= STATE_LOG_SECONDS:
+            with (qdir / "gpu_state.log").open("a") as handle:
+                handle.write(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "gpus": gpus}) + "\n")
+            last_state_log = now
+        # reap finished jobs
+        for key, proc in list(running.items()):
+            code = proc.poll()
+            if code is None:
+                continue
+            entry = status[key]
+            entry.update({"state": "done" if code == 0 else "failed", "exit_code": code, "finished": time.strftime("%Y-%m-%d %H:%M:%S")})
+            log(f"{key}: {entry['state']} (exit {code}) on GPU {entry['gpu']}")
+            if code != 0:
+                (qdir / "FAILED_ANY").touch()
+            del running[key]
+            save()
+        # foreign process on a GPU where we run: log it (never touch it)
+        for index, gpu in gpus.items():
+            ours_here = [k for k, e in status.items() if e.get("state") == "running" and e.get("gpu") == index]
+            foreign = [p for p in gpu["procs"] if not p["ours"]]
+            if ours_here and foreign:
+                log(f"warning: foreign process on GPU {index} beside our {len(ours_here)} job(s): {[p['args'][:60] for p in foreign]}")
+        queued = [k for k, e in status.items() if e["state"] == "queued"]
+        if not queued and not running:
+            _finish(qdir, status, log)
+            return
+        for index in sorted(gpus):
+            if not queued:
+                break
+            gpu = gpus[index]
+            free_for = now - foreign_last_seen.get(index, started_at)
+            # our jobs on this card: this queue's, or more if another of our queues runs there too
+            ours_here = max(sum(1 for e in status.values() if e.get("state") == "running" and e.get("gpu") == index),
+                            sum(1 for p in gpu["procs"] if p["ours"]))
+            if free_for < FREE_WINDOW or ours_here >= limits["max_jobs_per_gpu"]:
+                continue
+            if ours_here == 0 and gpu["util"] > 10:
+                continue  # busy with something nvidia-smi did not list
+            if ours_here >= 1 and gpu["used_mb"] > limits["second_job_max_used_mb"]:
+                continue
+            key = queued.pop(0)
+            manuscript, seed, fold = key.split("|")
+            job_log = qdir / "logs" / f"{manuscript}__seed{seed}__{fold}.log"
+            env = {**os.environ, "CUDA_VISIBLE_DEVICES": str(index), "OMP_NUM_THREADS": "8", "MKL_NUM_THREADS": "8",
+                   "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
+            cmd = [PY, "-u", "-m", "experiments.downstream_ocr.experiment_c", "--manuscript", manuscript,
+                   "--seed", seed, "--fold-id", fold, "--output-root", str(OUTPUT_ROOT), *EXTRA_ARGS]
+            handle = job_log.open("a")
+            handle.write(f"STARTED {time.strftime('%Y-%m-%d %H:%M:%S')} GPU {index}: {' '.join(cmd)}\n")
+            handle.flush()
+            running[key] = subprocess.Popen(cmd, cwd=code_dir, env=env, stdout=handle, stderr=subprocess.STDOUT)
+            status[key].update({"state": "running", "gpu": index, "pid": running[key].pid,
+                                "started": time.strftime("%Y-%m-%d %H:%M:%S"), "log": str(job_log)})
+            log(f"{key}: started on GPU {index} (pid {running[key].pid}; GPU had {gpu['used_mb']} MB used, {ours_here} job(s) of ours)")
+            save()
+            time.sleep(90)  # let it allocate before judging the card's memory again
+            gpus = gpu_state({proc.pid for proc in running.values()})
+        time.sleep(POLL_SECONDS)
+
+
+def _finish(qdir: Path, status: dict, log) -> None:
+    done = sum(e["state"] == "done" for e in status.values())
+    failed = [k for k, e in status.items() if e["state"] == "failed"]
+    deferred = sum(e["state"] == "deferred" for e in status.values())
+    (qdir / "FINISHED.json").write_text(json.dumps({"done": done, "failed": failed, "deferred": deferred,
+                                                    "at": time.strftime("%Y-%m-%d %H:%M:%S")}, indent=1))
+    log(f"finished: {done} done, {len(failed)} failed, {deferred} deferred")
+
+
+if __name__ == "__main__":
+    main()

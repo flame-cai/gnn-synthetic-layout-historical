@@ -527,6 +527,25 @@ with spaces, while the language model of a manuscript written without them keeps
 spaces rare. Until 2026-11-13 both decoders dropped every space, and users had to
 type them back in Read Mode.
 
+**Double danda (since 2026-11-14, user decision).** The ground truth writes a double
+danda as `॥` (U+0965), a single one as `।` (U+0964); odd runs pair from the left
+(`।।।` is `॥।`). The OCR character set has no `॥`, and the training loader deletes
+characters outside the set, so `recognition/text_alphabet.py` maps between the two:
+training labels (`LmdbDataset`) and the decoder's language-model text
+(`CtcCharLmDecoder`) see `॥` as `।।`; every prediction (`ocr_defaults`
+inference, the GUI's `process_page_xml`) has its danda pairs written back as `॥`.
+A Read Mode save pairs any typed `।।` into `॥` (`_pair_dandas_in_text_content` in
+`app.py`); nothing else in the text, spaces included, is changed on save.
+`scripts/apply_text_conventions.py` (rules `pair_double_dandas`, `zero_width_joiner`)
+and `scripts/check_manuscript_hygiene.py` follow the same convention. The ground truth
+of the five paper manuscripts, `vadakautuhala` and the four `newar_*` manuscripts was
+converted on 2026-11-14 (backup: `/mnt/ssd/kartik/gt_backups/20261114_pre_double_danda/`;
+log: `app/scripts/work/text_conventions_20261114T071135Z/applied.json`), which also
+removed its zero-width joiners (ZWNJ/ZWJ, which the OCR cannot write). The Newa-script
+copies, `dataset_release/` and the `craft_ft*` test manuscripts were not changed.
+Metric definitions did not change, but scores computed before and after the conversion
+are not comparable (a `॥` is one character where `।।` was two).
+
 The app is manuscript-aware. Local OCR inference loads the current manuscript
 checkpoint from the manuscript OCR registry instead of assuming one global
 active model forever. If no manuscript-local active checkpoint exists, the app

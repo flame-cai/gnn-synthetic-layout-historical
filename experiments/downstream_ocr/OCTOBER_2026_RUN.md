@@ -348,6 +348,12 @@ manuscripts, `--max-retries 3`, `--timeout-seconds 600`:
        recipes would no longer be comparable with past ones. It would also reverse the
        2026-09-26 convention (`।।`, never `॥`) that the OCR training labels follow.
    - Details: `experiments/craft_recipe_iterations/expA/SPACES_RERUN.md`, caveat 3.
+   - **Resolved 2026-11-14 (user decision), after this run.** The ground truth itself was
+     converted to `॥` (and its zero-width joiners removed); the OCR keeps learning `।।`
+     through `app/recognition/text_alphabet.py` (`PRODUCTION.md`, "Double danda"). The VLM
+     normalization was dropped. Every number in this document and in `results/oct2026*/`
+     was scored on the old `।।` ground truth and is not comparable with runs after the
+     conversion (Experiment C, `experiments/downstream_ocr/EXPERIMENT_C.md`).
 2. `scripts/make_ablation_tables.py` and `scripts/make_figures.py` hard-code the July
    run roots, manuscript ids and depths 0-3. Add an October run set (roots, the five
    manuscripts, layout groups, depth list), keeping July as the default so the published

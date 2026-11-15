@@ -23,6 +23,7 @@ try:
         should_auto_orient_from_predictions,
     )
     from .dataset import AlignCollate
+    from .text_alphabet import from_model_alphabet
     from .line_segmentation.ocr_crops import (
         crop_line_record_for_ocr,
         default_line_segmentation_metadata_path,
@@ -40,6 +41,7 @@ except ImportError:  # pragma: no cover - script execution fallback
         should_auto_orient_from_predictions,
     )
     from dataset import AlignCollate
+    from text_alphabet import from_model_alphabet
     from line_segmentation.ocr_crops import (
         crop_line_record_for_ocr,
         default_line_segmentation_metadata_path,
@@ -314,6 +316,8 @@ def process_page_xml(
                     _, preds_index = preds.max(2)
                     # decode reads indices one at a time; on a GPU tensor each read waits for the GPU.
                     preds_str = converter.decode(preds_index.cpu(), preds_size)
+                # the model writes a double danda as two dandas; the ground truth as ॥
+                preds_str = [from_model_alphabet(text) for text in preds_str]
 
                 for index, pred_text in enumerate(preds_str):
                     group_id, transform = metadata_list[index]

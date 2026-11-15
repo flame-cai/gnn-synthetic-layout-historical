@@ -16,6 +16,11 @@ from torch.utils.data import Dataset, ConcatDataset, Subset
 from itertools import accumulate as _accumulate
 import torchvision.transforms as transforms
 
+try:  # the ground truth writes ॥, the model's alphabet has only । (recognition/text_alphabet.py)
+    from .text_alphabet import to_model_alphabet
+except ImportError:  # pragma: no cover - script execution fallback
+    from text_alphabet import to_model_alphabet
+
 
 SUPPORTED_WIDTH_POLICIES = {"global_2000_pad", "batch_max_pad"}
 MIN_CTC_PADDED_WIDTH = 32
@@ -238,7 +243,7 @@ class LmdbDataset(Dataset):
                 for index in range(self.nSamples):
                     index += 1  # lmdb starts with 1
                     label_key = 'label-%09d'.encode() % index
-                    label = txn.get(label_key).decode('utf-8')
+                    label = to_model_alphabet(txn.get(label_key).decode('utf-8'))
 
                     if len(label) > self.opt.batch_max_length:
                         # print(f'The length of the label is longer than max_length: length
@@ -264,7 +269,7 @@ class LmdbDataset(Dataset):
 
         with self.env.begin(write=False) as txn:
             label_key = 'label-%09d'.encode() % index
-            label = txn.get(label_key).decode('utf-8')
+            label = to_model_alphabet(txn.get(label_key).decode('utf-8'))
             img_key = 'image-%09d'.encode() % index
             imgbuf = txn.get(img_key)
 

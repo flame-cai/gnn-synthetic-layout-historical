@@ -1,8 +1,12 @@
 """Apply the project's Devanagari text conventions to the ground truth of existing manuscripts.
 
-Replacements (character for character, nothing else in a line changes):
+Replacements (character for character, nothing else in a line changes; spaces are never
+touched):
 
-  |   ASCII pipe typed as a danda      -> ।  (U+0964), so || -> ।। and |।। -> ।।।
+  |   ASCII pipe typed as a danda      -> ।  (U+0964)
+  ZWNJ ZWJ zero-width joiners          -> deleted (U+200C, U+200D; the OCR cannot write them)
+  ।।  two adjacent dandas              -> ॥  (U+0965), paired from the left: ।।। -> ॥।,
+                                          ।।।। -> ॥॥ (convention since 2026-11-14; || -> ॥)
   S s Latin letter typed as avagraha   -> ऽ  (U+093D), only directly after a Devanagari
                                           character and not inside a Latin word
   x   lowercase form of the X marker   -> X, only in a line with Devanagari and not
@@ -22,7 +26,10 @@ Everything touched is backed up first under app/scripts/work/text_conventions_<t
 with a log of every replacement (applied.json). To undo: copy the backed-up files
 back and delete the revision folders the log lists as created.
 
+    python scripts/apply_text_conventions.py --dry-run --include circular_layout
     python scripts/apply_text_conventions.py --exclude-prefix newar_ --exclude my_manuscript_testing
+
+--dry-run plans and prints the replacements per manuscript and rule, and writes nothing.
 """
 from __future__ import annotations
 
@@ -42,9 +49,12 @@ from text_recovery import extract_page_xml_lines  # noqa: E402
 
 DANDA = "।"
 AVAGRAHA = "ऽ"
+DOUBLE_DANDA = "॥"
 DEVANAGARI = r"ऀ-ॿ"
 RULES = [
     ("pipe_to_danda", re.compile(r"\|"), DANDA),
+    ("zero_width_joiner", re.compile("[\u200c\u200d]"), ""),
+    ("pair_double_dandas", re.compile(DANDA + DANDA), DOUBLE_DANDA),
     ("latin_s_to_avagraha", re.compile(rf"(?<=[{DEVANAGARI}])[Ss](?![A-Za-z])"), AVAGRAHA),
     ("lowercase_x_marker", re.compile(r"(?<![A-Za-z])x(?![A-Za-z])"), "X"),
 ]
@@ -116,7 +126,14 @@ def main() -> None:
     parser.add_argument("--root", type=Path, default=APP_ROOT / "input_manuscripts")
     parser.add_argument("--exclude-prefix", action="append", default=[])
     parser.add_argument("--exclude", action="append", default=[])
+    parser.add_argument("--include", action="append", default=[],
+                        help="only these manuscripts (repeatable); default: every manuscript under --root")
+    parser.add_argument("--dry-run", action="store_true", help="plan and print, write nothing")
+    parser.add_argument("--rule", action="append", default=[], choices=[name for name, _, _ in RULES],
+                        help="apply only these rules (repeatable); default: all")
     args = parser.parse_args()
+    if args.rule:
+        RULES[:] = [rule for rule in RULES if rule[0] in args.rule]
     root = args.root.resolve()
 
     os.chdir(APP_ROOT)  # app.py resolves its OCR checkpoint relative to app/
@@ -130,6 +147,8 @@ def main() -> None:
     plan, skipped = [], []
     for manuscript_root in sorted(p for p in root.iterdir() if p.is_dir()):
         if manuscript_root.name in args.exclude or any(manuscript_root.name.startswith(x) for x in args.exclude_prefix):
+            continue
+        if args.include and manuscript_root.name not in args.include:
             continue
         commits = committed_revisions(manuscript_root)
         for xml_path in sorted((manuscript_root / "layout_analysis_output" / "page-xml-format").glob("*.xml")):
@@ -152,6 +171,21 @@ def main() -> None:
                     skipped.append(f"{manuscript_root.name}/{page_id}: text differs from its last commit")
                     continue
             plan.append(item)
+
+    if args.dry_run:
+        totals: dict[str, dict[str, int]] = {}
+        for item in plan:
+            per = totals.setdefault(item["manuscript_root"].name, {"pages": 0, "commit_pages": 0})
+            per["pages"] += 1
+            per["commit_pages"] += 1 if item["commit"] else 0
+            for change in item["changes"].values():
+                for replacement in change["replacements"]:
+                    per[replacement["rule"]] = per.get(replacement["rule"], 0) + 1
+        for manuscript, per in sorted(totals.items()):
+            print(f"DRY-RUN {manuscript}: {per}")
+        for line in skipped:
+            print("WOULD SKIP", line)
+        return
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup_dir = APP_ROOT / "scripts" / "work" / f"text_conventions_{stamp}"

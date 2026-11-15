@@ -15,6 +15,7 @@ from PIL import Image
 from dataset import AlignCollate
 from model import Model
 from utils import CTCLabelConverter
+from text_alphabet import from_model_alphabet  # the model writes ॥ as ।।
 import skimage.io as io
 
 # Setup Logging
@@ -285,7 +286,7 @@ def process_page_xml(xml_path, image_root_dirs, model, converter, config, device
                 # Decode
                 preds_size = torch.IntTensor([preds.size(1)] * batch_size)
                 _, preds_index = preds.max(2)
-                preds_str = converter.decode(preds_index, preds_size)
+                preds_str = [from_model_alphabet(text) for text in converter.decode(preds_index, preds_size)]
 
                 # Update XML Objects in memory
                 for i, pred_text in enumerate(preds_str):

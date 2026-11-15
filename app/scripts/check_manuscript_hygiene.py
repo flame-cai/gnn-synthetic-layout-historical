@@ -7,7 +7,7 @@ Per page it reports:
               last ground-truth commit (edited or recovered but never committed)
   ocr         committed lines still identical to the OCR reading of the current
               layout (possibly never corrected)
-  text        empty lines on transcribed pages, ॥ instead of ।।, ASCII | or Latin
+  text        empty lines on transcribed pages, ।। instead of ॥, ASCII | or Latin
               letters, characters the OCR model cannot learn, non-NFC text,
               invisible characters, stray whitespace, a line repeated on the page
   recovery    text-recovery backups whose prompt is still unanswered
@@ -42,7 +42,8 @@ def _ocr_charset() -> set[str]:
 
 
 CHARSET = _ocr_charset()
-DOUBLE_DANDA = "॥"
+DOUBLE_DANDA = "॥"  # the convention since 2026-11-14; the OCR learns it as ।। (recognition/text_alphabet.py)
+UNPAIRED_DOUBLE = "।।"
 INVISIBLE = {"​": "ZWSP", "‌": "ZWNJ", "‍": "ZWJ", "﻿": "BOM", " ": "NBSP", "­": "SHY"}
 LATIN = re.compile(r"[A-Za-z]")
 DEVANAGARI = re.compile(r"[ऀ-ॿ]")
@@ -131,15 +132,17 @@ def check_page(manuscript_root: Path, page: str, registry: dict, workflow_for) -
         if empty:
             issues.append(f"text: {len(empty)} line(s) without text {empty}")
     all_text = "".join(texts.values())
-    if DOUBLE_DANDA in all_text:
-        issues.append(f"text: {all_text.count(DOUBLE_DANDA)} × ॥ (convention is ।।)")
+    unpaired = sum(texts[i].count(UNPAIRED_DOUBLE) for i in ids)  # per line: no pairs across lines
+    if unpaired:
+        issues.append(f"text: {unpaired} × ।। (convention is ॥ since 2026-11-14)")
     if "|" in all_text:
         issues.append(f"text: {all_text.count('|')} × ASCII | (danda typed as a pipe?)")
     latin = [i for i in with_text if LATIN.search(texts[i]) and DEVANAGARI.search(texts[i])]
     if latin:
         issues.append(f"text: Latin letters inside Devanagari lines {latin}: "
                       + "; ".join(repr(texts[i][:40]) for i in latin[:3]))
-    outside = Counter(ch for ch in all_text if ch not in CHARSET and not ch.isspace() and ch not in INVISIBLE)
+    outside = Counter(ch for ch in all_text if ch not in CHARSET and ch != DOUBLE_DANDA
+                      and not ch.isspace() and ch not in INVISIBLE)
     if outside:
         issues.append("text: characters the OCR model cannot learn: "
                       + ", ".join(f"{ch!r} U+{ord(ch):04X} ×{n}" for ch, n in outside.most_common()))

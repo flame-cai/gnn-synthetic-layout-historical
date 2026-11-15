@@ -1,9 +1,11 @@
 TOOL IMPROVEMENTS NOTES
+- Gemini prompt - don't add spaces!
 - Workflow
     - read GDL chapter
     - make synthetic manuscript data
     - use the research harness to improve.
     - repeat.
+- GNN finetuning augmentation jitter was not working? as it was based on node size? we can base it on median page spacing instead...
 - vadakautuhala is actually a reviewed layout, it just not showing.
 - near by node neighbours learn faster than far away node neighbours...(for craft finetuning..)
 - JIT is awesome and a good invariant and  abstraction, but if CRAFT, GNN finetuning are disable, we can pre-infer the next few pages for good inference.
@@ -29,7 +31,10 @@ Focus on the below points. You have all day to brainstorm, test, filter, investi
 - while finetuning CRAFT can we do some data augmentation? I noticed that rotating an image makes CRAFT fail on some characters which it had previously learnt to detect. It is also not Translation equivariant.
 - can we do some form of domain adaptation, where we use correctly predicted nodes by CRAFT from Text-lines which have _not_ received any manual user edits, to adapt the CRAFT model to the target manuscript? (but don't consider weak supervision finetuning right now). Maybe a mix of already correct, and user corrected nodes can do good..
 - please check if any hyperparameters can be tuned better so that we get a better curve in Experiment A. The Gaussian label mean vector and covariance matric, spacing between gaussians, (this might connect to using correctly predicted characters by CRAFT for finetuning). These are important because the downstream text-line image cropping relies heavily on CRAFT outputs (and also relies on ink based heuristics - which are also very important)
-- Right now, when OCR model is being finetuned on page 3, it is training on the original text-line image crops of that page (derived from the original pretrained CRAFT heatmap + ink heuristics. These text-line crops are NOT derived from the 2 page finetuned CRAFT and GNN right? So this is something we should be considering). What could happen when doing on test set of that fold is that: 3 page finetuned CRAFT can crop text-line images in such a way that causes a distribution drift from the text-line image crops the OCR model has seen. So in some sense the CRAFT, GNN and OCR are being finetuned independently, and not in "harmony" - whatever that could mean. Similarly, the finetuned CRAFT can also throw off the GNN from the distribution it is used to? How can this problem be handled properly? I guess the heirarchy of dependence is: CRAFT->GNN->OCR model, with the OCR model being the most downstream one.
+
+Can you please investigate the LLM+verfier experiment harness regarding the following issue? Suggest me how we might handle this going ahead. Ask me for clarifications if required.
+
+Right now, when OCR model is being finetuned on page 3, it is training on the original text-line image crops of that page (derived from the original pretrained CRAFT heatmap + ink heuristics. These text-line crops are NOT derived from the 2 page finetuned CRAFT and GNN right? So this is something we should be considering). What could happen when doing on test set of that fold is that: 3 page finetuned CRAFT can crop text-line images in such a way that causes a distribution drift from the text-line image crops the OCR model has seen. So in some sense the CRAFT, GNN and OCR are being finetuned independently, and not in "harmony" - whatever that could mean. Similarly, the finetuned CRAFT can also throw off the GNN from the distribution it is used to? How can this problem be handled properly? I guess the heirarchy of dependence is: CRAFT->GNN->OCR model, with the OCR model being the most downstream one.
 
 
 Please study the architecture of CRAFT and understand it well. 
