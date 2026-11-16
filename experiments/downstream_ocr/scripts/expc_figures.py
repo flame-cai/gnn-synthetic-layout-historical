@@ -34,6 +34,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
+from matplotlib.ticker import MaxNLocator  # noqa: E402
 
 GROUPS = [
     ("dvadasha_mahavakyartha_vicara", "Dvadasha Mahavakyartha\nVicara"),
@@ -152,7 +153,7 @@ CONTRASTS = [  # (csv name, display, natural-null groups)
     ("CRAFT ft, OCR on", "CRAFT fine-tuning, OCR also fine-tuned:  CO − O", {"dvadasha_mahavakyartha_vicara"}),
     ("GNN ft, OCR on", "GNN fine-tuning, OCR also fine-tuned:  GO − O", set()),
     ("GNN ft, CRAFT+OCR on", "GNN fine-tuning, CRAFT and OCR also fine-tuned:  CGO − CO", set()),
-    ("interaction (CGO-GO)-(CO-O)", "CRAFT x GNN interaction:  (CGO − GO) − (CO − O)", set()),
+    ("interaction (CGO-GO)-(CO-O)", "CRAFT x GNN interaction:  (CGO − GO) − (CO − O)", {"dvadasha_mahavakyartha_vicara"}),
     ("perfect GNN vs ft GNN (CO)", "Remaining GNN gap:  CGO − perfect GNN (CO)", set()),
     ("perfect nodes add (CO)", "Remaining node gap:  perfect GNN (CO) − human layout (CO)", set()),
 ]
@@ -169,11 +170,17 @@ CONTRASTS_2X2 = [  # coupling 2x2 and re-cut mechanism (expc_aggregate.py --desi
      {"dvadasha_mahavakyartha_vicara"}),
     ("interaction re-cut x test-crop heatmap", "Matching:  (CGO_recut − CGO_indep) − (CGO_recut_basecut − CGO_indep_basecut)",
      {"dvadasha_mahavakyartha_vicara"}),
-    ("CRAFT ft, A's training", "CRAFT fine-tuning, A's training:  CGO_indep − GO", set()),
-    ("CRAFT ft, C's training", "CRAFT fine-tuning, C's training:  CGO − GO", set()),
+    ("CRAFT ft, A's training", "CRAFT fine-tuning, A's training:  CGO_indep − GO", {"dvadasha_mahavakyartha_vicara"}),
+    ("CRAFT ft, C's training", "CRAFT fine-tuning, C's training:  CGO − GO", {"dvadasha_mahavakyartha_vicara"}),
 ]
 NULL_NOTE_2X2 = ("\u2020 natural null: CRAFT made no edits on 4 of 5 Dvadasha folds, so coupled and uncoupled models "
                  "trained on identical data (pixel-identical crops, identical graphs); the difference is GPU nondeterminism.")
+# Revision 2 (--design full): CRAFT trains only after a page with node edits (the GUI's gate).
+# No training page of Dvadasha folds 1-4 has one (fold 5: one page), nor of mahavakyartha fold 3.
+NULL_NOTE_R2 = ("† natural null: on 4 of 5 Dvadasha folds no training page has a node edit, so CRAFT never "
+                "trains and both OCR models train on identical crops; the difference is GPU nondeterminism.")
+NULL_NOTE_2X2_R2 = ("† natural null: on 4 of 5 Dvadasha folds no training page has a node edit, so CRAFT never trains "
+                    "and coupled and uncoupled models train on identical data; the difference is GPU nondeterminism.")
 
 
 def contrasts_figure(path: Path, out: Path, depth: int = 3, contrasts=CONTRASTS, stem: str = "expC_contrasts",
@@ -187,6 +194,7 @@ def contrasts_figure(path: Path, out: Path, depth: int = 3, contrasts=CONTRASTS,
             _axes_style(ax)
             ax.grid(axis="y", visible=False)
             ax.grid(axis="x", color=GRID, linewidth=0.5)
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=5))  # avoid overlapping tick labels on narrow panels
             ax.axvline(0, color=INK_2, linewidth=0.7, zorder=1)
             for y, (group, _) in zip(ypos, GROUPS):
                 r = rows[(group, name)]
@@ -279,14 +287,15 @@ def main() -> None:
     out = args.out or args.aggregate
     out.mkdir(parents=True, exist_ok=True)
     plt.rcParams.update({"font.family": "DejaVu Sans", "pdf.fonttype": 42})
+    revision_2 = args.design == "full"
     if args.design in ("coupling_2x2", "full"):
         contrasts_figure(args.aggregate / "contrasts.csv", out, contrasts=CONTRASTS_2X2, stem="expC_2x2_contrasts",
-                         title="Experiment C coupling 2x2", note=NULL_NOTE_2X2)
+                         title="Experiment C coupling 2x2", note=NULL_NOTE_2X2_R2 if revision_2 else NULL_NOTE_2X2)
     if args.design == "coupling_2x2":
         return
     cells = load_cells(args.aggregate / "cells.csv")
     curves_figure(cells, out)
-    contrasts_figure(args.aggregate / "contrasts.csv", out)
+    contrasts_figure(args.aggregate / "contrasts.csv", out, note=NULL_NOTE_R2 if revision_2 else NULL_NOTE)
     for metric, mlabel in METRICS:
         all_cells_figure(cells, out, metric, mlabel)
 

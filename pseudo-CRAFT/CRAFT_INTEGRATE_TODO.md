@@ -31,6 +31,17 @@ Focus on the below points. You have all day to brainstorm, test, filter, investi
 - while finetuning CRAFT can we do some data augmentation? I noticed that rotating an image makes CRAFT fail on some characters which it had previously learnt to detect. It is also not Translation equivariant.
 - can we do some form of domain adaptation, where we use correctly predicted nodes by CRAFT from Text-lines which have _not_ received any manual user edits, to adapt the CRAFT model to the target manuscript? (but don't consider weak supervision finetuning right now). Maybe a mix of already correct, and user corrected nodes can do good..
 - please check if any hyperparameters can be tuned better so that we get a better curve in Experiment A. The Gaussian label mean vector and covariance matric, spacing between gaussians, (this might connect to using correctly predicted characters by CRAFT for finetuning). These are important because the downstream text-line image cropping relies heavily on CRAFT outputs (and also relies on ink based heuristics - which are also very important)
+- the text-line cropping and unwrapping algorithm (which uses the CRAFT heatmap and the GNN predicions, and ink based binarization heuristics) can be made to have higher recall and less precision in the following sense: right now the algorithm crops mantras and diacritics probably coming from adjacent text-lines from above or below using a heuristic algorithm. This heuristic cropping is especially has higher precision when a text-line is also getting unwrapped. So perhaps we can loosen the cropping and make it have "high recall" i.e all the ink from the current text-line is present, but ink from adjacent text-line can also be present, instead of it having "high precision" i.e what ever is cropped contains ink from the current text-line, but ink from the current text-line can also be left out from the crop along with ink from the adjacent textline. With this ablation, I am hope that CGO-GO difference in larger in experiment C harness than experiment A harness for manuscript circular layout - due to compounding effects we might get due to recutting and resyncing based on heatmap predictions by finetuned craft.
+
+
+
+
+
+
+
+
+
+
 
 Can you please investigate the LLM+verfier experiment harness regarding the following issue? Suggest me how we might handle this going ahead. Ask me for clarifications if required.
 

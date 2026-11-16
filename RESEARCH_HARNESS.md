@@ -18,6 +18,12 @@ The harness is currently used for two parts of the pipeline:
 - local OCR model fine-tuning hyperparameters
 - text-line segmentation strategy and OCR crop preparation
 
+Experiment C (`experiments/downstream_ocr/EXPERIMENT_C.md`) is being prepared as the
+whole-pipeline verifier for CRAFT, GNN, OCR and cropping recipes. It replays the GUI's
+manuscript-local fine-tuning of all three models. Its section "For each new recipe
+iteration" is the runbook: pre-registration, run, checks, the three report tables, the
+decision log, and what is still to be built or decided before the first iteration.
+
 The same pattern can be reused for other pipeline stages if the stage boundary,
 metrics, source-of-truth config, and promotion workflow are made explicit first.
 

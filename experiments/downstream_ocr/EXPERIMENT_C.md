@@ -1,15 +1,470 @@
 # Experiment C: CRAFT, GNN and OCR fine-tuned in step
 
-Status: **specification written 2026-11-14, before any Experiment C result.** Pilot (seed
-1111, fold 1, five manuscripts) first, then the remaining seeds and folds. Do not edit the
-specification after results are read; record deviations in the [Run record](#run-record).
+**Status (2026-11-16).** Revision 2 is finished (75/75 folds) and is the **incumbent baseline**
+for recipe iterations: CRAFT `craft_recipe_2`, the canonical GNN recipe, OCR
+`improved_recipe_6` and production cropping (`app/tests/logs/expC_r2/`). Experiment C is to
+become the verifier of the LLM + verifier harness (`RESEARCH_HARNESS.md`).
+[For each new recipe iteration](#for-each-new-recipe-iteration) says what every iteration has
+to do, and opens with what is still missing before the first one.
 
-Code: `experiments/downstream_ocr/experiment_c.py` (one job = one manuscript, seed and
-fold), GPU queue `experiments/downstream_ocr/scripts/expc_gpu_queue.py`, unit tests
-`experiments/downstream_ocr/tests/test_experiment_c.py` and
-`app/tests/test_text_alphabet_unit.py`. Outputs: `app/tests/logs/expC/<manuscript>/seed_<s>/<fold>/`.
+Code (under `experiments/downstream_ocr/`): `experiment_c.py` (one job = one manuscript, seed
+and fold); `scripts/expc_gpu_queue.py` (GPU queue); `scripts/expc_snapshot.py` (frozen code
+snapshot); `scripts/expc_checks.py` (checks); `scripts/expc_aggregate.py` (tables and
+contrasts); `scripts/expc_figures.py` (figures). Unit tests: `tests/test_experiment_c.py` and
+`app/tests/test_text_alphabet_unit.py`. Outputs: `app/tests/logs/<root>/<manuscript>/seed_<s>/<fold>/`.
 
-## Why
+Contents:
+1. [What Experiment C measures](#what-experiment-c-measures)
+2. [For each new recipe iteration](#for-each-new-recipe-iteration): the runbook, the
+   compounding questions and the decision log
+3. [Current baseline: results of revision 2](#current-baseline-results-of-revision-2)
+4. [Caveats, open decisions and verifier readiness](#caveats-open-decisions-and-verifier-readiness)
+5. [Specification](#specification), fixed 2026-11-14, before any result
+6. [Record](#record): the revision-2 audit and run, the coupling 2×2, and revision 1's results
+   and run
+
+## What Experiment C measures
+
+The GUI fine-tunes three models while an annotator corrects a manuscript page by page: CRAFT
+(characters), the GNN (text lines) and the OCR. Experiment C replays this. After k = 1, 2 or 3
+corrected pages (depth k; depth 3 is primary), it reads held-out test pages and scores them
+against the ground-truth transcriptions, on TextEdit and Page CER only. It covers 5
+manuscripts × 5 folds × 3 seeds.
+
+Per fold and seed it trains:
+- **CRAFT_k**, gated as in the GUI: it trains only after a page with node edits;
+- two **GNN** ladders:
+  - *unsynced*: trained on the human-corrected graphs;
+  - *synced*: trained on the human line labels moved onto CRAFT_k's detection of the
+    training pages;
+- two **OCR** ladders:
+  - *base-crop*: trained on the human baselines cut on the base CRAFT heatmap;
+  - *re-cut*: trained on the same baselines cut on CRAFT_k's heatmap.
+
+A cell picks one detection, one GNN and one OCR. These are the cells an iteration reads most:
+
+| Cell | Test-page detection | GNN | OCR | Stands for |
+| --- | --- | --- | --- | --- |
+| GO | base CRAFT | unsynced | base-crop | CRAFT not fine-tuned |
+| CGO | CRAFT_k | synced | re-cut | all three fine-tuned with **C's training**: GNN and OCR trained on CRAFT_k's outputs |
+| CGO_indep | CRAFT_k | unsynced | base-crop | all three fine-tuned with **A's training**: the same GNN and OCR checkpoints as GO |
+| CGO_indep_basecut | CRAFT_k's nodes, crops cut on the base heatmap | unsynced | base-crop | CGO_indep with the test crops cut on the base map |
+| perfect GNN CO, human CO | CRAFT_k | ground-truth lines | re-cut | upper bounds for the layout |
+
+The full design has 66 cells per fold ([Design](#design)).
+
+**The GUI sits between A's and C's training.** Each corrected page keeps the detection it was
+corrected on, frozen at its first Layout save. Its training inputs therefore come from an
+older CRAFT and are never re-derived. While CGO and CGO_indep tie, the GUI ties with both, and
+CGO can stand for it. If they come apart, the GUI's own result lies somewhere between them,
+unmeasured (decision 1).
+
+## For each new recipe iteration
+
+An iteration changes **one** part of the pipeline: the CRAFT, GNN or OCR recipe, or cropping
+and unwrapping. It changes that part the same way for every manuscript and is compared with the
+incumbent, which is revision 2 (`app/tests/logs/expC_r2/`) until a candidate is adopted.
+
+### Before the first iteration
+
+| Missing | State | Why it is needed |
+| --- | --- | --- |
+| Recipe switches | Not built. `experiment_c.py` hard-codes `CRAFT_RECIPE`, `OCR_RECIPE` and `CANONICAL_GNN_CONFIG`; cropping and unwrapping are production code with no switch | A candidate must be chosen by a flag and recorded in `manifest.json`, without touching the incumbent's code path |
+| Candidate-vs-incumbent comparison | Not built. `expc_aggregate.py` compares cells inside one root | The decision contrast pairs two roots slot by slot (manuscript, fold, page, seed), with the same bootstrap and seed rule |
+| Acceptance rule with a minimum effect | **Decided 2026-11-16** (step 7) | The all-seeds rule passes effects of 1e-4 on null data |
+| Run size | **Decided 2026-11-16:** screen with one seed, then confirm with three (step 3) | A full run takes about 7.7 h on one GPU |
+| Held-out confirmation set | Your decision 2 | A search loop overfits the 25 folds it iterates on |
+| Deterministic OCR | Your decision 4 | OCR training noise is the largest noise in every candidate comparison and in C − A |
+
+### Steps
+
+1. **Pre-register** in the [decision log](#decision-log), before any run:
+   - the candidate's name, what it changes and why;
+   - the cells it can move and its controls
+     ([what each kind of candidate can move](#what-each-kind-of-candidate-can-move)), plus
+     any contrast it needs that `expc_aggregate.py` does not report yet;
+   - the expected direction of the decision contrast and of the [compounding](#compounding)
+     contrasts;
+   - whether it changes what C's training re-derives: CRAFT_k's heatmap under the training
+     crops, or CRAFT_k's nodes on the training pages. If it changes neither, C − A cannot move.
+2. **Smoke.**
+   - Unit tests: `python -m unittest experiments.downstream_ocr.tests.test_experiment_c`.
+   - One GPU smoke job, the same way as step 3. Use one line `circular_layout 1111 fold_1` in
+     `jobs.txt`, `EXPC_EXTRA_ARGS='--design full --smoke --max-test-pages 2'`, and a scratch
+     root of its own (`expC_<candidate>_smoke`).
+3. **Run** the full design (66 cells per fold) into a new root, in two stages (user decision
+   2026-11-16). The queue freezes the code in a snapshot when it first starts and reuses it
+   when restarted, so both stages run the same code. Use a detached tmux session and free GPUs
+   only (AGENTS.md). Check `nvidia-smi` and `df -h /mnt/ssd` first.
+   - **Screen:** the 25 seed-1111 jobs, about 2.6 h on one GPU at 8 jobs at a time.
+     - The candidate goes on if its CGO is lower than the incumbent's seed-1111 CGO on both
+       metrics, pooled at depth 3.
+     - With one seed the all-seeds rule cannot apply, and C − A is too noisy to read.
+     - A candidate that fails the screen is recorded as rejected at the screen.
+   - **Confirm:** add the 50 seed-2222 and seed-3333 jobs to the same `jobs.txt` and start the
+     queue again.
+   - Revision 2's full 75 jobs took 7 h 40 min on one GPU and left 130 GB after cleanup.
+
+   ```bash
+   R=/mnt/ssd/kartik/gnn_layout_ECCV/app/tests/logs/expC_<candidate>
+   mkdir -p $R/_queue
+   grep -E '^#| 1111 ' /mnt/ssd/kartik/gnn_layout_ECCV/app/tests/logs/expC_r2/_queue/jobs.txt > $R/_queue/jobs.txt  # screen
+   # confirm: grep -E ' (2222|3333) ' .../expC_r2/_queue/jobs.txt >> $R/_queue/jobs.txt, then start the queue again
+   tmux new-session -d -s expc_<candidate> "cd /mnt/ssd/kartik/gnn_layout_ECCV && \
+     EXPC_OUTPUT_ROOT=$R EXPC_EXTRA_ARGS='--design full' \
+     /home/kartik/.conda/envs/gnn_layout/bin/python -u experiments/downstream_ocr/scripts/expc_gpu_queue.py \
+     $R/_queue >> $R/_queue/tmux.log 2>&1"
+   ```
+4. **Check** with `scripts/expc_checks.py $R --compare-root app/tests/logs/expC_r2`.
+   - A hard failure stops the iteration.
+   - The candidate's controls must not move. Untuned and base-OCR cells reproduce the
+     incumbent exactly, unless the candidate is a cropping change.
+   - Cells with OCR fine-tuning move only by rerun noise. Revision 2 against revision 1 with
+     the same seeds moved them by −0.0004 to +0.0011 pooled, and by up to 0.05 Page CER on a
+     single circular fold.
+   - Read every flag by hand.
+5. **Aggregate and draw:** `scripts/expc_aggregate.py $R --design full`, then
+   `scripts/expc_figures.py $R/_aggregate --design full`. For the screen, aggregate with
+   `--seeds 1111 --allow-partial --out $R/_aggregate_s1111`, so that `_aggregate/` holds only
+   the confirmed three-seed tables.
+6. **Report three tables.** Each is at depth 3 (depths 1-2 secondary), pooled and per
+   manuscript, in Page CER / TextEdit, with page interval, seed range and the established mark:
+   - **a. Decision:** candidate CGO − incumbent CGO.
+   - **b. Mechanism:** the candidate's own contrasts, beside the incumbent's.
+   - **c. Compounding:** the [compounding table](#compounding), beside the incumbent's.
+   - At the screen, report tables a and b for seed 1111 only, without established marks.
+7. **Decide.** This is your decision, made on table a after confirmation.
+   - **Acceptance rule** (decision 3, user decision 2026-11-16; it mirrors the OCR and CRAFT
+     recipe searches):
+     - the candidate's CGO is established better than the incumbent's, pooled at depth 3, on
+       **both** Page CER and TextEdit, by at least 0.002 on each;
+     - no manuscript is worse than the incumbent by more than 0.002 at any depth.
+   - Tables b and c explain the result; they do not accept or reject a candidate.
+   - C − A is a **diagnostic only** (user decision 2026-11-16). It is reported for every
+     confirmed candidate and never changes a decision. If it does become established, note it
+     under decision 1: the GUI's own result would then lie between CGO and CGO_indep.
+8. **Record.**
+   - Add a row to the decision log here.
+   - Record the run in the part's own recipe log: `experiments/craft_recipe_iterations/README.md`,
+     `experiments/ocr_recipe_iterations/README.md`, and so on.
+   - Fold cleanup is automatic: fine-tuned checkpoints and LMDBs are deleted after scoring,
+     and their SHA-256s are kept.
+9. **Adopt.** This is a separate step and needs your go-ahead.
+   - Change the GUI's recipe settings as `PRODUCTION.md` describes: `RUNTIME_CRAFT_RECIPE`,
+     `ocr_active_learning_runtime._runtime_recipe()`, `app/pretrained_gnn/gnn_active_learning.yaml`
+     or the crop configuration.
+   - The adopted run becomes the incumbent.
+   - Re-check an adopted CRAFT recipe at 24 pages before relying on it for long manuscripts.
+     The 24-page variant is not built yet.
+
+### What each kind of candidate can move
+
+| Candidate | Can move | Controls (must not move) | Its own contrasts (table b) |
+| --- | --- | --- | --- |
+| CRAFT recipe | every cell with C | none, G, O, GO; perfect-GNN and human none and O | C − none, CO − O, CG − G, CGO − GO; node gap (perfect GNN CO − human CO); crop side (CGO_indep − CGO_indep_basecut) |
+| GNN recipe | every cell with G | none, C, O, CO; the perfect-GNN and human arms | GO − O, CGO − CO; GNN gap (CGO − perfect GNN CO); G − none† |
+| OCR recipe | every cell with O | none, C, G, CG (unless it changes the decoder) | O − none†, human O − human none† |
+| Cropping or unwrapping | every score, training crops too | detections and baselines (`checks.json`) | human O and human none†, CGO − GO, the basecut contrasts, the orientation-check counts |
+
+† Not in `expc_aggregate.py` yet. Add these, pre-registered, before the run.
+
+### Compounding
+
+"Compounding" covers several separate questions. Report this table for every confirmed
+candidate, as a diagnostic:
+
+| Question | Contrast | Incumbent, pooled d3 | Incumbent, circular d3 |
+| --- | --- | --- | --- |
+| What does CRAFT fine-tuning deliver with C's training? | CGO − GO | −0.0015 / −0.0014 | −0.0097 / −0.0138 |
+| What does it deliver with A's training? | CGO_indep − GO | −0.0011 / −0.0014 | −0.0131 / −0.0151 |
+| Does CRAFT fine-tuning gain more with C's training than with A's? | C − A = (CGO − GO) − (CGO_indep − GO) = CGO − CGO_indep | −0.0004 / +0.0000 | +0.0034 / +0.0013 |
+| Does CRAFT help more when the GNN is fine-tuned too? | (CGO − GO) − (CO − O) | −0.0002 / +0.0012 | +0.0027 / +0.0081 |
+| Does the CRAFT gain grow with more pages? | CGO − GO at depths 1, 2, 3 (Page CER) | −0.0025*, −0.0004, −0.0015 | −0.0222*, −0.0064, −0.0097 |
+| Do CRAFT_k's heatmaps make worse test crops? | CGO_indep − CGO_indep_basecut | +0.0002 / +0.0002 | +0.0032* / +0.0021 |
+| How far did C's training inputs move from A's? | `checks.json`, `recut_crops` and `gnn_sync` at step 3 | see below | 28% of training crops re-cut |
+
+\* = established. By depth on circular, A's and C's training are compared in
+[the current baseline](#current-baseline-results-of-revision-2).
+
+How to read it:
+- **CGO_indep − GO** uses the same GNN and OCR checkpoints on both sides; only the test
+  detection differs. It is what CRAFT fine-tuning delivers through fixed downstream models.
+- **C − A** is the difference between the two CRAFT gains above. GO is the same cell in both:
+  without CRAFT fine-tuning there is nothing to re-cut or sync, so its GNN and OCR
+  checkpoints are shared. GO therefore cancels, and C − A = CGO − CGO_indep exactly.
+  - It is computed directly on the paired slots, so its interval and seed range are its own.
+    They do not follow from the two gains' intervals.
+  - It swaps in the ladders trained on CRAFT_k's outputs, so it measures what the couplings
+    add.
+  - Its two sides come from separately trained ladders, so it also carries OCR training
+    noise.
+  - On dvadasha, where both sides train on identical data, that noise alone is −0.0010 to
+    +0.0003 per seed at depth 3.
+- **C − A can move only where the inputs differ.** In revision 2, at step 3 over all folds:
+  - the re-cut changed 28% of the training crops on circular, 10% on dense, 9% on
+    mahavakyartha, 4% on moderate and 1% on dvadasha;
+  - sync barely changes the GNN's training graphs. Every corrected node stays: 97-100% are
+    matched to a CRAFT_k peak, and the rest are kept as human-added. Only 0-19 nodes are
+    added per manuscript over all 45 step-3 training graphs.
+  - Sync drops CRAFT_k's strays by design, and anchored detection keeps the base peak
+    positions.
+  - So with today's design, C − A runs almost entirely through the OCR re-cut.
+- **Where C − A might grow.** These are hypotheses to pre-register, not results:
+  - a CRAFT recipe that changes the heatmap over the ink, together with crops that follow the
+    heatmap. Examples: a recipe trained to cover matras and diacritics, or a fusion other than
+    `map_mode: orig`.
+  - a sync that keeps CRAFT_k's strays for the GNN to learn to drop (deleted-node
+    supervision, off today), or detection that is not anchored. Either changes the coupling
+    design itself, so it is decided before a run.
+  - more pages: in the 24-page check, CRAFT drifts further.
+- **Where it probably will not grow: more generous crops** (higher recall, lower precision).
+  - They depend less on the exact heatmap, so base-cut and CRAFT_k-cut crops converge and the
+    re-cut has less to act on.
+  - Their gain should show in table b and in the CRAFT gain under *both* trainings, for
+    example by removing the crop penalty on circular (+0.0032).
+- **A C − A gain would not reach the GUI by itself.**
+  - C's training is optimistic: CRAFT_k re-detects pages it was trained on.
+  - The GUI keeps frozen detections, so it would have to re-derive history pages to get the
+    gain (decision 1).
+
+### Decision log
+
+| Date | Candidate | Part | Root | Pre-registered expectation | a. CGO − incumbent (pooled d3) | C − A, Page CER (pooled / circular d3) | Decision |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-11-15 | revision 2: `craft_recipe_2`, canonical GNN, `improved_recipe_6`, production crops | all | `expC_r2/` | "Coupling 2×2" in the [Record](#record) | (incumbent) | −0.0004 / +0.0034 | baseline |
+
+### Starting an iteration in a new session
+
+Give the session one candidate and this runbook. For example:
+
+```text
+Run one Experiment C recipe iteration. Follow "For each new recipe iteration" in
+experiments/downstream_ocr/EXPERIMENT_C.md step by step.
+Candidate: <name>. Part: <CRAFT | GNN | OCR | cropping>. Change: <one or two sentences, and why>.
+Incumbent: app/tests/logs/expC_r2.
+- If this candidate needs anything that "Before the first iteration" lists as not built, build
+  it first, with unit tests, and show me before any GPU run.
+- Pre-register the candidate in the decision log and show me the entry before any GPU run.
+- Smoke, then the seed-1111 screen. Report tables a and b. Confirm with seeds 2222 and 3333
+  only if the screen passes.
+- Report tables a, b and c, then stop. Accepting and adopting are my decisions.
+```
+
+To have the session propose candidates instead, replace the candidate line with "Propose up
+to three <part> candidates, pre-register them, and wait for my pick". Run one candidate per
+root and one candidate at a time, so the screens do not compete for the GPU.
+
+## Current baseline: results of revision 2
+
+*Revision 2 (2026-11-15; 75/75 folds, 3 seeds × 5 folds × 5 manuscripts).*
+
+These supersede the revision-1 results in the [Record](#record). Tables: `app/tests/logs/expC_r2/_aggregate/`
+(`cells.csv`, `contrasts.csv`, `report.md`). Figures in the same folder: `expC_curves`,
+`expC_contrasts`, `expC_2x2_contrasts`, `expC_all_cells_{page_cer,textedit}`. Depth 3 is
+primary. "Established" means the page interval excludes 0 **and** all 3 seeds agree in sign.
+
+**Pooled cells at depth 3 (310 test slots per seed), Page CER / TextEdit:**
+
+| Cell | Revision 2 | Revision 1 |
+| --- | --- | --- |
+| untuned, depth 0 (greedy) | 0.2038 / 0.1949 | 0.2038 / 0.1951 |
+| untuned, depth 3 (LM of the 3 pages) | 0.1942 / 0.1886 | not run |
+| O | 0.1352 / 0.1368 | 0.1352 / 0.1369 |
+| CO | 0.1339 / 0.1342 | 0.1329 / 0.1333 |
+| GO | 0.1265 / 0.1264 | 0.1259 / 0.1264 |
+| CGO (C's training) | 0.1250 / 0.1250 | 0.1247 / 0.1245 |
+| CGO_indep (A's training) | 0.1254 / 0.1250 | not run |
+| perfect GNN, CO | 0.1070 / 0.1009 | 0.1065 / 0.1005 |
+| human layout, O | 0.1010 / 0.0949 | 0.1012 / 0.0951 |
+| human layout, CO | 0.1016 / 0.0957 | 0.1012 / 0.0950 |
+
+**Established, pooled, depth 3:**
+- **GNN fine-tuning:**
+  - GO − O: −0.0088 Page CER / −0.0104 TextEdit.
+  - CGO − CO: −0.0089 / −0.0092.
+- **Remaining GNN gap** (CGO − perfect GNN CO): +0.0179 / +0.0241. This is the largest gap
+  left.
+- **Remaining node gap** (perfect GNN CO − human CO): +0.0055 / +0.0053.
+
+**Not established, pooled, depth 3:**
+- **CRAFT fine-tuning, in every form:**
+  - CGO − GO: −0.0015 / −0.0014 (seeds disagree).
+  - CO − O: −0.0014 / −0.0026. Revision 1's TextEdit "established" no longer holds: the
+    interval is now [−0.0064, +0.0002].
+  - CG − G: −0.0008 / −0.0010.
+  - C − untuned at depth 3: −0.0003 / −0.0014.
+- **Depth 1 (secondary) does establish CRAFT fine-tuning:**
+  - CGO − GO: −0.0025 Page CER.
+  - CG − G: −0.0019 / −0.0027.
+  - CGO_indep − GO: −0.0013 / −0.0029.
+- **Circular:** CRAFT effects are large but noisy (CGO − GO −0.0097 / −0.0138, CO − O
+  −0.0124 / −0.0219). Only CG − G TextEdit (−0.0160) is established there.
+
+**Coupling 2×2, primary contrast (both couplings, CGO − CGO_indep, depth 3):**
+- **A tie.** Pooled −0.0004 [−0.0017, +0.0010] Page CER and +0.0000 TextEdit.
+- Not established on any manuscript. Circular, where an effect was most expected, is
+  +0.0034 / +0.0013: the couplings are slightly worse there, but not established.
+- **Re-cut alone** (pooled): −0.0000 / −0.0000. **Sync alone:** −0.0004 / −0.0002. **Their
+  interaction:** −0.0000 / +0.0003. None is established.
+- **CRAFT fine-tuning under A's training vs C's:**
+  - CGO_indep − GO: −0.0011 / −0.0014.
+  - CGO − GO: −0.0015 / −0.0014.
+  - The couplings change nothing measurable about what CRAFT fine-tuning delivers.
+  - **Circular, by depth** (CGO − GO with C's training vs CGO_indep − GO with A's, Page CER /
+    TextEdit; * = established):
+
+    | Depth | C's training | A's training | C − A |
+    | --- | --- | --- | --- |
+    | 1 | −0.0222* / −0.0241 | −0.0189* / −0.0282* | −0.0034 / +0.0041 |
+    | 2 | −0.0064 / −0.0203* | −0.0047 / −0.0160* | −0.0018 / −0.0043 |
+    | 3 | −0.0097 / −0.0138 | −0.0131 / −0.0151 | +0.0034 / +0.0013 |
+
+    CRAFT fine-tuning helps on circular under either training (GO is 0.418 / 0.352 there at
+    depth 3). The difference between the two changes sign with depth, and its seed range is
+    about ±0.01. At depth 3 the per-fold C − A Page CER runs from −0.073 to +0.058, and 8 of
+    15 seed-folds favour C. Fold 2 favours C on all three seeds; fold 4 favours A on two of
+    them by +0.055 and +0.058. At depth 1, a single seed-fold (seed 2222, fold 2, C − A
+    −0.20) produces the −0.0034 mean. With test crops cut on the base heatmap
+    (CGO_indep_basecut − GO, not a pre-registered contrast), A's training reaches −0.0164 /
+    −0.0172 at depth 3.
+- **Per manuscript, a few cells are "established":**
+  - dense, re-cut with sync on: −0.0012 / −0.0021;
+  - moderate, sync with re-cut off: −0.0021 Page CER;
+  - circular, re-cut × sync interaction: +0.0029 TextEdit.
+  - Their signs disagree across manuscripts. Of the 190 per-manuscript depth-3 tests (the
+    gap rows excluded), 11 pass, several of them dense GNN effects. Read the coupling cells
+    as chance.
+
+**Re-cut mechanism:**
+- **Test crops cut on CRAFT_k's heatmap are worse than crops cut on the base heatmap, on
+  circular.** CGO_indep − CGO_indep_basecut is +0.0032 Page CER and CGO_recut −
+  CGO_recut_basecut is +0.0031; both are established. On TextEdit the same contrasts are
+  +0.0021 and +0.0016, not established. Pooled, both are +0.0002 / +0.0002, not established.
+  - The likely mechanism: with `map_mode: orig`, the fine-tuned map removes the basins of
+    the peaks it deletes, so the crop masks lose that ink.
+  - This matches the revision-1 human-arm observation, which was written down as an
+    expectation before this run. In this run, human CO is worse than human O by +0.0006.
+- **Better training crops vs matching test crops:** re-cut with base-heatmap test crops is
+  −0.0000 / +0.0000. The matching interaction is −0.0000 / −0.0000 pooled and below 1e-4 on
+  most manuscripts (circular −0.0001 / −0.0005). No evidence for either.
+
+**Natural null, again.** On dvadasha, CRAFT never trains on 4 of 5 folds, yet the CRAFT ×
+GNN interaction passes the rule at −0.0001 Page CER. The rule passes effects of 1e-4 on
+null data (decision 3).
+
+**Expectations written before the run, checked:**
+
+| Expectation | Outcome |
+| --- | --- |
+| Primary ties on dvadasha, moderate and mahavakyartha | yes |
+| Circular the only place a coupling effect could resolve | no coupling effect resolved anywhere |
+| Pooled primary probably not established | not established (a tie) |
+| CRAFT_k-cut test crops no better than base-cut on circular | yes, worse by 0.003 Page CER (established) |
+| Any re-cut gain comes from matching | there is no re-cut gain to explain |
+
+**Diagnostics (not gold):**
+- **The LM decoder on its own** (untuned depth 3 − depth 0) is −0.0096 / −0.0063. Revision
+  1's "C alone" contrast compared against the greedy depth-0 cell, so it mixed this in.
+- **The OCR orientation check on predicted circular layouts** reads 25% of the lines it
+  checks rotated 180°: 5,074 of 19,940 line checks, summed over cells and depths. On human
+  layouts it is 2% (60 of 2,457).
+  - Predicted circular lines therefore often run backwards, and the check flips them.
+  - Whether each flip is right was not checked line by line.
+
+**What this answers:**
+1. **Should the GUI re-derive history pages from the current CRAFT?** Not on this evidence.
+   - At 3 pages, C's training ties with A's, and the GUI's frozen detections lie between
+     the two.
+   - So keep the GUI as it is. The harness can keep re-deriving or copy the GUI: at this
+     depth that changes pooled results by at most 4e-4.
+   - Caveat: CRAFT drifts further as more pages are corrected. Re-check at 24 pages before
+     relying on this for long manuscripts.
+2. **Does CRAFT fine-tuning compound into better layouts and crops?**
+   - Layouts: possibly. It is established at depth 1, and favourable but not established at
+     depth 3.
+   - Crops: no. The fine-tuned heatmap crops worse on circular. The cheapest candidate is to
+     detect with CRAFT_k but crop on the base map, or on a union map that never loses ink.
+     That is a production change, so it is decision 6.
+3. **Where the headroom is:** GNN first (+0.018 Page CER to a perfect GNN), then nodes
+   (+0.0055). GNN fine-tuning already takes about 0.009.
+
+## Caveats, open decisions and verifier readiness
+
+*Written 2026-11-15; updated 2026-11-16 for the recipe iterations.*
+
+**Open decisions (yours):**
+1. **Protocol.** C re-derives every history page from the current CRAFT; the GUI keeps each
+   page's frozen detection. If the 2×2 shows that the couplings matter, either make the GUI
+   re-derive (one CRAFT pass per history page per CRAFT step) or give the harness a
+   timeline-replay mode that copies the GUI. If they do not matter, the difference is moot.
+   - **Revision 2 answer: they tie at 3 pages** (pooled CGO − CGO_indep −0.0004 / +0.0000).
+     Recommendation: leave the GUI frozen. Keep the harness as it is for now, and re-check
+     the 2×2 at 24 pages before relying on the tie for long manuscripts.
+   - *2026-11-16:* every recipe iteration now reports C − A
+     ([Compounding](#compounding)), so a recipe that breaks the tie shows up.
+2. **Held-out confirmation set.** Recipes were screened on these same five manuscripts' folds,
+   and a search loop will overfit to its verifier. Candidates: the Newar manuscripts once
+   reviewed, or reserved pages.
+3. **Acceptance rule for the harness.**
+   - The natural null shows that the interval-plus-all-seeds rule passes differences of a few
+     1e-4.
+   - Same-seed reruns move single circular folds by up to 0.05 Page CER.
+   - Needed: a minimum effect size, and the tests counted per decision.
+   - Revision 2 adds two data points:
+     - the dvadasha CRAFT × GNN interaction passes the rule at −0.0001 on null data;
+     - 11 of 190 per-manuscript depth-3 tests pass.
+   - The heatmap-rounding noise floor of the crops (about 5e-4 per fold) belongs in the
+     minimum effect for CRAFT and cropping candidates.
+   - **Decided 2026-11-16:**
+     - CGO must be established better than the incumbent's, pooled at depth 3, on both
+       metrics, by at least 0.002 on each.
+     - No manuscript may be worse by more than 0.002 at any depth.
+     - Each candidate is screened with seed 1111 and confirmed with three seeds.
+     - C − A is a diagnostic only.
+     - See step 7 of the runbook.
+4. **Deterministic OCR.** Harness-only patches (CTC loss on the CPU, the pooling as a mean)
+   would make OCR repeat bit for bit, at float-rounding differences from production.
+5. **Circular unwrapping.**
+   - The default top cut and the OCR orientation check exist.
+   - Most predicted circles do not close (2 of 5 on circular fold 1), so the GNN must close
+     them before unwrapping work can show end to end.
+   - The orientation choice could be saved in the GUI too.
+6. **Crop recall.**
+   - Test the headroom with more generous crops of the human baselines (retrain and score).
+   - Test cropping on a heatmap that never loses ink (base or union map) while detecting with
+     CRAFT_k. The basecut cells test the base-map variant.
+   - **Revision 2:** cropping on CRAFT_k's heatmap is worse than cropping on the base map on
+     circular (+0.0032 Page CER, established); pooled it is +0.0002, not established.
+     - Detecting with CRAFT_k and cropping on the base map is the GUI change the evidence
+       supports. It is small, and needs your go-ahead.
+     - A union map, and more generous crops, are still untested.
+7. **GUI races.** Should production make training steps strictly sequential (the next save
+   waits for the previous step), which is what the harness models?
+
+**Verifier readiness:**
+
+| Item | State |
+| --- | --- |
+| Couplings (re-cut, sync) | in place; the revision-2 2×2 shows they tie with A's training at 3 pages (decision 1) |
+| GUI-faithful CRAFT gate, LM decoder for the base OCR, untuned cell per depth | in place and run (revision 2) |
+| Fresh CRAFT_0 per fold; 3 seeds; all-seeds rule; natural-null calibration | in place |
+| Common-sense checks per fold; analysis fixed before results | in place |
+| Faithfulness to the GUI | audited; two fixes in revision 2; rest documented in the [Record](#record) (revision 2) |
+| Code isolation and provenance | in place from revision 2 (snapshot, hashes) |
+| Run-to-run noise | CRAFT and GNN removed; OCR open (decision 4); crops are sensitive to heatmap rounding (about 5e-4 Page CER per fold, see the depth-0 note in the revision-2 run record) |
+| Recipe switches; candidate-vs-incumbent comparison | not built ([Before the first iteration](#before-the-first-iteration)) |
+| Per-iteration runbook, compounding table, decision log | written ([For each new recipe iteration](#for-each-new-recipe-iteration)) |
+| Acceptance rule, run size | decided 2026-11-16 (runbook steps 3 and 7) |
+| Held-out confirmation, fixtures | open (decision 2; fixtures: keep upstream detections, layouts and crops when iterating a downstream part) |
+| Circular cuts and crop recall | open (decisions 5-6) |
+| 24-page re-check | not built |
+
+## Specification
+
+Written 2026-11-14, before any Experiment C result, and not edited after results were read
+except for the italic notes (revision 2, resolved). Deviations are in the [Record](#record).
+
+### Why
 
 In Experiment A the three models were fine-tuned independently. At depth k, OCR_k was
 trained on crops cut from the *upload-time base CRAFT* heatmap and GNN_k on graphs whose
@@ -20,7 +475,7 @@ So the downstream models trained on one input distribution and were tested on an
 nodes change). Experiment C re-derives each downstream model's training inputs from the
 current upstream model, in dependency order CRAFT → GNN → OCR, the way the GUI is meant to.
 
-## User decisions (2026-11-14)
+### User decisions (2026-11-14)
 
 - New methodology; results are **not comparable** with Experiment A or any earlier bundle
   (also because the ground truth changed, below). The paper is not the concern yet.
@@ -30,7 +485,8 @@ current upstream model, in dependency order CRAFT → GNN → OCR, the way the G
 - Recipes: CRAFT `craft_recipe_2` (anchored detection), GNN canonical
   (`configs/gnn_finetuning_no_deleted_nodes.yaml`), OCR `improved_recipe_6`.
 - **OCR re-cut** whenever CRAFT and OCR are both fine-tuned; **GNN sync** whenever CRAFT and
-  GNN are both fine-tuned. Neither is a separate toggle (the 2×2 was declined).
+  GNN are both fine-tuned. Neither is a separate toggle (the 2×2 was declined). *(Resolved:
+  the 2×2 was run after all, user decision 2026-11-15; see the Record.)*
 - All three models chain incrementally (step k continues step k-1), with every history
   page's inputs re-derived from CRAFT_k at step k.
 - Full factorial over {CRAFT, GNN, OCR} fine-tuning, plus a perfect-GNN arm and a
@@ -41,7 +497,7 @@ current upstream model, in dependency order CRAFT → GNN → OCR, the way the G
 - No VLM. No GNN→OCR self-training. Metrics unchanged. Spaces in the ground truth kept
   byte for byte.
 
-## Ground truth
+### Ground truth
 
 Converted 2026-11-14 before this experiment (`PRODUCTION.md`, "Double danda"): every `।।`
 became `॥` (left-paired: `।।।` → `॥।`, `।।।।` → `॥॥`), zero-width joiners removed. 2,161 of
@@ -49,9 +505,9 @@ became `॥` (left-paired: `।।।` → `॥।`, `।।।।` → `॥॥`
 unchanged (verified against the backup `/mnt/ssd/kartik/gt_backups/20261114_pre_double_danda/`).
 The OCR learns `॥` as `।।` (`app/recognition/text_alphabet.py`) and writes `॥` back.
 
-## Design
+### Design
 
-### Per fold, per seed, in dependency order
+#### Per fold, per seed, in dependency order
 
 0. **CRAFT_0**: one fresh base-CRAFT detection of every test and training page on the
    job's device. Every CRAFT-off input comes from it (test-page nodes and heatmaps, the
@@ -86,7 +542,7 @@ The OCR learns `॥` as `।।` (`app/recognition/text_alphabet.py`) and writes
      adds, so a crop can change only on a line with a node edit near it (as in the GUI).
    Step arguments are the harness's own (unit-tested), plus the seed.
 
-### Cells (all evaluated on the fold's test pages, at depths 1-3; "none" at depth 0)
+#### Cells (all evaluated on the fold's test pages, at depths 1-3; "none" at depth 0)
 
 Cells are combinations of the trained models above, so they share models and are paired.
 
@@ -122,7 +578,7 @@ goes through the same PAGE-XML, polygon and crop code as a predicted layout.
 **Human arm with CRAFT.** The human baselines are cut on CRAFT_k's heatmap (as the GUI would
 cut a corrected page detected by CRAFT_k).
 
-## Metrics and analysis (fixed now)
+### Metrics and analysis (fixed now)
 
 - Decision metrics: **TextEdit** (`textedit_all_page_avg`) and **Page CER**
   (`micro_page_cer`), the harness's own code. Devanagari-relaxed TextEdit and the layout
@@ -159,7 +615,7 @@ cut a corrected page detected by CRAFT_k).
   with every cell; `expC_contrasts` draws the depth-3 contrasts with page interval, seed
   range and the established/not-established mark.
 
-## Common-sense checks (each fold writes `checks.json`; the pilot is read by hand first)
+### Common-sense checks (each fold writes `checks.json`; the pilot is read by hand first)
 
 1. Fold integrity: no training page among the test pages; folds equal Experiment A's.
 2. Fusion identity: CRAFT_0 written through the fusion code equals the base detection.
@@ -179,11 +635,12 @@ cut a corrected page detected by CRAFT_k).
 9. Seed sanity: seed 1111 cells match no earlier number (ground truth changed), but the
    `pred:none` level should be close to Experiment A's untuned level per manuscript.
 
-## Caveats (to be kept with every result)
+### Caveats (to be kept with every result)
 
 - **Coupling effects are not separately identified.** Without the declined 2×2, `CGO − GO`
   is the effect of CRAFT fine-tuning *with* re-cut and sync; it cannot say how much the
   coupling itself contributes. Experiment A's unsynced CRAFT numbers are not comparable.
+  *(Resolved 2026-11-15: the coupling 2×2 measures them; see the Current baseline.)*
 - **The ground truth was corrected against the base CRAFT.** In the GUI the user corrects
   CRAFT_{k-1}'s detection; here that correction is simulated by label transfer (sync),
   whose matching tolerances (0.5 and 0.6 character spacings) were inherited, not tuned.
@@ -232,79 +689,192 @@ cut a corrected page detected by CRAFT_k).
   strays on CRAFT_0) `pgnn:none` is 0.0024 Page CER worse than `human:none` and 0.0022
   worse than `pred:none`. So `pred − pgnn` contrasts include the GNN's handling of strays.
 
-## Run record
+## Record
 
-| Step | When | GPU | Outcome | Notes |
-| --- | --- | --- | --- | --- |
-| Ground truth backup and conversion | 2026-11-14 07:11 | none | 461 pages, 0 skipped | verified 2,161 changed lines, geometry unchanged |
-| Unit tests | 2026-11-14 | none | 12 + 14 new pass; 397 backend pass | |
-| CPU smoke (mahavakyartha fold 1, 2 test pages, tiny budgets) | 2026-11-14 | none | timed out at 3 h | CRAFT ladder (99 min) and GNN step 1 ran cleanly; CPU too slow (45 min per GNN epoch) |
-| GPU smoke (same job, through `expc_gpu_queue.py`) | 2026-11-14 16:08 | 1 | pass, 2.5 min | all 29 cells predicted and scored; fusion identity holds; perfect GNN = human layout on these pages (identical nodes); one flag, depth-0 Page CER pred 0.0988 < human 0.1003: one character on one page where the predicted layout merged lines (TextEdit 0.0854 vs 0.0761 the right way round), noise; empty OCR on tiny marginal lines (folio numbers) in every cell, as in the base OCR |
-| Pilot (seed 1111, fold 1, 5 manuscripts) | 2026-11-14 16:23-17:28 | 1 (2 jobs at a time) | 5/5 done | 14-47 min per fold (dvadasha longest), peak 5-11 GB reserved, 1.4-1.9 GB disk per fold after cleanup. All checks as expected: CRAFT_0 identity; CRAFT edits per test page 0 (dvadasha), 1 (moderate), 2-6 (dense), 4-5 (mahavakyartha), 18-37 (circular); re-cut crops 0/44 (dvadasha) to 23/80 (circular), no line gained or lost; sync keeps the corrected node counts; no cut line-id mismatch (circular 14-18 of 18 cuts transferred); every page predicted, ॥ present, no unpaired ।।. Two depth-0 ordering flags investigated: dvadasha pgnn 0.0982 vs human 0.0983 (one stray, noise); mahavakyartha pgnn worse than pred and human (45 strays, see caveats). Found GPU training nondeterminism (see Metrics and analysis); per-seed contrast spread added to `expc_aggregate.py` |
-| Full run (remaining 70 fold jobs) | queued 2026-11-14 17:33 | 1 (3 jobs at a time) | 12 done by 19:34 (seed 1111 folds 2-3, moderate and mahavakyartha fold 4) | `app/tests/logs/expC/_queue_full`; tmux `expc_full`. Restarted 19:35 on user decision: seed 1111 only for now (5 folds per manuscript); seeds 2222 and 3333 deferred, not dropped (`jobs_all_seeds.txt`; relisting them in `jobs.txt` requeues them). Three in-flight fold-4 jobs (dvadasha, dense, circular) were killed and rerun from scratch (each fold starts by deleting its directory) |
-| Seed 1111 remainder (8 fold jobs) | 2026-11-14 19:35 | 1 (up to 8 jobs; GPU 1 had no foreign process all day, so the start-up window was waived) | | tmux `expc_s1111`; with 3 jobs GPU 1 averaged about 60% utilisation because more than half of a fold is CPU work (layout post-processing, beam decoding, scoring); `config.json` in the queue dir retunes a running queue. With one seed the all-seeds sign rule cannot be applied: run-level noise is not covered, so differences of about 0.004 Page CER per manuscript stay unresolved. All 8 running by 19:53: GPU 1 at 95% mean utilisation over 10 min, peak 32.5 GB. Seed 1111 complete 20:57 (25/25 folds, 0 failed). `expc_checks.py --seed 1111`: no hard check failed (CRAFT_0 identity, re-cut line sets, cut line ids, pages, dandas); fresh base detection identical across the five folds of each manuscript (base CRAFT inference deterministic). Depth-0 ordering flags only: pgnn beats human by 0.0001-0.0003 on dvadasha (all folds) and moderate fold 4 (its lines lack the 15-46 human-added nodes), circular fold 5 pgnn < human on Page CER but not TextEdit, mahavakyartha pgnn worse (strays). Check 9: `pred:none` within 0.007 Page CER and 0.003 TextEdit of Experiment A per manuscript; dvadasha reproduces A within 0.0006 at every depth (`pred:GO` vs A joint, `human:O` vs A gt_layout). moderate and mahavakyartha Page CER sit about +0.002 above A even at depth 0 with TextEdit unchanged: the ground-truth conversion removed 2.5% and 3.4% of their characters (`।।` → `॥`, ZWNJ/ZWJ), which Page CER counts and TextEdit's `clean_string` strips. Interim seed-1111 aggregate in `app/tests/logs/expC/_aggregate_s1111` (`expc_aggregate.py --seeds 1111 --allow-partial`) |
-| Seeds 2222 and 3333 (50 fold jobs) | queued 2026-11-14 19:55 | 1 (shared cap of 8 of our jobs per card) | 50/50 done 2026-11-15 00:30, 0 failed | User decision 19:5x: run all 3 seeds after all (expected to finish well before the evening of 2026-11-15). Second queue `app/tests/logs/expC/_queue_s2222_3333`, tmux `expc_s23`, beside the seed-1111 queue instead of restarting it (no work lost); it counts every job of ours on the card, so the two queues together hold 8 per card. `_queue_full` keeps these jobs deferred, so nothing runs twice |
-| Checks, aggregate, figures | 2026-11-15 00:30-01:00 | none | complete | `expc_checks.py --seed {1111,2222,3333}`: 75/75 folds, no hard check failed; the same 10 depth-0 ordering flags in every seed (depth 0 involves no training). 13,020 page records per seed, all `success`; all 930 depth-0 records identical across the seeds. `expc_aggregate.py app/tests/logs/expC` (no `--allow-partial`): no fold or seed missing → `app/tests/logs/expC/_aggregate/`. Figures: `expc_figures.py app/tests/logs/expC/_aggregate` |
+History, newest first, kept as written. Not needed to run an iteration.
 
-## Results (2026-11-15; 3 seeds × 5 folds × 5 manuscripts, 310 test slots per seed)
+### Revision 2 (2026-11-15): faithfulness audit, fixes and the combined rerun
 
-Tables: `app/tests/logs/expC/_aggregate/{report.md,cells.csv,contrasts.csv}`; figures
-`expC_curves`, `expC_contrasts`, `expC_all_cells_page_cer`, `expC_all_cells_textedit`
-(`.pdf` and `.png`) in the same directory.
+**Why.** Experiment C is to become the verifier of an LLM + verifier harness, so it must
+measure what the JIT GUI would do. An independent read-only audit compared, model by model,
+what Experiment C does at step k with what the GUI does after pages 1..k are corrected in
+order, all three active-learning toggles on.
 
-Depth 3 (3 fine-tuning pages), Page CER / TextEdit, mean of 3 seeds; bold = best
-predicted-layout cell (mahavakyartha TextEdit GO and CGO tie at 0.0870):
+**Found equal in code:**
+- every recipe hyperparameter of the three models (the GNN YAMLs differ only in comments);
+- seeds at 1111;
+- checkpoint selection and serving;
+- OCR history replay and decoder text;
+- anchored-detection settings;
+- test-time inference: CRAFT_k, GNN_k, segmentation strategy, crop config, OCR checkpoint,
+  orientation check.
 
-| manuscript | untuned | C | G | CG | O | CO | GO | CGO | perfect GNN CO | human CO |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| dvadasha | 0.1021 / 0.0887 | 0.1021 / 0.0887 | 0.0994 / 0.0862 | 0.0994 / 0.0862 | 0.0726 / 0.0662 | 0.0720 / 0.0657 | 0.0704 / 0.0641 | **0.0698** / **0.0635** | 0.0678 / 0.0598 | 0.0677 / 0.0597 |
-| mahavakyartha | 0.1306 / 0.1094 | 0.1308 / 0.1101 | 0.1277 / 0.1062 | 0.1283 / 0.1073 | 0.1093 / 0.0897 | 0.1085 / 0.0901 | 0.1053 / **0.0870** | **0.1045** / 0.0870 | 0.1056 / 0.0829 | 0.0977 / 0.0808 |
-| moderate | 0.3256 / 0.3440 | 0.3274 / 0.3444 | 0.3160 / 0.3331 | 0.3153 / 0.3320 | 0.1496 / 0.1771 | 0.1501 / 0.1761 | 0.1387 / 0.1669 | **0.1359** / **0.1638** | 0.1170 / 0.1230 | 0.1120 / 0.1201 |
-| dense | 0.3330 / 0.3337 | 0.3294 / 0.3292 | 0.3008 / 0.3025 | 0.2994 / 0.3057 | 0.2418 / 0.2572 | 0.2386 / 0.2524 | 0.2056 / **0.2202** | **0.2049** / 0.2239 | 0.1486 / 0.1249 | 0.1388 / 0.1185 |
-| circular | 0.5157 / 0.4729 | 0.5027 / 0.4558 | 0.5054 / 0.4481 | 0.5027 / 0.4418 | 0.4347 / 0.4006 | **0.4111** / 0.3705 | 0.4149 / 0.3525 | 0.4127 / **0.3386** | 0.3120 / 0.2638 | 0.2743 / 0.2217 |
-| **pooled** | 0.2038 / 0.1951 | 0.2029 / 0.1934 | 0.1958 / 0.1868 | 0.1953 / 0.1864 | 0.1352 / 0.1369 | 0.1329 / 0.1333 | 0.1259 / 0.1264 | **0.1247** / **0.1245** | 0.1065 / 0.1005 | 0.1012 / 0.0950 |
+**Fixed (verified in the GUI code; the first one also measured):**
+1. **CRAFT training gate.**
+   - GUI: a CRAFT job is queued only after a save with at least one node edit, and it
+     replays only edited pages, newest first (`craft_active_learning_runtime`,
+     `manuscript_craft_registry.training_revisions`).
+   - Revision 1 trained CRAFT_k at every step on pages 1..k, zero-edit pages included, oldest
+     first.
+   - Effect, mahavakyartha fold 2 (no edit, edit, no edit): revision 1's CRAFT_3 deleted 12
+     nodes per test page; the GUI's CRAFT_3 (= CRAFT_2) deletes 7.
+   - Affected: dvadasha (10 of 11 stored pages have no edit) and mahavakyartha (4 of 9).
+     Circular, dense and moderate (every page edited) change only through the replay order.
+   - Now `craft_training_plan`, unit-tested.
+2. **Base-OCR decoder.**
+   - GUI: decodes with the character LM of the corrected text as soon as any page is
+     committed, fine-tuned OCR or not (`ocr_active_learning_runtime.recognition_decoder`).
+   - Revision 1 decoded the base OCR greedily at depths 1-3 (cells C, G, CG in every arm).
+   - Now the LM decoder at depth ≥ 1; greedy only at depth 0. Every cell with OCR
+     fine-tuning is unchanged.
+3. **Hygiene.**
+   - Deterministic mode.
+   - Jobs run from a frozen code snapshot that the queue makes (`expc_snapshot.py`).
+   - Manifests hash every module a fold imported, the snapshot tree, the fold file and each
+     manuscript input part (`input_sha256`). `expc_checks.py` flags a run whose folds differ
+     in code or inputs.
+   - The OCR orientation choices are recorded per cell.
+   - One design per output root (`_design.json`).
+   - The combined `full` design.
 
-Contrasts at depth 3, pooled (difference [95% page interval] {seeds negative of 3});
-"established" = interval excludes 0 and all seeds agree in sign:
+**Measured and left as is (negligible):**
+- **Orientation of OCR training crops.**
+  - The GUI trains an unannotated curved line in the orientation its Read Mode OCR chose; the
+    harness trains the crop as cut.
+  - With the base OCR the check rotates 0 of 22 eligible circular training lines, 0 of 7 dense
+    and 1 of 2 mahavakyartha (a 3-character fragment whose as-cut reading was empty)
+    (`app/tests/logs/expC_orientation_probe/`).
+  - A later OCR_k might choose differently; not simulated.
+- **Minimum crop half-width.** Harness training crops and the human arm use the strategy's
+  12 px; the GUI's training crops and every predicted test crop use 8 px. It binds on 1 of 80
+  circular fold-1 training crops and none elsewhere.
 
-- **GNN fine-tuning, OCR on (GO − O): established on both metrics**, −0.0092 [−0.0182,
-  −0.0018] {3/3} Page CER, −0.0105 [−0.0209, −0.0021] {3/3} TextEdit. With CRAFT on as well
-  (CGO − CO): −0.0081 [−0.0168, −0.0008] {3/3} Page CER (established), TextEdit −0.0089
-  [−0.0193, +0.0001] (not). Driven by dense (GO − O −0.036 / −0.037, established) and
-  circular (TextEdit −0.048, established).
-- **CRAFT fine-tuning, OCR on (CO − O): small, established on TextEdit only**, −0.0036
-  [−0.0083, −0.0002] {3/3}; Page CER −0.0023 [−0.0051, +0.0001]. Carried by circular (Page
-  CER −0.024, established), where CRAFT_3 deletes or adds about 37 nodes per test page.
-- **CRAFT fine-tuning with GNN and OCR on (CGO − GO): not established**, −0.0012 [−0.0027,
-  +0.0003] {2/3} Page CER, −0.0019 [−0.0042, +0.0001] {3/3} TextEdit. CGO is the best
-  pooled cell on both metrics, and the best predicted cell on 4 of 5 manuscripts by Page CER
-  (circular: CO) and 3 of 5 by TextEdit (dense: GO; mahavakyartha a tie), but its lead over GO
-  is inside the noise. Per manuscript only moderate (TextEdit −0.0031) and the dvadasha
-  natural null (below) pass the rule.
-- **Interaction (CGO − GO) − (CO − O)**: +0.0011 [−0.0013, +0.0042], not established
-  (moderate alone: Page CER −0.0032, established).
-- **CRAFT or GNN fine-tuning without OCR fine-tuning** (C, G, CG): within 0.01 of untuned
-  pooled; G and CG move dense by about −0.03 and circular TextEdit by −0.025 to −0.031 against
-  untuned (G − none is not among the tested contrasts; C − none and CG − G are not
-  established pooled at depth 3).
-- **Layout still matters most.** The fine-tuned predicted layout (CGO) trails the perfect GNN
-  with the same CRAFT and OCR (perfect GNN CO) by +0.018 [+0.011, +0.027] Page CER and +0.024
-  TextEdit (established), and the perfect GNN trails the human layout by +0.005 (perfect
-  nodes; established). Per manuscript the GNN gap is ~0 on mahavakyartha (strays; see
-  caveats), +0.002 dvadasha, +0.019 moderate, +0.056 dense, +0.10 circular.
+**Documented, not modelled:**
+- **GUI timing and races.**
+  - GNN and OCR jobs take their parent checkpoint and history when queued. A save made before
+    the previous step finishes branches from an older checkpoint.
+  - CRAFT jobs yield to interactive reads, and superseded queued jobs are cancelled. So a
+    page is often corrected against CRAFT_{j−2} or older.
+  - The harness models an annotator who waits for every step.
+- **History order.** The GUI uses natural page-id order, the harness fold order. This changes
+  which random replay subset is drawn; it is not systematic.
+- **CRAFT edit targets** mix the stored raw nodes with the fresh CRAFT_0 map. The GUI takes
+  both from the frozen detection. They differ only where stored ≠ fresh (moderate, dense,
+  circular: 0.6-3% of heatmap pixels).
+- **Rebase and backfill** (GUI pooled retraining) are not modelled.
+- **Ground-truth baselines** were not checked against what `create_page_xml` would write today
+  from the corrected graphs.
 
-**Natural null: the rule's false-positive rate is not zero.** On dvadasha folds 1-4, CRAFT_k
-made no edit and the re-cut changed no crop (pixel-compared), so `pred:CO` and `pred:O`
-trained on identical data; any difference is GPU nondeterminism. Per (seed, fold), the
-depth-3 Page CER difference is exactly 0 in 6 of 15 runs and otherwise 7 negative, 2 positive
-(fold 1: −0.0035, −0.0005, −0.0019). Pooled over folds, it comes out at −0.0006 [−0.0008,
-−0.0003] {3/3} and passes the rule, as does CGO − GO. So differences of a few 1e-4 per
-manuscript are not resolvable with three seeds, and any single "established" call near the
-noise floor (here CRAFT on dvadasha; possibly CGO − GO on moderate) should be read with that
-in mind. Across the ~600 contrast × group × depth × metric tests a handful of such passes are
-expected.
+**Determinism probe** (`app/tests/logs/expC_determinism/`): circular fold 1, page 1, seed
+1111, trained in two separate processes per mode.
 
-## Coupling 2×2 (user decision 2026-11-15; fixed before its runs)
+| Mode | CRAFT | GNN | OCR |
+| --- | --- | --- | --- |
+| Default | differs | weights up to 6.4e-3 apart | differs |
+| Deterministic (warn-only) | bit-identical | weights ≤ 1.5e-6 apart | differs |
+
+- OCR still differs because PyTorch has no deterministic GPU kernel for
+  `ctc_loss_backward_gpu` or `adaptive_avg_pool2d_backward_cuda`.
+- Deterministic mode costs no time. Revision 2 runs in it (`--no-deterministic` turns it off).
+
+**The rerun.**
+- `--design full`: all three arms plus the 2×2 and re-cut mechanism cells, 66 cells per fold
+  (with the untuned cell at every depth, below).
+- Run from a frozen snapshot; output `app/tests/logs/expC_r2/`; same folds, seeds and recipes.
+- Revision 1's results are kept as earlier records and never mixed in:
+  - the main run, `expC/`;
+  - 15 finished 2×2 folds, `expC_2x2_prefix_run/` (stopped at 12:52 for the fixes; its 7
+    unfinished folds were deleted).
+- Revision 2's results supersede revision 1's. Contrasts touching cells C, G or CG move
+  because of the decoder fix, and dvadasha and mahavakyartha CRAFT contrasts because of the
+  gate.
+
+**Untuned cells at every depth (added in revision 2).**
+- The decoder fix makes `C@k` decode with the LM while the depth-0 untuned cell decodes
+  greedily. So "CRAFT fine-tuning alone" (C − untuned) would mix in the decoder change.
+- Revision 2 therefore evaluates an untuned cell at each depth (`none@k`): nothing
+  fine-tuned, with the LM of the k corrected pages, as in a GUI with every toggle off.
+- `expc_aggregate.py` compares against the same-depth untuned cell whenever a run has one.
+  On revision 1's results it reproduces the stored tables byte for byte.
+- The full design has 66 cells per fold.
+
+**Run record (revision 2).**
+
+| Step | When | Outcome | Notes |
+| --- | --- | --- | --- |
+| Audit (independent, read-only), orientation probe, determinism probe | 2026-11-15 12:20-12:50 | see above | |
+| Unit tests | 13:10 | 25 pass | CRAFT schedule, full design, root guard, provenance, snapshot plan |
+| GPU smoke, circular fold 1 and mahavakyartha fold 2 (2 test pages, tiny budgets) | 12:55-13:10 | pass | 57, then 66 cells; mahavakyartha CRAFT schedule: step 1 none, step 2 page 2 only, step 3 none (= CRAFT_2); LM decoder for every base-OCR cell at depth ≥ 1, greedy at depth 0; determinism and provenance recorded; basecut baselines identical |
+| Aggregate regression | 13:10 | pass | revision 1's main run re-aggregated byte for byte |
+| Launch, 75 jobs, `--design full`, snapshot tree `0c8e8d6491e44843` (HEAD `0c8023d`, 20 uncommitted paths) | 13:12 | waiting for a GPU | at launch all three GPUs held other users' processes (GPU 1 had been taken 5 min earlier, after the 2×2 stopped); the queue starts once a GPU has been free for 10 min |
+| First job | 14:53 | started on GPU 1 | the other user's process left GPU 1 between 14:42 and 14:52; the queue waited its 10-min window (no waiver applied); GPUs 0 and 2 still held other users' processes |
+| First fold done, moderate fold 1 seed 1111 | 15:40 (39 min) | checks clean but one flag, explained below | 66 cells, no pages missing; CRAFT trained at all three steps (7, 3 and 6 node edits on the new page), and CRAFT_2's test-page detections average the same as CRAFT_1's; re-cut changed 0, 0 and 3 training crops at steps 1-3; basecut baselines identical; orientation check rotated 1 line in 8 cells; one code tree across folds; fine-tuned cells vs revision 1 (same seed) median \|Δ Page CER\| 0.0034, max 0.0113 |
+| Fold 1 of all five manuscripts, 3 seeds (15 folds) | 16:50 | all exit 0; checks as expected | 26-87 min per fold (dvadasha longest), 8 at a time on GPU 1; one code tree; flags only (a) the depth-0 shift explained below (0 to 1.7e-3 Page CER, identical across seeds, so deterministic) and (b) the depth-0 arm-ordering flags on dvadasha (human vs pgnn within 1e-4) and mahavakyartha (pgnn above pred), both already present in revision 1 |
+| 45 folds (folds 1-3) | 19:43 | all exit 0; checks as expected | no new kinds of flag (depth-0 shift at most 2.5e-3 and identical across seeds; the same 4 depth-0 ordering cases × 3 seeds). Same-seed shift against revision 1, mean over cells and folds: base-OCR cells (C, G, CG) −0.007 to −0.009 Page CER (the LM-decoder fix); fine-tuned-OCR cells −0.0004 to +0.0011 (noise). Largest single shifts (−0.054) are circular fold 2 base-OCR cells |
+| Aggregation and figure dry run on the partial results | 19:50 | pass | `--design full --allow-partial` into the scratchpad, not the run root; no reading of the partial numbers. Figure fixes: fewer x ticks (labels overlapped), revision-2 natural-null footnote (CRAFT never trains), dagger also on the two CRAFT-fine-tuning rows of the 2×2 figure; unit tests 25 pass |
+| All 75 folds | 22:32 | 75 done, 0 failed | 7 h 39 min from the first job, GPU 1 only (GPUs 0 and 2 held other users' processes throughout); 130 GB on disk after the per-fold cleanup |
+| Final checks, aggregate, figures | 22:35-23:00 | complete | `expc_checks.py --compare-root`: 75/75 folds, one code tree, no hard check failed. The only flags are (a) the depth-0 shift, at most 2.5e-3 and identical across seeds, and (b) 9 depth-0 arm-ordering cases, against 10 in revision 1. `expc_aggregate.py --design full` and `expc_figures.py --design full` into `app/tests/logs/expC_r2/_aggregate/`. Untuned cells agree exactly across seeds at every depth. The dvadasha interaction row also gets its † in the contrasts figure |
+
+**CRAFT schedule under the gate (fold 1, seed 1111):**
+
+| Manuscript | Step 1 | Step 2 | Step 3 |
+| --- | --- | --- | --- |
+| circular | trains (24 node edits) | trains (30) | trains (6) |
+| dense | trains (21) | trains (47) | trains (27) |
+| moderate | trains (7) | trains (3) | trains (6) |
+| mahavakyartha | trains (5) | trains (2) | no edits: CRAFT_3 = CRAFT_2 |
+| dvadasha | no edits | no edits | no edits: CRAFT_k = CRAFT_0 |
+
+Each trained step replays the edited pages newest first, as the GUI does.
+
+Over all folds (node edits on training pages 1-3, computed from the ground truth):
+- **CRAFT never trains** on dvadasha folds 1-4 or on mahavakyartha fold 3. These five folds
+  are exact natural nulls for every CRAFT contrast.
+- **CRAFT trains on some steps only:**
+  - dvadasha fold 5 trains at step 2 only.
+  - mahavakyartha fold 2 trains at step 2 only.
+  - mahavakyartha folds 1 and 4 train at steps 1-2, so CRAFT_3 = CRAFT_2.
+- **CRAFT trains at every step** on mahavakyartha fold 5 and on every moderate, dense and
+  circular fold.
+
+**Dvadasha is an exact natural null now.** No page has a node edit, so CRAFT never
+trains. Every C cell then equals its counterpart without C, to the last digit, on the CRAFT
+side: C = none, re-cut changes 0 crops, sync reproduces the corrected graphs, and the
+basecut cells equal their non-basecut twins. CG − G stays within ±1.1e-4 Page CER, from the
+GNN's residual ~1e-6 weight nondeterminism (two GNN ladders on byte-identical graphs). What
+remains between CO and O is OCR training noise alone (two ladders trained on identical
+crops):
+
+| Seed | CO − O, d1 / d2 / d3 | CGO − GO, d1 / d2 / d3 |
+| --- | --- | --- |
+| 1111 | 0 / −0.0006 / −0.0002 | 0 / −0.0003 / −0.0007 |
+| 2222 | 0 / −0.0015 / −0.0014 | 0 / −0.0015 / −0.0017 |
+| 3333 | 0 / −0.0002 / +0.0019 | 0 / −0.0004 / +0.0016 |
+
+At depth 2 all three seeds agree in sign on both contrasts, on identical data. This is the
+revision-1 natural-null lesson again, at fold level: same-sign seeds alone do not establish
+a few-1e-4 effect. (At depth 1 the two ladders' outputs come out identical.)
+
+**Depth-0 untuned cells differ from revision 1 (first fold; explained).** Nothing is
+fine-tuned at depth 0 and the decoder is greedy in both revisions, yet `none@0` moved by
++5e-4 to +7e-4 Page CER in all three arms. The cause is deterministic mode changing CRAFT's
+inference numerics (cuDNN picks different convolution kernels), not a code change:
+- Fresh CRAFT_0 against the stored upload detection: in revision 1, 3 of the 12 test pages
+  matched exactly; in revision 2 none do (about 2% of heatmap pixels differ, by at most
+  4/255). Nodes are unchanged on those pages.
+- Human-layout test crops (same human baselines, so only the heatmap differs): 109 of 239
+  are byte-identical, 125 differ in a median 0.5% of pixels (mask edges), and 5 change size.
+- 14 of 226 human-layout lines and 21 of 206 predicted-layout lines read differently.
+- Within revision 2 every cell shares the same numerics, so its contrasts are unaffected.
+  The GUI's CRAFT runs in default mode (no cuDNN setting), but its own stored detections
+  already differ from a fresh default-mode detection on 0-6% of pixels per page, so neither mode
+  reproduces "the GUI's" heatmap exactly.
+- **What this means for the verifier:** OCR reads are sensitive to heatmap changes at the
+  rounding level (about 6-10% of lines change reading). So any CRAFT change, even one that
+  moves no node, moves Page CER by about 5e-4 per fold through the crops alone. Treat that
+  as a noise floor when screening CRAFT or cropping candidates.
+
+### Coupling 2×2 (user decision 2026-11-15; fixed before its runs)
 
 **Question.** In the main design the two couplings (OCR re-cut, GNN sync) are switched on
 whenever CRAFT is fine-tuned, so `CGO − GO` is CRAFT fine-tuning *with* its couplings, and
@@ -398,158 +968,77 @@ manuscript):
 - A's published numbers used the old ground truth, so `CGO_indep` against Experiment A's
   `craft_recipe_2` run is descriptive only; the main run's check 9 bounds that shift.
 
-## Revision 2 (2026-11-15): faithfulness audit, fixes and the combined rerun
+### Results, revision 1 (2026-11-15; 3 seeds × 5 folds × 5 manuscripts, 310 test slots per seed)
 
-**Why.** Experiment C is to become the verifier of an LLM + verifier harness, so it must
-measure what the JIT GUI would do. An independent read-only audit compared, model by model,
-what Experiment C does at step k with what the GUI does after pages 1..k are corrected in
-order, all three active-learning toggles on.
+*Revision 1. Superseded by the [Current baseline](#current-baseline-results-of-revision-2)
+(revision 2, after the audit's fixes); kept as the record.*
 
-**Found equal in code:**
-- every recipe hyperparameter of the three models (the GNN YAMLs differ only in comments);
-- seeds at 1111;
-- checkpoint selection and serving;
-- OCR history replay and decoder text;
-- anchored-detection settings;
-- test-time inference: CRAFT_k, GNN_k, segmentation strategy, crop config, OCR checkpoint,
-  orientation check.
+Tables: `app/tests/logs/expC/_aggregate/{report.md,cells.csv,contrasts.csv}`; figures
+`expC_curves`, `expC_contrasts`, `expC_all_cells_page_cer`, `expC_all_cells_textedit`
+(`.pdf` and `.png`) in the same directory.
 
-**Fixed (verified in the GUI code; the first one also measured):**
-1. **CRAFT training gate.**
-   - GUI: a CRAFT job is queued only after a save with at least one node edit, and it
-     replays only edited pages, newest first (`craft_active_learning_runtime`,
-     `manuscript_craft_registry.training_revisions`).
-   - Revision 1 trained CRAFT_k at every step on pages 1..k, zero-edit pages included, oldest
-     first.
-   - Effect, mahavakyartha fold 2 (no edit, edit, no edit): revision 1's CRAFT_3 deleted 12
-     nodes per test page; the GUI's CRAFT_3 (= CRAFT_2) deletes 7.
-   - Affected: dvadasha (10 of 11 stored pages have no edit) and mahavakyartha (4 of 9).
-     Circular, dense and moderate (every page edited) change only through the replay order.
-   - Now `craft_training_plan`, unit-tested.
-2. **Base-OCR decoder.**
-   - GUI: decodes with the character LM of the corrected text as soon as any page is
-     committed, fine-tuned OCR or not (`ocr_active_learning_runtime.recognition_decoder`).
-   - Revision 1 decoded the base OCR greedily at depths 1-3 (cells C, G, CG in every arm).
-   - Now the LM decoder at depth ≥ 1; greedy only at depth 0. Every cell with OCR
-     fine-tuning is unchanged.
-3. **Hygiene.**
-   - Deterministic mode.
-   - Jobs run from a frozen code snapshot that the queue makes (`expc_snapshot.py`).
-   - Manifests hash every module a fold imported, the snapshot tree, the fold file and each
-     manuscript input part (`input_sha256`). `expc_checks.py` flags a run whose folds differ
-     in code or inputs.
-   - The OCR orientation choices are recorded per cell.
-   - One design per output root (`_design.json`).
-   - The combined `full` design.
+Depth 3 (3 fine-tuning pages), Page CER / TextEdit, mean of 3 seeds; bold = best
+predicted-layout cell (mahavakyartha TextEdit GO and CGO tie at 0.0870):
 
-**Measured and left as is (negligible):**
-- **Orientation of OCR training crops.**
-  - The GUI trains an unannotated curved line in the orientation its Read Mode OCR chose; the
-    harness trains the crop as cut.
-  - With the base OCR the check rotates 0 of 22 eligible circular training lines, 0 of 7 dense
-    and 1 of 2 mahavakyartha (a 3-character fragment whose as-cut reading was empty)
-    (`app/tests/logs/expC_orientation_probe/`).
-  - A later OCR_k might choose differently; not simulated.
-- **Minimum crop half-width.** Harness training crops and the human arm use the strategy's
-  12 px; the GUI's training crops and every predicted test crop use 8 px. It binds on 1 of 80
-  circular fold-1 training crops and none elsewhere.
+| manuscript | untuned | C | G | CG | O | CO | GO | CGO | perfect GNN CO | human CO |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| dvadasha | 0.1021 / 0.0887 | 0.1021 / 0.0887 | 0.0994 / 0.0862 | 0.0994 / 0.0862 | 0.0726 / 0.0662 | 0.0720 / 0.0657 | 0.0704 / 0.0641 | **0.0698** / **0.0635** | 0.0678 / 0.0598 | 0.0677 / 0.0597 |
+| mahavakyartha | 0.1306 / 0.1094 | 0.1308 / 0.1101 | 0.1277 / 0.1062 | 0.1283 / 0.1073 | 0.1093 / 0.0897 | 0.1085 / 0.0901 | 0.1053 / **0.0870** | **0.1045** / 0.0870 | 0.1056 / 0.0829 | 0.0977 / 0.0808 |
+| moderate | 0.3256 / 0.3440 | 0.3274 / 0.3444 | 0.3160 / 0.3331 | 0.3153 / 0.3320 | 0.1496 / 0.1771 | 0.1501 / 0.1761 | 0.1387 / 0.1669 | **0.1359** / **0.1638** | 0.1170 / 0.1230 | 0.1120 / 0.1201 |
+| dense | 0.3330 / 0.3337 | 0.3294 / 0.3292 | 0.3008 / 0.3025 | 0.2994 / 0.3057 | 0.2418 / 0.2572 | 0.2386 / 0.2524 | 0.2056 / **0.2202** | **0.2049** / 0.2239 | 0.1486 / 0.1249 | 0.1388 / 0.1185 |
+| circular | 0.5157 / 0.4729 | 0.5027 / 0.4558 | 0.5054 / 0.4481 | 0.5027 / 0.4418 | 0.4347 / 0.4006 | **0.4111** / 0.3705 | 0.4149 / 0.3525 | 0.4127 / **0.3386** | 0.3120 / 0.2638 | 0.2743 / 0.2217 |
+| **pooled** | 0.2038 / 0.1951 | 0.2029 / 0.1934 | 0.1958 / 0.1868 | 0.1953 / 0.1864 | 0.1352 / 0.1369 | 0.1329 / 0.1333 | 0.1259 / 0.1264 | **0.1247** / **0.1245** | 0.1065 / 0.1005 | 0.1012 / 0.0950 |
 
-**Documented, not modelled:**
-- **GUI timing and races.**
-  - GNN and OCR jobs take their parent checkpoint and history when queued. A save made before
-    the previous step finishes branches from an older checkpoint.
-  - CRAFT jobs yield to interactive reads, and superseded queued jobs are cancelled. So a
-    page is often corrected against CRAFT_{j−2} or older.
-  - The harness models an annotator who waits for every step.
-- **History order.** The GUI uses natural page-id order, the harness fold order. This changes
-  which random replay subset is drawn; it is not systematic.
-- **CRAFT edit targets** mix the stored raw nodes with the fresh CRAFT_0 map. The GUI takes
-  both from the frozen detection. They differ only where stored ≠ fresh (moderate, dense,
-  circular: 0.6-3% of heatmap pixels).
-- **Rebase and backfill** (GUI pooled retraining) are not modelled.
-- **Ground-truth baselines** were not checked against what `create_page_xml` would write today
-  from the corrected graphs.
+Contrasts at depth 3, pooled (difference [95% page interval] {seeds negative of 3});
+"established" = interval excludes 0 and all seeds agree in sign:
 
-**Determinism probe** (`app/tests/logs/expC_determinism/`): circular fold 1, page 1, seed
-1111, trained in two separate processes per mode.
+- **GNN fine-tuning, OCR on (GO − O): established on both metrics**, −0.0092 [−0.0182,
+  −0.0018] {3/3} Page CER, −0.0105 [−0.0209, −0.0021] {3/3} TextEdit. With CRAFT on as well
+  (CGO − CO): −0.0081 [−0.0168, −0.0008] {3/3} Page CER (established), TextEdit −0.0089
+  [−0.0193, +0.0001] (not). Driven by dense (GO − O −0.036 / −0.037, established) and
+  circular (TextEdit −0.048, established).
+- **CRAFT fine-tuning, OCR on (CO − O): small, established on TextEdit only**, −0.0036
+  [−0.0083, −0.0002] {3/3}; Page CER −0.0023 [−0.0051, +0.0001]. Carried by circular (Page
+  CER −0.024, established), where CRAFT_3 deletes or adds about 37 nodes per test page.
+- **CRAFT fine-tuning with GNN and OCR on (CGO − GO): not established**, −0.0012 [−0.0027,
+  +0.0003] {2/3} Page CER, −0.0019 [−0.0042, +0.0001] {3/3} TextEdit. CGO is the best
+  pooled cell on both metrics, and the best predicted cell on 4 of 5 manuscripts by Page CER
+  (circular: CO) and 3 of 5 by TextEdit (dense: GO; mahavakyartha a tie), but its lead over GO
+  is inside the noise. Per manuscript only moderate (TextEdit −0.0031) and the dvadasha
+  natural null (below) pass the rule.
+- **Interaction (CGO − GO) − (CO − O)**: +0.0011 [−0.0013, +0.0042], not established
+  (moderate alone: Page CER −0.0032, established).
+- **CRAFT or GNN fine-tuning without OCR fine-tuning** (C, G, CG): within 0.01 of untuned
+  pooled; G and CG move dense by about −0.03 and circular TextEdit by −0.025 to −0.031 against
+  untuned (G − none is not among the tested contrasts; C − none and CG − G are not
+  established pooled at depth 3).
+- **Layout still matters most.** The fine-tuned predicted layout (CGO) trails the perfect GNN
+  with the same CRAFT and OCR (perfect GNN CO) by +0.018 [+0.011, +0.027] Page CER and +0.024
+  TextEdit (established), and the perfect GNN trails the human layout by +0.005 (perfect
+  nodes; established). Per manuscript the GNN gap is ~0 on mahavakyartha (strays; see
+  caveats), +0.002 dvadasha, +0.019 moderate, +0.056 dense, +0.10 circular.
 
-| Mode | CRAFT | GNN | OCR |
-| --- | --- | --- | --- |
-| Default | differs | weights up to 6.4e-3 apart | differs |
-| Deterministic (warn-only) | bit-identical | weights ≤ 1.5e-6 apart | differs |
+**Natural null: the rule's false-positive rate is not zero.** On dvadasha folds 1-4, CRAFT_k
+made no edit and the re-cut changed no crop (pixel-compared), so `pred:CO` and `pred:O`
+trained on identical data; any difference is GPU nondeterminism. Per (seed, fold), the
+depth-3 Page CER difference is exactly 0 in 6 of 15 runs and otherwise 7 negative, 2 positive
+(fold 1: −0.0035, −0.0005, −0.0019). Pooled over folds, it comes out at −0.0006 [−0.0008,
+−0.0003] {3/3} and passes the rule, as does CGO − GO. So differences of a few 1e-4 per
+manuscript are not resolvable with three seeds, and any single "established" call near the
+noise floor (here CRAFT on dvadasha; possibly CGO − GO on moderate) should be read with that
+in mind. Across the ~600 contrast × group × depth × metric tests a handful of such passes are
+expected.
 
-- OCR still differs because PyTorch has no deterministic GPU kernel for
-  `ctc_loss_backward_gpu` or `adaptive_avg_pool2d_backward_cuda`.
-- Deterministic mode costs no time. Revision 2 runs in it (`--no-deterministic` turns it off).
+### Run record, revision 1
 
-**The rerun.**
-- `--design full`: all three arms plus the 2×2 and re-cut mechanism cells, 57 cells per fold.
-- Run from a frozen snapshot; output `app/tests/logs/expC_r2/`; same folds, seeds and recipes.
-- Revision 1's results are kept as earlier records and never mixed in:
-  - the main run, `expC/`;
-  - 15 finished 2×2 folds, `expC_2x2_prefix_run/` (stopped at 12:52 for the fixes; its 7
-    unfinished folds were deleted).
-- Revision 2's results supersede revision 1's. Contrasts touching cells C, G or CG move
-  because of the decoder fix, and dvadasha and mahavakyartha CRAFT contrasts because of the
-  gate.
-
-**Untuned cells at every depth (added in revision 2).**
-- The decoder fix makes `C@k` decode with the LM while the depth-0 untuned cell decodes
-  greedily. So "CRAFT fine-tuning alone" (C − untuned) would mix in the decoder change.
-- Revision 2 therefore evaluates an untuned cell at each depth (`none@k`): nothing
-  fine-tuned, with the LM of the k corrected pages, as in a GUI with every toggle off.
-- `expc_aggregate.py` compares against the same-depth untuned cell whenever a run has one.
-  On revision 1's results it reproduces the stored tables byte for byte.
-- The full design has 66 cells per fold.
-
-**Run record (revision 2).**
-
-| Step | When | Outcome | Notes |
-| --- | --- | --- | --- |
-| Audit (independent, read-only), orientation probe, determinism probe | 2026-11-15 12:20-12:50 | see above | |
-| Unit tests | 13:10 | 25 pass | CRAFT schedule, full design, root guard, provenance, snapshot plan |
-| GPU smoke, circular fold 1 and mahavakyartha fold 2 (2 test pages, tiny budgets) | 12:55-13:10 | pass | 57, then 66 cells; mahavakyartha CRAFT schedule: step 1 none, step 2 page 2 only, step 3 none (= CRAFT_2); LM decoder for every base-OCR cell at depth ≥ 1, greedy at depth 0; determinism and provenance recorded; basecut baselines identical |
-| Aggregate regression | 13:10 | pass | revision 1's main run re-aggregated byte for byte |
-| Launch, 75 jobs, `--design full`, snapshot tree `0c8e8d6491e44843` (HEAD `0c8023d`, 20 uncommitted paths) | 13:12 | waiting for a GPU | at launch all three GPUs held other users' processes (GPU 1 had been taken 5 min earlier, after the 2×2 stopped); the queue starts once a GPU has been free for 10 min |
-
-## Caveats, open decisions and verifier readiness (2026-11-15)
-
-**Open decisions (yours):**
-1. **Protocol.** C re-derives every history page from the current CRAFT; the GUI keeps each
-   page's frozen detection. If the 2×2 shows that the couplings matter, either make the GUI
-   re-derive (one CRAFT pass per history page per CRAFT step) or give the harness a
-   timeline-replay mode that copies the GUI. If they do not matter, the difference is moot.
-2. **Held-out confirmation set.** Recipes were screened on these same five manuscripts' folds,
-   and a search loop will overfit to its verifier. Candidates: the Newar manuscripts once
-   reviewed, or reserved pages.
-3. **Acceptance rule for the harness.**
-   - The natural null shows that the interval-plus-all-seeds rule passes differences of a few
-     1e-4.
-   - Same-seed reruns move single circular folds by up to 0.05 Page CER.
-   - Needed: a minimum effect size, and the tests counted per decision.
-4. **Deterministic OCR.** Harness-only patches (CTC loss on the CPU, the pooling as a mean)
-   would make OCR repeat bit for bit, at float-rounding differences from production.
-5. **Circular unwrapping.**
-   - The default top cut and the OCR orientation check exist.
-   - Most predicted circles do not close (2 of 5 on circular fold 1), so the GNN must close
-     them before unwrapping work can show end to end.
-   - The orientation choice could be saved in the GUI too.
-6. **Crop recall.**
-   - Test the headroom with more generous crops of the human baselines (retrain and score).
-   - Test cropping on a heatmap that never loses ink (base or union map) while detecting with
-     CRAFT_k. The basecut cells test the base-map variant.
-7. **GUI races.** Should production make training steps strictly sequential (the next save
-   waits for the previous step), which is what the harness models?
-
-**Verifier readiness:**
-
-| Item | State |
-| --- | --- |
-| Couplings (re-cut, sync) | in place; their worth measured by the 2×2 in revision 2 |
-| Fresh CRAFT_0 per fold; 3 seeds; all-seeds rule; natural-null calibration | in place |
-| Common-sense checks per fold; analysis fixed before results | in place |
-| Faithfulness to the GUI | audited; two fixes in revision 2; rest documented above |
-| Code isolation and provenance | in place from revision 2 (snapshot, hashes) |
-| Run-to-run noise | CRAFT and GNN removed; OCR open (decision 4) |
-| Held-out confirmation, acceptance rule, cost tiering and fixtures | open (decisions 2-3; fixtures: keep upstream detections, layouts and crops when iterating a downstream part) |
-| Circular cuts and crop recall | open (decisions 5-6) |
+| Step | When | GPU | Outcome | Notes |
+| --- | --- | --- | --- | --- |
+| Ground truth backup and conversion | 2026-11-14 07:11 | none | 461 pages, 0 skipped | verified 2,161 changed lines, geometry unchanged |
+| Unit tests | 2026-11-14 | none | 12 + 14 new pass; 397 backend pass | |
+| CPU smoke (mahavakyartha fold 1, 2 test pages, tiny budgets) | 2026-11-14 | none | timed out at 3 h | CRAFT ladder (99 min) and GNN step 1 ran cleanly; CPU too slow (45 min per GNN epoch) |
+| GPU smoke (same job, through `expc_gpu_queue.py`) | 2026-11-14 16:08 | 1 | pass, 2.5 min | all 29 cells predicted and scored; fusion identity holds; perfect GNN = human layout on these pages (identical nodes); one flag, depth-0 Page CER pred 0.0988 < human 0.1003: one character on one page where the predicted layout merged lines (TextEdit 0.0854 vs 0.0761 the right way round), noise; empty OCR on tiny marginal lines (folio numbers) in every cell, as in the base OCR |
+| Pilot (seed 1111, fold 1, 5 manuscripts) | 2026-11-14 16:23-17:28 | 1 (2 jobs at a time) | 5/5 done | 14-47 min per fold (dvadasha longest), peak 5-11 GB reserved, 1.4-1.9 GB disk per fold after cleanup. All checks as expected: CRAFT_0 identity; CRAFT edits per test page 0 (dvadasha), 1 (moderate), 2-6 (dense), 4-5 (mahavakyartha), 18-37 (circular); re-cut crops 0/44 (dvadasha) to 23/80 (circular), no line gained or lost; sync keeps the corrected node counts; no cut line-id mismatch (circular 14-18 of 18 cuts transferred); every page predicted, ॥ present, no unpaired ।।. Two depth-0 ordering flags investigated: dvadasha pgnn 0.0982 vs human 0.0983 (one stray, noise); mahavakyartha pgnn worse than pred and human (45 strays, see caveats). Found GPU training nondeterminism (see Metrics and analysis); per-seed contrast spread added to `expc_aggregate.py` |
+| Full run (remaining 70 fold jobs) | queued 2026-11-14 17:33 | 1 (3 jobs at a time) | 12 done by 19:34 (seed 1111 folds 2-3, moderate and mahavakyartha fold 4) | `app/tests/logs/expC/_queue_full`; tmux `expc_full`. Restarted 19:35 on user decision: seed 1111 only for now (5 folds per manuscript); seeds 2222 and 3333 deferred, not dropped (`jobs_all_seeds.txt`; relisting them in `jobs.txt` requeues them). Three in-flight fold-4 jobs (dvadasha, dense, circular) were killed and rerun from scratch (each fold starts by deleting its directory) |
+| Seed 1111 remainder (8 fold jobs) | 2026-11-14 19:35 | 1 (up to 8 jobs; GPU 1 had no foreign process all day, so the start-up window was waived) | | tmux `expc_s1111`; with 3 jobs GPU 1 averaged about 60% utilisation because more than half of a fold is CPU work (layout post-processing, beam decoding, scoring); `config.json` in the queue dir retunes a running queue. With one seed the all-seeds sign rule cannot be applied: run-level noise is not covered, so differences of about 0.004 Page CER per manuscript stay unresolved. All 8 running by 19:53: GPU 1 at 95% mean utilisation over 10 min, peak 32.5 GB. Seed 1111 complete 20:57 (25/25 folds, 0 failed). `expc_checks.py --seed 1111`: no hard check failed (CRAFT_0 identity, re-cut line sets, cut line ids, pages, dandas); fresh base detection identical across the five folds of each manuscript (base CRAFT inference deterministic). Depth-0 ordering flags only: pgnn beats human by 0.0001-0.0003 on dvadasha (all folds) and moderate fold 4 (its lines lack the 15-46 human-added nodes), circular fold 5 pgnn < human on Page CER but not TextEdit, mahavakyartha pgnn worse (strays). Check 9: `pred:none` within 0.007 Page CER and 0.003 TextEdit of Experiment A per manuscript; dvadasha reproduces A within 0.0006 at every depth (`pred:GO` vs A joint, `human:O` vs A gt_layout). moderate and mahavakyartha Page CER sit about +0.002 above A even at depth 0 with TextEdit unchanged: the ground-truth conversion removed 2.5% and 3.4% of their characters (`।।` → `॥`, ZWNJ/ZWJ), which Page CER counts and TextEdit's `clean_string` strips. Interim seed-1111 aggregate in `app/tests/logs/expC/_aggregate_s1111` (`expc_aggregate.py --seeds 1111 --allow-partial`) |
+| Seeds 2222 and 3333 (50 fold jobs) | queued 2026-11-14 19:55 | 1 (shared cap of 8 of our jobs per card) | 50/50 done 2026-11-15 00:30, 0 failed | User decision 19:5x: run all 3 seeds after all (expected to finish well before the evening of 2026-11-15). Second queue `app/tests/logs/expC/_queue_s2222_3333`, tmux `expc_s23`, beside the seed-1111 queue instead of restarting it (no work lost); it counts every job of ours on the card, so the two queues together hold 8 per card. `_queue_full` keeps these jobs deferred, so nothing runs twice |
+| Checks, aggregate, figures | 2026-11-15 00:30-01:00 | none | complete | `expc_checks.py --seed {1111,2222,3333}`: 75/75 folds, no hard check failed; the same 10 depth-0 ordering flags in every seed (depth 0 involves no training). 13,020 page records per seed, all `success`; all 930 depth-0 records identical across the seeds. `expc_aggregate.py app/tests/logs/expC` (no `--allow-partial`): no fold or seed missing → `app/tests/logs/expC/_aggregate/`. Figures: `expc_figures.py app/tests/logs/expC/_aggregate` |
