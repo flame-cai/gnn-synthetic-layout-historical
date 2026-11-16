@@ -16,6 +16,26 @@ TOOL IMPROVEMENTS NOTES
 - finetuning craft - can we augment? rotate many times!! right now it is not robust at all.
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 Act as an expert in Geometric Deep Learning, Data effiency, use of domain knowledge and inductive biases, domain adaptation, model retrofitting, LLM+verifer harnesses, and Stage-wise supervised fine-tuning of a model cascade.
 
 In this application, we have a pipeline which digitized historical manuscripts with complex layouts. In step 1, CRAFT detects the character locations, then a GNN connects characters belonging to the same text-line together, next text-lines are cropped (and unwrapped), and then finally a CNN-BiLSTM-CTC detects the contents of the text-line images in Unicode Format.
@@ -32,12 +52,90 @@ Focus on the below points. You have all day to brainstorm, test, filter, investi
 - can we do some form of domain adaptation, where we use correctly predicted nodes by CRAFT from Text-lines which have _not_ received any manual user edits, to adapt the CRAFT model to the target manuscript? (but don't consider weak supervision finetuning right now). Maybe a mix of already correct, and user corrected nodes can do good..
 - please check if any hyperparameters can be tuned better so that we get a better curve. The Gaussian label mean vector and covariance matric, spacing between gaussians, (this might connect to using correctly predicted characters by CRAFT for finetuning). These are important because the downstream text-line image cropping relies heavily on CRAFT outputs (and also relies on ink based heuristics - which are also very important)
 - the text-line cropping and unwrapping algorithm (which uses the CRAFT heatmap and the GNN predicions, and ink based binarization heuristics) can be made to have higher recall and less precision in the following sense: right now the algorithm crops mantras and diacritics probably coming from adjacent text-lines from above or below using a heuristic algorithm. This heuristic cropping is especially has higher precision when a text-line is also getting unwrapped. So perhaps we can slightly loosen the cropping and make it have a bit more "high recall" i.e all the ink from the current text-line is present, but ink from adjacent text-line can also be present, instead of it having "high precision" i.e what ever is cropped contains ink from the current text-line, but ink from the current text-line can also be left out from the crop along with ink from the adjacent textline. With this ablation, I am hope that CGO-GO difference in larger in experiment C harness than experiment A harness for manuscript circular layout - due to compounding effects we might get due to recutting and resyncing based on heatmap predictions by finetuned craft.
-- First please study and understand the current pipeline and finetuning recipe in the harness (this is different than the one deployed in production app right now), and think about it carefully from a "fine-tuning of a model cascade" lens.
+
+
+
+Important points:
+- First please study and understand the current pipeline and finetuning recipe in the harness (this is different than the one deployed in production app right now), and think about it carefully from a "fine-tuning of a model cascade" lens, and how we can get compounded effects by finetuning the core CRAFT model.
+- You may add opt-in code paths in src/craft_finetuning/ and app/recognition/line_segmentation/, selected only by the Experiment C switches, as long as production defaults stay byte-identical and unit tests prove it." Otherwise it will stop and ask the first time it needs to.
 - you have the next 48 hours so think and plan carefully and use this time fully.
 - Use GPU 1 only.
 - clean up space by deleting finetuned models of failed candidate recipes from time to time.
 - Use conda environment "gnn_layout" of user "kartik"
 - Use tmux to launch runs so that I can log off
+
+Run the autonomous Experiment C recipe search: follow "Autonomous recipe search" in
+experiments/downstream_ocr/EXPERIMENT_C.md. Start from the decision log and run rounds
+until a stop rule fires.
+Budget: 48 GPU-hours of GPU 1
+Parts in scope: CRAFT, cropping and unwrapping.
+Do not ask me to choose winners; apply the runbook's rules. Ask me only before a production
+change or a deviation from the runbook. Finish with the final report.
+
+
+
+  Repository and rules                                                                                                                                       
+  - AGENTS.md, ENGINEERING_DOCTRINE.md, VISION.md                                                                                                            
+  - RESEARCH_HARNESS.md (the LLM+verifier contract; promotion vs production adoption)                                                                        
+  - METRICS.md (TextEdit and Page CER; what clean_string strips)                                                                                             
+                                                                                                                                                             
+  Experiment C: design, harness, baseline, runbook                                                                                                           
+  - experiments/downstream_ocr/EXPERIMENT_C.md: all of it. "What Experiment C measures",                                                                     
+    "Autonomous recipe search" (rules, tools, compounding, decision log), "Current baseline",                                                                
+    "Caveats, open decisions", "Specification", and the "Record" (the revision-2 audit says                                                                  
+    how the harness differs from the GUI)                                                                                                                    
+  - app/tests/logs/expC_r2/_aggregate/report.md (the incumbent's numbers)                                                                                    
+  - experiments/downstream_ocr/experiment_c.py (cells, ladders, couplings, recipe switches)                                                                  
+  - experiments/downstream_ocr/craft_ladder.py (sync, overlay of CRAFT_k detections)                                                                         
+  - experiments/downstream_ocr/runners.py (crop preparation, crop overrides)                                                                                 
+  - experiments/downstream_ocr/scripts/expc_gpu_queue.py, expc_checks.py, expc_aggregate.py,                                                                 
+    expc_compare.py                                                                                                                                          
+  - experiments/downstream_ocr/tests/test_experiment_c.py                                                                                                    
+    local_polygons_stable_unwrap.py, local_polygons.py, unwrap.py, geometry.py, ocr_crops.py,                                                                
+    registry.py
+  - app/gnn_inference.py (generate_xml_and_images_for_page: layout to PAGE-XML and crops)
+  - app/recognition/pagexml_line_dataset.py (how training crops are cut)
+  - PRODUCTION.md, sections "Production OCR Crop Boundary" and "Production Layout Save Boundary"
+  - RESEARCH_HARNESS.md, section "2. Text-Line Segmentation To OCR Crops Harness" (earlier
+    crop-strategy work)
+
+  GNN and OCR (fixed in this search, but in the cascade)
+  - src/gnn_training/gnn_finetuning.py; experiments/downstream_ocr/configs/gnn_finetuning_no_deleted_nodes.yaml
+  - GNN_PRETRAINING_IMPROVEMENTS.md
+  - experiments/ocr_recipe_iterations/README.md and RECIPES.md (OCR recipes and rejected ideas)
+  - app/recognition/active_learning_recipe.py 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
