@@ -33,6 +33,8 @@ def report(fold_dir: Path, compare_root: Path | None = None) -> list[str]:
     manifest = json.loads((fold_dir / "manifest.json").read_text())
     test_ids = checks["fold"]["test_page_ids"]
     print(f"\n=== {fold_dir.relative_to(fold_dir.parents[2])}  ({manifest['total_seconds'] / 60:.0f} min, device {manifest['device']})")
+    if manifest.get("recipes") and not manifest["recipes"].get("is_default"):
+        print("recipes (candidate):", {k: v for k, v in manifest["recipes"].items() if k != "gnn_config_sha256"})
     print("timings (s):", {k: v for k, v in manifest["timings_seconds"].items() if v >= 30}, "| CUDA peak MB:", manifest.get("cuda_peak_mb"))
 
     svf = checks["stored_vs_fresh_base_detection"]
@@ -122,10 +124,15 @@ def report(fold_dir: Path, compare_root: Path | None = None) -> list[str]:
         print(f"vs {compare_root.name}: different test pages (smoke?), not compared")
     elif same_pages:
         theirs = json.loads((other / "summary.json").read_text())
+        # recipe search: a candidate that changes cropping moves the untuned cells too
+        crop_mine = (manifest.get("recipes") or {}).get("crop_overrides") or {}
+        crop_theirs = (json.loads((other / "manifest.json").read_text()).get("recipes") or {}).get("crop_overrides") or {}
+        if crop_mine != crop_theirs:
+            print(f"vs {compare_root.name}: crop overrides differ ({crop_mine} vs {crop_theirs}); untuned cells may move")
         moved = []
         for mid in sorted(set(summary) & set(theirs)):
             d = {m: abs(summary[mid][m] - theirs[mid][m]) for m in ("micro_page_cer", "textedit_all_page_avg")}
-            if summary[mid]["depth"] == 0 and any(d.values()):
+            if summary[mid]["depth"] == 0 and any(d.values()) and crop_mine == crop_theirs:
                 flags.append(f"untuned {mid} differs from {compare_root.name} by {d}")
             elif summary[mid]["depth"] > 0:
                 moved.append(d["micro_page_cer"])

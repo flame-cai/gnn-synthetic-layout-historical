@@ -110,6 +110,122 @@ COUPLING_OUTPUT_ROOT = REPO_ROOT / "app" / "tests" / "logs" / "expC_2x2"
 DESIGNS = ("main", "coupling_2x2", "full")
 
 
+# --------------------------------------------------------------------------- recipes
+
+
+@dataclasses.dataclass(frozen=True)
+class Recipes:
+    """The recipe of each pipeline part a fold runs (the autonomous recipe search of
+    EXPERIMENT_C.md, 2026-11-16). Every field at its default is revision 2 exactly.
+
+    * ``craft``: a ``craft_finetuning.recipes`` name; it must detect anchored.
+    * ``gnn_config``: a GNN fine-tuning YAML shaped like the canonical one (relative paths
+      inside it resolve against the repository root); deleted-node supervision must stay off.
+    * ``ocr``: an ``OCR_RECIPE_REVISIONS`` name, applied to the GUI's base runtime recipe.
+    * ``crop_overrides``: keys of the production line-segmentation strategy's runtime config,
+      applied on top of each manuscript's ``line_segmentation_args`` wherever lines are cut
+      (training crops, predicted, perfect-GNN and human layouts); stored as sorted
+      ``(key, JSON value)`` pairs so the dataclass stays hashable.
+    """
+    craft: str = CRAFT_RECIPE
+    gnn_config: str = str(CANONICAL_GNN_CONFIG)
+    ocr: str = OCR_RECIPE
+    crop_overrides: tuple = ()
+
+    @classmethod
+    def build(cls, *, craft=None, gnn_config=None, ocr=None, crop_overrides=None) -> "Recipes":
+        crop = tuple(sorted((str(k), json.dumps(v, sort_keys=True)) for k, v in dict(crop_overrides or {}).items()))
+        return cls(craft=craft or CRAFT_RECIPE,
+                   gnn_config=str(Path(gnn_config).resolve()) if gnn_config else str(CANONICAL_GNN_CONFIG),
+                   ocr=ocr or OCR_RECIPE, crop_overrides=crop)
+
+    @property
+    def gnn_config_path(self) -> Path:
+        return Path(self.gnn_config)
+
+    def crop_dict(self) -> dict:
+        return {k: json.loads(v) for k, v in self.crop_overrides}
+
+    def identity(self) -> dict:
+        """What decides the results: names, the GNN config's content (with the two YAMLs it
+        refers to), and the crop overrides. Equal identities = the same recipes."""
+        return {"craft": self.craft, "gnn_config_sha256": gnn_config_sha256(self.gnn_config_path), "ocr": self.ocr,
+                "crop_overrides": self.crop_dict()}
+
+    def is_default(self) -> bool:
+        return self.identity() == DEFAULT_RECIPES.identity()
+
+    def manifest(self) -> dict:
+        return {**self.identity(), "gnn_config": self.gnn_config, "is_default": self.is_default()}
+
+
+def gnn_config_sha256(config_path: Path) -> str:
+    """sha256 over a GNN fine-tuning config and the augmentation and preprocessing configs it
+    names (relative paths resolve against the repository root, as ``write_seeded_gnn_config`` does)."""
+    import yaml
+
+    config_path = Path(config_path)
+    payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    h = hashlib.sha256(_sha256(config_path).encode())
+    for key in ("augmentation_config", "preprocessing_config"):
+        h.update(f"{key}\0{_sha256(REPO_ROOT / payload[key])}\n".encode())
+    return h.hexdigest()
+
+
+DEFAULT_RECIPES = Recipes()
+
+
+def production_crop_config_keys() -> set[str]:
+    _ensure_app_import_path()
+    from recognition.line_segmentation.runtime_config import PRODUCTION_STRATEGY_RUNTIME_CONFIGS
+    from recognition.line_segmentation.strategy_config import get_production_strategy_name
+
+    return set(PRODUCTION_STRATEGY_RUNTIME_CONFIGS[get_production_strategy_name()])
+
+
+def load_crop_overrides(value: str | None) -> dict:
+    """``--crop-overrides``: a JSON object, inline or in a file. Every key must be a key of the
+    production strategy's runtime config (a typo would otherwise be silently ignored)."""
+    if not value:
+        return {}
+    path = Path(value)
+    overrides = json.loads(path.read_text(encoding="utf-8") if path.is_file() else value)
+    if not isinstance(overrides, dict):
+        raise ValueError(f"--crop-overrides must be a JSON object, got {type(overrides).__name__}")
+    unknown = sorted(set(overrides) - production_crop_config_keys())
+    if unknown:
+        raise ValueError(f"unknown crop config keys {unknown}; known: {sorted(production_crop_config_keys())}")
+    return overrides
+
+
+def validate_recipes(recipes: Recipes) -> None:
+    """Fail before any GPU work if a switch names something that does not exist or that
+    Experiment C cannot run (non-anchored CRAFT, a GNN config missing its parts)."""
+    import yaml
+
+    _ensure_src_path()
+    from craft_finetuning.recipes import fusion_config, recipe_config
+
+    recipe_config(recipes.craft)
+    if not fusion_config(recipes.craft).enabled:
+        raise ValueError(f"CRAFT recipe {recipes.craft!r} does not detect anchored; Experiment C needs anchored detection")
+    _ensure_app_import_path()
+    from recognition.active_learning_recipe import OCR_RECIPE_REVISIONS
+
+    if recipes.ocr not in OCR_RECIPE_REVISIONS:
+        raise ValueError(f"unknown OCR recipe revision {recipes.ocr!r}; known: {sorted(OCR_RECIPE_REVISIONS)}")
+    payload = yaml.safe_load(recipes.gnn_config_path.read_text(encoding="utf-8"))
+    for key in ("augmentation_config", "preprocessing_config", "random_seed", "training_params"):
+        if key not in payload:
+            raise ValueError(f"GNN config {recipes.gnn_config} has no {key!r}")
+    for key in ("augmentation_config", "preprocessing_config"):
+        if not (REPO_ROOT / payload[key]).is_file():
+            raise ValueError(f"GNN config {recipes.gnn_config}: {key} {payload[key]} not found")
+    unknown = sorted(set(recipes.crop_dict()) - production_crop_config_keys())
+    if unknown:
+        raise ValueError(f"unknown crop config keys {unknown}")
+
+
 # --------------------------------------------------------------------------- cells
 
 
@@ -233,14 +349,14 @@ def ocr_ladder_name(cell: str) -> str | None:
 # --------------------------------------------------------------------------- seeds
 
 
-def seed_settings(seed: int) -> dict:
+def seed_settings(seed: int, gnn_config: Path = CANONICAL_GNN_CONFIG) -> dict:
     """The training seeds of every model for one Experiment C seed; seed 1111 reproduces
     each recipe's own seeds (CRAFT 1111, GNN 43 / augmentation 42, OCR manualSeed 1111
     and split seed 42), the other seeds shift all of them (OCR as ocr_recipe_iterations/run.py)."""
     import yaml
 
     offset = int(seed) - REFERENCE_SEED
-    gnn = yaml.safe_load(CANONICAL_GNN_CONFIG.read_text(encoding="utf-8"))
+    gnn = yaml.safe_load(Path(gnn_config).read_text(encoding="utf-8"))
     augment = yaml.safe_load((REPO_ROOT / gnn["augmentation_config"]).read_text(encoding="utf-8"))
     return {
         "seed": int(seed),
@@ -252,13 +368,15 @@ def seed_settings(seed: int) -> dict:
     }
 
 
-def write_seeded_gnn_config(seed: int, out_dir: Path, *, smoke: bool = False) -> Path:
-    """The canonical GNN fine-tuning config with this seed's seeds (and augmentation
-    workers capped for a shared machine); seed 1111 changes no setting."""
+def write_seeded_gnn_config(seed: int, out_dir: Path, *, smoke: bool = False,
+                            gnn_config: Path = CANONICAL_GNN_CONFIG) -> Path:
+    """The GNN fine-tuning config (canonical by default; ``--gnn-config`` for a candidate)
+    with this seed's seeds (and augmentation workers capped for a shared machine); seed 1111
+    changes no setting."""
     import yaml
 
-    settings = seed_settings(seed)
-    payload = yaml.safe_load(CANONICAL_GNN_CONFIG.read_text(encoding="utf-8"))
+    settings = seed_settings(seed, gnn_config)
+    payload = yaml.safe_load(Path(gnn_config).read_text(encoding="utf-8"))
     augment = yaml.safe_load((REPO_ROOT / payload["augmentation_config"]).read_text(encoding="utf-8"))
     augment["general"]["base_seed"] = settings["gnn_augmentation_base_seed"]
     augment["general"]["num_workers"] = GNN_AUGMENTATION_WORKERS
@@ -388,7 +506,7 @@ def craft_training_plan(edit_counts: list[int]) -> list[list[int] | None]:
 
 
 def run_incremental_craft_ladder(*, paths: ManuscriptPaths, fold: Fold, depth: int, seed: int, out_dir: Path,
-                                 device, smoke: bool = False) -> dict[int, dict]:
+                                 device, smoke: bool = False, craft_recipe: str = CRAFT_RECIPE) -> dict[int, dict]:
     """CRAFT_0 (the base detector) and CRAFT_1..CRAFT_depth, each continuing the previous
     one, with their anchored detections of every test page and of training pages 1..k
     (all training pages for CRAFT_0) in ``step_<k>/``. One base pass per page serves
@@ -405,12 +523,12 @@ def run_incremental_craft_ladder(*, paths: ManuscriptPaths, fold: Fold, depth: i
     from craft_finetuning.recipes import fusion_config, recipe_config
     from craft_finetuning.train import finetune
 
-    cfg = dataclasses.replace(recipe_config(CRAFT_RECIPE), seed=int(seed))
+    cfg = dataclasses.replace(recipe_config(craft_recipe), seed=int(seed))
     if smoke:
         cfg = dataclasses.replace(cfg, steps=2, steps_per_extra_page=0, max_steps=2)
-    fusion = fusion_config(CRAFT_RECIPE)
+    fusion = fusion_config(craft_recipe)
     if not fusion.enabled:
-        raise AssertionError(f"{CRAFT_RECIPE} is expected to detect anchored")
+        raise AssertionError(f"{craft_recipe} is expected to detect anchored")
     min_distance = manuscript_min_distance(paths.root)
     image_dir = paths.root / "images_resized"
     base = load_craft(None, device)
@@ -896,7 +1014,7 @@ def orientation_summary(per_line_predictions) -> dict:
 
 def run_fold(*, paths: ManuscriptPaths, fold: Fold, seed: int, fold_dir: Path, depths=DEPTHS, smoke: bool = False,
              max_test_pages: int | None = None, keep_checkpoints: bool = False, coupling_2x2: bool = False,
-             design: str | None = None, deterministic: bool = False) -> dict:
+             design: str | None = None, deterministic: bool = False, recipes: Recipes = DEFAULT_RECIPES) -> dict:
     import torch
 
     _ensure_app_import_path()
@@ -909,8 +1027,9 @@ def run_fold(*, paths: ManuscriptPaths, fold: Fold, seed: int, fold_dir: Path, d
     started = time.time()
     shutil.rmtree(fold_dir, ignore_errors=True)
     fold_dir.mkdir(parents=True)
-    settings = seed_settings(seed)
-    select_ocr_recipe_revision(OCR_RECIPE)
+    settings = seed_settings(seed, recipes.gnn_config_path)
+    select_ocr_recipe_revision(recipes.ocr)
+    runners.select_crop_overrides(recipes.crop_dict())
     recipe = _load_gui_runtime_ocr_recipe()
     if smoke:
         recipe = dataclasses.replace(recipe, num_iter=5, num_iter_per_history_line=None, max_num_iter=None)
@@ -919,7 +1038,7 @@ def run_fold(*, paths: ManuscriptPaths, fold: Fold, seed: int, fold_dir: Path, d
     if deterministic:
         enable_determinism()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    gnn_config = write_seeded_gnn_config(seed, fold_dir / "configs", smoke=smoke)
+    gnn_config = write_seeded_gnn_config(seed, fold_dir / "configs", smoke=smoke, gnn_config=recipes.gnn_config_path)
     timings, checks = {}, {"fold": {"train_page_ids": list(fold.train_page_ids), "test_page_ids": list(fold.test_page_ids)}}
 
     def timed(name, fn):
@@ -931,7 +1050,8 @@ def run_fold(*, paths: ManuscriptPaths, fold: Fold, seed: int, fold_dir: Path, d
 
     # 1. CRAFT_k and its detections
     craft = timed("craft_ladder", lambda: run_incremental_craft_ladder(
-        paths=paths, fold=fold, depth=depth, seed=settings["craft_seed"], out_dir=fold_dir / "craft", device=device, smoke=smoke))
+        paths=paths, fold=fold, depth=depth, seed=settings["craft_seed"], out_dir=fold_dir / "craft", device=device, smoke=smoke,
+        craft_recipe=recipes.craft))
     craft_dir = {k: Path(v["step_dir"]) for k, v in craft.items()}  # 0: the base detector (CRAFT off)
     checks["craft_fusion"] = {k: [{"page_id": w["page_id"], "nodes": w["nodes"], **w["fusion"]} for w in v["written"]]
                               for k, v in craft.items()}
@@ -1085,7 +1205,8 @@ def run_fold(*, paths: ManuscriptPaths, fold: Fold, seed: int, fold_dir: Path, d
         "experiment": "C", "manuscript": paths.manuscript_id, "fold_id": fold.fold_id, "seed": seed, "settings": settings,
         "depths": list(depths), "smoke": smoke, "max_test_pages": max_test_pages,
         "design": design, "arms": sorted(arms), "deterministic": deterministic_state(),
-        "craft_recipe": CRAFT_RECIPE, "ocr_recipe": OCR_RECIPE, "ocr_recipe_fields": recipe.to_dict(),
+        "craft_recipe": recipes.craft, "ocr_recipe": recipes.ocr, "ocr_recipe_fields": recipe.to_dict(),
+        "recipes": recipes.manifest(), "crop_overrides_applied": runners.active_crop_overrides(),
         "gnn_config": str(gnn_config), "canonical_gnn_config": str(CANONICAL_GNN_CONFIG),
         "base_ocr_checkpoint_sha256": _sha256(BASE_OCR_CHECKPOINT), "pretrained_gnn_sha256": _sha256(PRETRAINED_GNN_MODEL),
         "device": str(device), "timings_seconds": timings, "total_seconds": round(time.time() - started, 1),
@@ -1151,6 +1272,37 @@ def root_design_guard(output_root: Path, design: str, smoke: bool) -> None:
     _write_json(marker, {"design": design, "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
 
 
+def root_recipes_guard(output_root: Path, recipes: Recipes, smoke: bool) -> None:
+    """One output root holds one recipe set, so a root's folds are always comparable: the
+    two fixed roots and any root that already holds revision-2 folds without a marker take
+    only the default recipes; any other root is claimed by its first run (``_recipes.json``)
+    and refused to a different recipe set."""
+    root = Path(output_root).resolve()
+    identity = recipes.identity()
+    if root in {OUTPUT_ROOT.resolve(), COUPLING_OUTPUT_ROOT.resolve()}:
+        if not recipes.is_default():
+            sys.exit(f"{root} holds the default recipes only")
+        return
+    marker = root / "_recipes.json"
+    if marker.exists():
+        claimed = json.loads(marker.read_text(encoding="utf-8"))["identity"]
+        if claimed != identity:
+            sys.exit(f"{root} holds recipes {claimed}, not {identity}")
+        return
+    if any(root.glob("*/seed_*/fold_*/DONE.json")) and not recipes.is_default():
+        sys.exit(f"{root} already holds folds run with the default recipes (no _recipes.json)")
+    root.mkdir(parents=True, exist_ok=True)
+    _write_json(marker, {"identity": identity, "recipes": recipes.manifest(), "smoke": smoke,
+                         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+
+
+def recipes_from_args(args) -> Recipes:
+    recipes = Recipes.build(craft=args.craft_recipe, gnn_config=args.gnn_config, ocr=args.ocr_recipe,
+                            crop_overrides=load_crop_overrides(args.crop_overrides))
+    validate_recipes(recipes)
+    return recipes
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--manuscript", required=True, choices=MANUSCRIPTS)
@@ -1166,7 +1318,15 @@ def main(argv=None) -> None:
     parser.add_argument("--max-test-pages", type=int)
     parser.add_argument("--depths", type=int, nargs="+", default=list(DEPTHS))
     parser.add_argument("--redo", action="store_true", help="rerun folds that already have DONE.json")
+    # recipe switches (autonomous recipe search, EXPERIMENT_C.md); defaults = revision 2
+    parser.add_argument("--craft-recipe", help=f"craft_finetuning.recipes name (default {CRAFT_RECIPE}; must detect anchored)")
+    parser.add_argument("--gnn-config", help=f"GNN fine-tuning YAML (default {CANONICAL_GNN_CONFIG.relative_to(REPO_ROOT)})")
+    parser.add_argument("--ocr-recipe", help=f"OCR_RECIPE_REVISIONS name (default {OCR_RECIPE})")
+    parser.add_argument("--crop-overrides", help="JSON object or a JSON file: production line-segmentation strategy "
+                                                 "config keys applied on top of each manuscript's line_segmentation_args "
+                                                 "(default: none)")
     args = parser.parse_args(argv)
+    recipes = recipes_from_args(args)
     if args.coupling_2x2 and args.design not in (None, "coupling_2x2"):
         sys.exit("--coupling-2x2 contradicts --design")
     design = args.design or ("coupling_2x2" if args.coupling_2x2 else "main")
@@ -1174,6 +1334,8 @@ def main(argv=None) -> None:
         sys.exit("--design full needs its own --output-root")
     output_root = Path(args.output_root or (COUPLING_OUTPUT_ROOT if design == "coupling_2x2" else OUTPUT_ROOT))
     root_design_guard(output_root, design, args.smoke)
+    root_recipes_guard(output_root, recipes, args.smoke)
+    print(f"recipes: {recipes.manifest()}", flush=True)
     if args.deterministic:
         enable_determinism()  # before anything touches CUDA (cuBLAS reads its workspace setting once)
     paths = default_manuscript_paths(REPO_ROOT / "app" / "input_manuscripts" / args.manuscript)
@@ -1188,7 +1350,7 @@ def main(argv=None) -> None:
         run_fold(paths=paths, fold=fold, seed=args.seed, fold_dir=fold_dir, depths=tuple(sorted(args.depths)),
                  smoke=args.smoke, max_test_pages=args.max_test_pages,
                  keep_checkpoints=(args.seed == REFERENCE_SEED and fold.fold_id == "fold_1" and not args.smoke),
-                 design=design, deterministic=args.deterministic)
+                 design=design, deterministic=args.deterministic, recipes=recipes)
 
 
 if __name__ == "__main__":

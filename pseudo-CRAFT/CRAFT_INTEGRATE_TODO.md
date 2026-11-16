@@ -16,22 +16,28 @@ TOOL IMPROVEMENTS NOTES
 - finetuning craft - can we augment? rotate many times!! right now it is not robust at all.
 
 
-Act as an expert in Geometric Deep Learning, Data effiency, use of domain knowledge and inductive biases, graph neural networks, domain adaptation, model retrofitting, and LLM+verifer harnesses.
+Act as an expert in Geometric Deep Learning, Data effiency, use of domain knowledge and inductive biases, domain adaptation, model retrofitting, LLM+verifer harnesses, and Stage-wise supervised fine-tuning of a model cascade.
 
 In this application, we have a pipeline which digitized historical manuscripts with complex layouts. In step 1, CRAFT detects the character locations, then a GNN connects characters belonging to the same text-line together, next text-lines are cropped (and unwrapped), and then finally a CNN-BiLSTM-CTC detects the contents of the text-line images in Unicode Format.
 
 The repository also has a LLM+verfier harness. This harness can be used as follows:
-The LLM (You) comes up with better and better finetuning, domain adaptation recipes and pipeline updates, and the verifier check and quantifies which recipes helped significantly (using metrics TextEdit and Page CER).
+The LLM (You) comes up with better and better recipes which may involve (updated finetuning hyperparameters, domain adaptation, augmentation, new recipe design, algorithm updates, or any other pipeline updates) and the verifier checks and quantifies which recipes helped significantly (using metrics TextEdit and Page CER).
 
-Using this LLM+verfier harness, I want you the LLM to brainstorm and update the CRAFT finetuning recipes (CRAFT finetuning recipe 2), based on the following observations, and then add the new recipe to Experiment A figures. We expect the newer discovered recipe to be better than the current recipe: where we finetune CRAFT, finetune GNN, finetune OCR model (and do not remove white spaces)
+Using this LLM+verfier harness, I want you the LLM to brainstorm and update the current CRAFT finetuning recipe and the downstream text-line image cropping and unwrapping recipe, based on the following observations below. We expect the newer discovered recipe to be better than the current recipe: where we finetune CRAFT, finetune GNN, finetune OCR model (and do not remove white spaces)
 
 
 Focus on the below points. You have all day to brainstorm, test, filter, investigate failure cause, juxtapose winners, brainstorm - repeat:
 
 - while finetuning CRAFT can we do some data augmentation? I noticed that rotating an image makes CRAFT fail on some characters which it had previously learnt to detect. It is also not Translation equivariant.
 - can we do some form of domain adaptation, where we use correctly predicted nodes by CRAFT from Text-lines which have _not_ received any manual user edits, to adapt the CRAFT model to the target manuscript? (but don't consider weak supervision finetuning right now). Maybe a mix of already correct, and user corrected nodes can do good..
-- please check if any hyperparameters can be tuned better so that we get a better curve in Experiment A. The Gaussian label mean vector and covariance matric, spacing between gaussians, (this might connect to using correctly predicted characters by CRAFT for finetuning). These are important because the downstream text-line image cropping relies heavily on CRAFT outputs (and also relies on ink based heuristics - which are also very important)
-- the text-line cropping and unwrapping algorithm (which uses the CRAFT heatmap and the GNN predicions, and ink based binarization heuristics) can be made to have higher recall and less precision in the following sense: right now the algorithm crops mantras and diacritics probably coming from adjacent text-lines from above or below using a heuristic algorithm. This heuristic cropping is especially has higher precision when a text-line is also getting unwrapped. So perhaps we can loosen the cropping and make it have "high recall" i.e all the ink from the current text-line is present, but ink from adjacent text-line can also be present, instead of it having "high precision" i.e what ever is cropped contains ink from the current text-line, but ink from the current text-line can also be left out from the crop along with ink from the adjacent textline. With this ablation, I am hope that CGO-GO difference in larger in experiment C harness than experiment A harness for manuscript circular layout - due to compounding effects we might get due to recutting and resyncing based on heatmap predictions by finetuned craft.
+- please check if any hyperparameters can be tuned better so that we get a better curve. The Gaussian label mean vector and covariance matric, spacing between gaussians, (this might connect to using correctly predicted characters by CRAFT for finetuning). These are important because the downstream text-line image cropping relies heavily on CRAFT outputs (and also relies on ink based heuristics - which are also very important)
+- the text-line cropping and unwrapping algorithm (which uses the CRAFT heatmap and the GNN predicions, and ink based binarization heuristics) can be made to have higher recall and less precision in the following sense: right now the algorithm crops mantras and diacritics probably coming from adjacent text-lines from above or below using a heuristic algorithm. This heuristic cropping is especially has higher precision when a text-line is also getting unwrapped. So perhaps we can slightly loosen the cropping and make it have a bit more "high recall" i.e all the ink from the current text-line is present, but ink from adjacent text-line can also be present, instead of it having "high precision" i.e what ever is cropped contains ink from the current text-line, but ink from the current text-line can also be left out from the crop along with ink from the adjacent textline. With this ablation, I am hope that CGO-GO difference in larger in experiment C harness than experiment A harness for manuscript circular layout - due to compounding effects we might get due to recutting and resyncing based on heatmap predictions by finetuned craft.
+- First please study and understand the current pipeline and finetuning recipe in the harness (this is different than the one deployed in production app right now), and think about it carefully from a "fine-tuning of a model cascade" lens.
+- you have the next 48 hours so think and plan carefully and use this time fully.
+- Use GPU 1 only.
+- clean up space by deleting finetuned models of failed candidate recipes from time to time.
+- Use conda environment "gnn_layout" of user "kartik"
+- Use tmux to launch runs so that I can log off
 
 
 

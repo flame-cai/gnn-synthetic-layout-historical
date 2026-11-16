@@ -84,7 +84,16 @@ INTERACTIONS_2X2 = [
 # "full" (revision 2, 2026-11-15): every arm and the coupling cells in one run, so the main
 # contrasts are native (no "(rerun)" replicas) and the 2x2 ones share their models.
 ARMS_FULL = {"pred": ARMS_2X2["pred"], "pgnn": ARMS["pgnn"], "human": ARMS["human"]}
-CONTRASTS_FULL = CONTRASTS + [c for c in CONTRASTS_2X2 if not c[1].startswith("R")]
+# Added 2026-11-16 for the recipe search (each part's own contrasts, EXPERIMENT_C.md "What each
+# kind of candidate can move"); full design only, so earlier designs' tables are unchanged.
+# With an untuned cell at every depth, "none" resolves to the same-depth (LM-decoded) one.
+CONTRASTS_SEARCH = [
+    ("GNN ft alone", "2 GNN", "pred:G", "pred:none"),
+    ("OCR ft alone", "8 OCR", "pred:O", "pred:none"),
+    ("OCR ft, GNN on", "8 OCR", "pred:GO", "pred:G"),
+    ("OCR ft, human layout", "8 OCR", "human:O", "human:none"),
+]
+CONTRASTS_FULL = CONTRASTS + [c for c in CONTRASTS_2X2 if not c[1].startswith("R")] + CONTRASTS_SEARCH
 INTERACTIONS_FULL = [INTERACTION] + [i for i in INTERACTIONS_2X2 if "(rerun)" not in i[0]]
 DESIGNS = {"main": (ARMS, CONTRASTS, [INTERACTION]), "coupling_2x2": (ARMS_2X2, CONTRASTS_2X2, INTERACTIONS_2X2),
            "full": (ARMS_FULL, CONTRASTS_FULL, INTERACTIONS_FULL)}

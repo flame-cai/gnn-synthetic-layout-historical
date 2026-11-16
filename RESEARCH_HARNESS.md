@@ -20,9 +20,13 @@ The harness is currently used for two parts of the pipeline:
 
 Experiment C (`experiments/downstream_ocr/EXPERIMENT_C.md`) is being prepared as the
 whole-pipeline verifier for CRAFT, GNN, OCR and cropping recipes. It replays the GUI's
-manuscript-local fine-tuning of all three models. Its section "For each new recipe
-iteration" is the runbook: pre-registration, run, checks, the three report tables, the
-decision log, and what is still to be built or decided before the first iteration.
+manuscript-local fine-tuning of all three models. Its section "Autonomous
+recipe search" is the runbook. The search runs in rounds without asking the user:
+pre-registration, a one-seed screen, three-seed confirmation, and fixed winner and
+compounding rules. The winners are then combined in the next round. The section also has
+the decision log, the prompt that starts or resumes the search, and its tools: recipe
+switches in `experiment_c.py`, and `scripts/expc_compare.py`, which compares a candidate
+with the incumbent and returns the verdicts.
 
 The same pattern can be reused for other pipeline stages if the stage boundary,
 metrics, source-of-truth config, and promotion workflow are made explicit first.

@@ -4,8 +4,8 @@
 for recipe iterations: CRAFT `craft_recipe_2`, the canonical GNN recipe, OCR
 `improved_recipe_6` and production cropping (`app/tests/logs/expC_r2/`). Experiment C is to
 become the verifier of the LLM + verifier harness (`RESEARCH_HARNESS.md`).
-[For each new recipe iteration](#for-each-new-recipe-iteration) says what every iteration has
-to do, and opens with what is still missing before the first one.
+The [autonomous recipe search](#autonomous-recipe-search) runs rounds of candidates on its
+own. It picks winners by fixed rules, combines them, and its tools are built.
 
 Code (under `experiments/downstream_ocr/`): `experiment_c.py` (one job = one manuscript, seed
 and fold); `scripts/expc_gpu_queue.py` (GPU queue); `scripts/expc_snapshot.py` (frozen code
@@ -15,8 +15,8 @@ contrasts); `scripts/expc_figures.py` (figures). Unit tests: `tests/test_experim
 
 Contents:
 1. [What Experiment C measures](#what-experiment-c-measures)
-2. [For each new recipe iteration](#for-each-new-recipe-iteration): the runbook, the
-   compounding questions and the decision log
+2. [Autonomous recipe search](#autonomous-recipe-search): the rules, the rounds, the
+   compounding questions, the decision log and the prompt
 3. [Current baseline: results of revision 2](#current-baseline-results-of-revision-2)
 4. [Caveats, open decisions and verifier readiness](#caveats-open-decisions-and-verifier-readiness)
 5. [Specification](#specification), fixed 2026-11-14, before any result
@@ -59,103 +59,140 @@ older CRAFT and are never re-derived. While CGO and CGO_indep tie, the GUI ties 
 CGO can stand for it. If they come apart, the GUI's own result lies somewhere between them,
 unmeasured (decision 1).
 
-## For each new recipe iteration
+## Autonomous recipe search
 
-An iteration changes **one** part of the pipeline: the CRAFT, GNN or OCR recipe, or cropping
-and unwrapping. It changes that part the same way for every manuscript and is compared with the
-incumbent, which is revision 2 (`app/tests/logs/expC_r2/`) until a candidate is adopted.
+The search runs on its own, in rounds (user decision 2026-11-16). The session proposes
+candidates, runs them, picks winners by the fixed rules below, combines the winners' ideas and
+tries again. It does not ask the user to choose winners. It asks only before a production
+change, or before deviating from this runbook. AGENTS.md's GPU rules and the cleanup rules
+always apply.
 
-### Before the first iteration
+A **candidate** changes the CRAFT, GNN or OCR recipe, or cropping and unwrapping. It changes
+its part the same way for every manuscript. A combined candidate may change several parts. The
+**incumbent** is revision 2 (`app/tests/logs/expC_r2/`) until a round produces a winner.
 
-| Missing | State | Why it is needed |
-| --- | --- | --- |
-| Recipe switches | Not built. `experiment_c.py` hard-codes `CRAFT_RECIPE`, `OCR_RECIPE` and `CANONICAL_GNN_CONFIG`; cropping and unwrapping are production code with no switch | A candidate must be chosen by a flag and recorded in `manifest.json`, without touching the incumbent's code path |
-| Candidate-vs-incumbent comparison | Not built. `expc_aggregate.py` compares cells inside one root | The decision contrast pairs two roots slot by slot (manuscript, fold, page, seed), with the same bootstrap and seed rule |
-| Acceptance rule with a minimum effect | **Decided 2026-11-16** (step 7) | The all-seeds rule passes effects of 1e-4 on null data |
-| Run size | **Decided 2026-11-16:** screen with one seed, then confirm with three (step 3) | A full run takes about 7.7 h on one GPU |
-| Held-out confirmation set | Your decision 2 | A search loop overfits the 25 folds it iterates on |
-| Deterministic OCR | Your decision 4 | OCR training noise is the largest noise in every candidate comparison and in C − A |
+### Rules (fixed; decided 2026-11-16)
 
-### Steps
+| Rule | Definition |
+| --- | --- |
+| **Screen pass** | With seed 1111 only, the candidate's CGO is lower than the incumbent's seed-1111 CGO on **both** Page CER and TextEdit, pooled at depth 3 |
+| **Winner** | After all three seeds, the candidate's CGO is lower than the incumbent's on **both** metrics, pooled at depth 3 (3-seed means). There is no minimum effect and no interval requirement: anything better counts. Record whether the gain is also established (page interval excludes 0 and all seeds agree) as the strength of the evidence |
+| **Compounding spotted** on a manuscript | C − A (= CGO − CGO_indep) is below 0 there on both metrics (3-seed means), with all three seeds below 0 on Page CER. Mark it established if the page interval also excludes 0. Watched on **circular and dense**, also reported pooled and for the other manuscripts |
+| **Compounding carrier** | A confirmed candidate with compounding spotted on circular or dense. It goes into the next round's idea pool even if it is not a winner |
+| **Best winner** | The winner with the lowest mean of its pooled depth-3 Page CER and TextEdit |
+| **Disqualified** | Any hard check failure, or a control cell that moves beyond rerun noise (step 4) |
 
-1. **Pre-register** in the [decision log](#decision-log), before any run:
-   - the candidate's name, what it changes and why;
-   - the cells it can move and its controls
-     ([what each kind of candidate can move](#what-each-kind-of-candidate-can-move)), plus
-     any contrast it needs that `expc_aggregate.py` does not report yet;
-   - the expected direction of the decision contrast and of the [compounding](#compounding)
-     contrasts;
+These replace the earlier rule (established, ≥ 0.002 on each metric, manuscript guard) and
+make C − A a search target on circular and dense instead of a pure diagnostic. Accepting noise
+winners is deliberate. The next round's combinations test every winner again, and same-seed
+reruns alone move pooled CGO by up to about 0.001.
+
+### Tools (built 2026-11-16)
+
+| Tool | What it does |
+| --- | --- |
+| **Recipe switches** (`experiment_c.py`) | `--craft-recipe NAME` (a `craft_finetuning.recipes` name; it must detect anchored), `--gnn-config YAML` (shaped like `configs/gnn_finetuning_no_deleted_nodes.yaml`, with relative paths resolved against the repository; deleted-node supervision must stay off), `--ocr-recipe NAME` (an `OCR_RECIPE_REVISIONS` name), and `--crop-overrides JSON-or-file` (keys of the production line-segmentation strategy's runtime config, such as `BINARIZE_THRESHOLD`, `final_mask_normal_pad_px` or `minimum_half_width_px`; unknown keys are refused). The overrides apply wherever the harness cuts lines: training crops and the predicted, perfect-GNN and human layouts. Every switch left out is revision 2. Each fold's `manifest.json` records `recipes`, with the content hash of the GNN config. A root holds one recipe set (`_recipes.json`): `expC_r2` and the fixed roots take only the defaults |
+| **Comparison** (`scripts/expc_compare.py <candidate root> <incumbent root> [--seeds 1111]`) | Pairs the two roots slot by slot (manuscript, fold, page, seed). It writes, under `<candidate>/_compare_vs_<incumbent>[_s1111]/`: `report.md`; `compare.json` with the verdicts (`screen_pass`, `winner`, `best_winner_score`, `compounding_spotted` per manuscript, `compounding_carrier`, the controls' largest untuned Δ); `decision.csv` (table a); `compounding.csv` (table c for both roots and its change); `delta_cells.csv` (every cell's Δ, where the controls are read). It takes 5 s. It was checked on `expC_r2` against itself: every Δ is 0, and C − A matches the aggregate exactly |
+| **Search contrasts** (`expc_aggregate.py`, full design only) | G − none, O − none, GO − G and human O − human none (each against the same-depth untuned cell) |
+| **Checks** (`expc_checks.py`) | Prints a candidate's recipes. When the crop overrides differ between the two roots, it does not flag untuned differences |
+
+Code stays in research code, or adds opt-in parameters whose default leaves production
+behaviour unchanged (unit-tested). A candidate that needs a production behaviour change is not
+run; it is listed for the user in the round report. That includes a new CRAFT, OCR or GNN
+*definition* in `src/craft_finetuning/recipes.py` or `app/recognition/active_learning_recipe.py`.
+A new named entry there is allowed, because those registries are opt-in by name, as long as
+the runtime defaults (`RUNTIME_CRAFT_RECIPE`, the GUI's OCR revision) stay untouched.
+
+### A round
+
+1. **Propose** 3-6 candidates for round 1, from different parts, with one idea each. In later
+   rounds, see step 9.
+   - Read the rejected-idea lists first (`experiments/craft_recipe_iterations/README.md`,
+     `experiments/ocr_recipe_iterations/RECIPES.md`) and do not repeat them.
+   - Aim at the measured headroom: the GNN gap (+0.018 Page CER to a perfect GNN), crop
+     recall, circles that do not close, the node gap (+0.0055).
+   - Include at least one candidate built to make C − A move on circular or dense
+     ([where C − A might grow](#compounding)).
+2. **Pre-register** each candidate in the [decision log](#decision-log) before any run:
+   - what it changes and why;
+   - its parent(s);
+   - the cells it can move and its controls ([table](#what-each-kind-of-candidate-can-move));
+   - the expected sign of Δ CGO and of C − A on circular and dense;
    - whether it changes what C's training re-derives: CRAFT_k's heatmap under the training
      crops, or CRAFT_k's nodes on the training pages. If it changes neither, C − A cannot move.
-2. **Smoke.**
+3. **Smoke** each candidate.
    - Unit tests: `python -m unittest experiments.downstream_ocr.tests.test_experiment_c`.
-   - One GPU smoke job, the same way as step 3. Use one line `circular_layout 1111 fold_1` in
-     `jobs.txt`, `EXPC_EXTRA_ARGS='--design full --smoke --max-test-pages 2'`, and a scratch
-     root of its own (`expC_<candidate>_smoke`).
-3. **Run** the full design (66 cells per fold) into a new root, in two stages (user decision
-   2026-11-16). The queue freezes the code in a snapshot when it first starts and reuses it
-   when restarted, so both stages run the same code. Use a detached tmux session and free GPUs
-   only (AGENTS.md). Check `nvidia-smi` and `df -h /mnt/ssd` first.
-   - **Screen:** the 25 seed-1111 jobs, about 2.6 h on one GPU at 8 jobs at a time.
-     - The candidate goes on if its CGO is lower than the incumbent's seed-1111 CGO on both
-       metrics, pooled at depth 3.
-     - With one seed the all-seeds rule cannot apply, and C − A is too noisy to read.
-     - A candidate that fails the screen is recorded as rejected at the screen.
-   - **Confirm:** add the 50 seed-2222 and seed-3333 jobs to the same `jobs.txt` and start the
-     queue again.
-   - Revision 2's full 75 jobs took 7 h 40 min on one GPU and left 130 GB after cleanup.
+   - One GPU job: `circular_layout 1111 fold_1` with `--design full --smoke --max-test-pages 2`,
+     in a root of its own (`expC_<candidate>_smoke`).
+4. **Screen** all candidates: the 25 seed-1111 jobs each, the full design, one root and one
+   queue per candidate, run side by side.
+   - The queues cap all of our jobs on a card together (8 per card), and use free GPUs only.
+   - Check `nvidia-smi` first.
+   - Check `df -h /mnt/ssd` before each launch: keep at least 300 GB free (a screen leaves
+     about 45 GB, a full run about 130 GB).
+   - A screen takes about 2.6 h per candidate on one GPU.
 
    ```bash
    R=/mnt/ssd/kartik/gnn_layout_ECCV/app/tests/logs/expC_<candidate>
    mkdir -p $R/_queue
-   grep -E '^#| 1111 ' /mnt/ssd/kartik/gnn_layout_ECCV/app/tests/logs/expC_r2/_queue/jobs.txt > $R/_queue/jobs.txt  # screen
-   # confirm: grep -E ' (2222|3333) ' .../expC_r2/_queue/jobs.txt >> $R/_queue/jobs.txt, then start the queue again
+   grep -E '^#| 1111 ' /mnt/ssd/kartik/gnn_layout_ECCV/app/tests/logs/expC_r2/_queue/jobs.txt > $R/_queue/jobs.txt
    tmux new-session -d -s expc_<candidate> "cd /mnt/ssd/kartik/gnn_layout_ECCV && \
-     EXPC_OUTPUT_ROOT=$R EXPC_EXTRA_ARGS='--design full' \
+     EXPC_OUTPUT_ROOT=$R EXPC_EXTRA_ARGS='--design full <candidate flags, e.g. --crop-overrides $R/crop.json>' \
      /home/kartik/.conda/envs/gnn_layout/bin/python -u experiments/downstream_ocr/scripts/expc_gpu_queue.py \
      $R/_queue >> $R/_queue/tmux.log 2>&1"
    ```
-4. **Check** with `scripts/expc_checks.py $R --compare-root app/tests/logs/expC_r2`.
-   - A hard failure stops the iteration.
-   - The candidate's controls must not move. Untuned and base-OCR cells reproduce the
-     incumbent exactly, unless the candidate is a cropping change.
-   - Cells with OCR fine-tuning move only by rerun noise. Revision 2 against revision 1 with
-     the same seeds moved them by −0.0004 to +0.0011 pooled, and by up to 0.05 Page CER on a
-     single circular fold.
-   - Read every flag by hand.
-5. **Aggregate and draw:** `scripts/expc_aggregate.py $R --design full`, then
-   `scripts/expc_figures.py $R/_aggregate --design full`. For the screen, aggregate with
-   `--seeds 1111 --allow-partial --out $R/_aggregate_s1111`, so that `_aggregate/` holds only
-   the confirmed three-seed tables.
-6. **Report three tables.** Each is at depth 3 (depths 1-2 secondary), pooled and per
-   manuscript, in Page CER / TextEdit, with page interval, seed range and the established mark:
-   - **a. Decision:** candidate CGO − incumbent CGO.
-   - **b. Mechanism:** the candidate's own contrasts, beside the incumbent's.
-   - **c. Compounding:** the [compounding table](#compounding), beside the incumbent's.
-   - At the screen, report tables a and b for seed 1111 only, without established marks.
-7. **Decide.** This is your decision, made on table a after confirmation.
-   - **Acceptance rule** (decision 3, user decision 2026-11-16; it mirrors the OCR and CRAFT
-     recipe searches):
-     - the candidate's CGO is established better than the incumbent's, pooled at depth 3, on
-       **both** Page CER and TextEdit, by at least 0.002 on each;
-     - no manuscript is worse than the incumbent by more than 0.002 at any depth.
-   - Tables b and c explain the result; they do not accept or reject a candidate.
-   - C − A is a **diagnostic only** (user decision 2026-11-16). It is reported for every
-     confirmed candidate and never changes a decision. If it does become established, note it
-     under decision 1: the GUI's own result would then lie between CGO and CGO_indep.
-8. **Record.**
-   - Add a row to the decision log here.
-   - Record the run in the part's own recipe log: `experiments/craft_recipe_iterations/README.md`,
-     `experiments/ocr_recipe_iterations/README.md`, and so on.
-   - Fold cleanup is automatic: fine-tuned checkpoints and LMDBs are deleted after scoring,
-     and their SHA-256s are kept.
-9. **Adopt.** This is a separate step and needs your go-ahead.
-   - Change the GUI's recipe settings as `PRODUCTION.md` describes: `RUNTIME_CRAFT_RECIPE`,
-     `ocr_active_learning_runtime._runtime_recipe()`, `app/pretrained_gnn/gnn_active_learning.yaml`
-     or the crop configuration.
-   - The adopted run becomes the incumbent.
-   - Re-check an adopted CRAFT recipe at 24 pages before relying on it for long manuscripts.
-     The 24-page variant is not built yet.
+
+   Then check it:
+   - Run `scripts/expc_checks.py $R --compare-root <incumbent root>`.
+   - A hard failure disqualifies the candidate.
+   - Its controls must not move. Untuned and base-OCR cells reproduce the incumbent exactly,
+     unless the candidate changes cropping. Cells with OCR fine-tuning move only by rerun
+     noise: −0.0004 to +0.0011 pooled, up to 0.05 Page CER on one circular fold.
+   - Look at every flag, and write down its explanation.
+   - Aggregate with `scripts/expc_aggregate.py $R --design full --seeds 1111 --allow-partial --out $R/_aggregate_s1111`.
+   - Run `scripts/expc_compare.py $R <incumbent root> --seeds 1111`. Its `screen_pass` applies
+     the screen rule.
+5. **Confirm** every screen pass. Append the seed-2222 and seed-3333 lines of `expC_r2`'s
+   `jobs.txt` to the candidate's `jobs.txt`, and start its queue again. The queue reuses its
+   code snapshot. Then check again, run `expc_aggregate.py $R --design full` and
+   `expc_figures.py $R/_aggregate --design full`, and `scripts/expc_compare.py $R <incumbent root>`.
+6. **Judge** by the rules. `compare.json` holds the verdicts: `winner`, `compounding_spotted`,
+   `compounding_carrier` and `best_winner_score`. Read them; do not recompute them by hand.
+7. **Record.**
+   - Add one decision-log row per candidate, including the screen-rejected and disqualified
+     ones.
+   - Add the run to the part's own recipe log.
+   - If disk runs short, delete the per-fold folders of screen-rejected candidates. Keep their
+     `_aggregate_s1111/`, `_queue/` logs and each fold's `checks.json` and `manifest.json`.
+8. **Write the round report** at the end of the decision log, under "Round reports". It holds:
+   - the winners and the new incumbent;
+   - tables a (Δ CGO), b (the parts' own contrasts) and c ([compounding](#compounding), with
+     circular and dense first) for every confirmed candidate;
+   - where compounding was spotted;
+   - the candidates that were skipped because they need a production change.
+9. **Next round.**
+   - The best winner becomes the incumbent. Later rounds compare against its root at all three
+     seeds.
+   - Propose 2-6 candidates:
+     - **combinations**: all winners together; pairs of winners; each winner with each
+       compounding carrier. Winners from different parts combine by setting both switches.
+       Winners from the same part are merged into one coherent recipe;
+     - at most two **refinements** of the best winner (a stronger or weaker setting of its
+       idea);
+     - nothing that was already run with the same settings.
+   - Then go to step 2.
+10. **Stop** when any of these holds:
+    - a round has no winner and no compounding carrier;
+    - the prompt's round or GPU-hour budget is spent;
+    - disk falls below 300 GB with nothing left to delete.
+
+    Then write the **final report** for the user:
+    - the lineage from revision 2 to the final incumbent, with Δ CGO at each round;
+    - everything spotted about compounding on circular and dense;
+    - the caveats: winners were picked on the same 25 folds with no held-out set (decision 2),
+      and OCR training is not repeatable (decision 4);
+    - a proposal for production adoption. That step needs the user's go-ahead, and so does the
+      24-page re-check.
 
 ### What each kind of candidate can move
 
@@ -165,41 +202,43 @@ incumbent, which is revision 2 (`app/tests/logs/expC_r2/`) until a candidate is 
 | GNN recipe | every cell with G | none, C, O, CO; the perfect-GNN and human arms | GO − O, CGO − CO; GNN gap (CGO − perfect GNN CO); G − none† |
 | OCR recipe | every cell with O | none, C, G, CG (unless it changes the decoder) | O − none†, human O − human none† |
 | Cropping or unwrapping | every score, training crops too | detections and baselines (`checks.json`) | human O and human none†, CGO − GO, the basecut contrasts, the orientation-check counts |
+| Combination | the union of its parts' cells | the intersection of its parts' controls | its parts' contrasts |
 
-† Not in `expc_aggregate.py` yet. Add these, pre-registered, before the run.
+† Added to `expc_aggregate.py` 2026-11-16 (full design).
 
 ### Compounding
 
 "Compounding" covers several separate questions. Report this table for every confirmed
-candidate, as a diagnostic:
+candidate, with circular and dense first:
 
-| Question | Contrast | Incumbent, pooled d3 | Incumbent, circular d3 |
-| --- | --- | --- | --- |
-| What does CRAFT fine-tuning deliver with C's training? | CGO − GO | −0.0015 / −0.0014 | −0.0097 / −0.0138 |
-| What does it deliver with A's training? | CGO_indep − GO | −0.0011 / −0.0014 | −0.0131 / −0.0151 |
-| Does CRAFT fine-tuning gain more with C's training than with A's? | C − A = (CGO − GO) − (CGO_indep − GO) = CGO − CGO_indep | −0.0004 / +0.0000 | +0.0034 / +0.0013 |
-| Does CRAFT help more when the GNN is fine-tuned too? | (CGO − GO) − (CO − O) | −0.0002 / +0.0012 | +0.0027 / +0.0081 |
-| Does the CRAFT gain grow with more pages? | CGO − GO at depths 1, 2, 3 (Page CER) | −0.0025*, −0.0004, −0.0015 | −0.0222*, −0.0064, −0.0097 |
-| Do CRAFT_k's heatmaps make worse test crops? | CGO_indep − CGO_indep_basecut | +0.0002 / +0.0002 | +0.0032* / +0.0021 |
-| How far did C's training inputs move from A's? | `checks.json`, `recut_crops` and `gnn_sync` at step 3 | see below | 28% of training crops re-cut |
+| Question | Contrast | Incumbent, pooled d3 | Incumbent, circular d3 | Incumbent, dense d3 |
+| --- | --- | --- | --- | --- |
+| What does CRAFT fine-tuning deliver with C's training? | CGO − GO | −0.0015 / −0.0014 | −0.0097 / −0.0138 | −0.0045 / −0.0013 |
+| What does it deliver with A's training? | CGO_indep − GO | −0.0011 / −0.0014 | −0.0131 / −0.0151 | −0.0030 / −0.0019 |
+| **Does CRAFT fine-tuning gain more with C's training than with A's?** | C − A = (CGO − GO) − (CGO_indep − GO) = CGO − CGO_indep | −0.0004 / +0.0000 | +0.0034 / +0.0013 | −0.0014 / +0.0007 |
+| Does CRAFT help more when the GNN is fine-tuned too? | (CGO − GO) − (CO − O) | −0.0002 / +0.0012 | +0.0027 / +0.0081 | +0.0018 / +0.0060 |
+| Does the CRAFT gain grow with more pages? | CGO − GO at depths 1, 2, 3 (Page CER) | −0.0025*, −0.0004, −0.0015 | −0.0222*, −0.0064, −0.0097 | −0.0090, +0.0022, −0.0045 |
+| Do CRAFT_k's heatmaps make worse test crops? | CGO_indep − CGO_indep_basecut | +0.0002 / +0.0002 | +0.0032* / +0.0021 | −0.0002 / +0.0001 |
+| How far did C's training inputs move from A's? | `checks.json`, `recut_crops` and `gnn_sync` at step 3 | see below | 28% of training crops re-cut | 10% re-cut |
 
-\* = established. By depth on circular, A's and C's training are compared in
-[the current baseline](#current-baseline-results-of-revision-2).
+\* = established. The incumbent spots no compounding. On circular C − A is positive. On dense
+it is negative on Page CER but positive on TextEdit, and its seeds disagree (−0.0046 to
++0.0035).
 
 How to read it:
 - **CGO_indep − GO** uses the same GNN and OCR checkpoints on both sides; only the test
   detection differs. It is what CRAFT fine-tuning delivers through fixed downstream models.
-- **C − A** is the difference between the two CRAFT gains above. GO is the same cell in both:
-  without CRAFT fine-tuning there is nothing to re-cut or sync, so its GNN and OCR
-  checkpoints are shared. GO therefore cancels, and C − A = CGO − CGO_indep exactly.
+- **C − A** is the difference between the two CRAFT gains above.
+  - GO is the same cell in both: without CRAFT fine-tuning there is nothing to re-cut or sync,
+    so its GNN and OCR checkpoints are shared. GO therefore cancels, and C − A = CGO −
+    CGO_indep exactly.
   - It is computed directly on the paired slots, so its interval and seed range are its own.
     They do not follow from the two gains' intervals.
-  - It swaps in the ladders trained on CRAFT_k's outputs, so it measures what the couplings
-    add.
+  - It measures what the couplings add: training the GNN and OCR on CRAFT_k's outputs.
   - Its two sides come from separately trained ladders, so it also carries OCR training
-    noise.
-  - On dvadasha, where both sides train on identical data, that noise alone is −0.0010 to
-    +0.0003 per seed at depth 3.
+    noise. On dvadasha, where both sides train on identical data, that noise alone is −0.0010
+    to +0.0003 per seed at depth 3. That is why the compounding rule asks all three seeds to
+    agree.
 - **C − A can move only where the inputs differ.** In revision 2, at step 3 over all folds:
   - the re-cut changed 28% of the training crops on circular, 10% on dense, 9% on
     mahavakyartha, 4% on moderate and 1% on dvadasha;
@@ -209,50 +248,49 @@ How to read it:
   - Sync drops CRAFT_k's strays by design, and anchored detection keeps the base peak
     positions.
   - So with today's design, C − A runs almost entirely through the OCR re-cut.
-- **Where C − A might grow.** These are hypotheses to pre-register, not results:
+- **Where C − A might grow** (ideas for compounding-oriented candidates):
   - a CRAFT recipe that changes the heatmap over the ink, together with crops that follow the
     heatmap. Examples: a recipe trained to cover matras and diacritics, or a fusion other than
-    `map_mode: orig`.
+    `map_mode: orig`;
   - a sync that keeps CRAFT_k's strays for the GNN to learn to drop (deleted-node
-    supervision, off today), or detection that is not anchored. Either changes the coupling
-    design itself, so it is decided before a run.
+    supervision, off today), or detection that is not anchored. These change the coupling
+    design; pre-register them as such;
   - more pages: in the 24-page check, CRAFT drifts further.
 - **Where it probably will not grow: more generous crops** (higher recall, lower precision).
   - They depend less on the exact heatmap, so base-cut and CRAFT_k-cut crops converge and the
     re-cut has less to act on.
-  - Their gain should show in table b and in the CRAFT gain under *both* trainings, for
-    example by removing the crop penalty on circular (+0.0032).
+  - Their gain should show in Δ CGO and in the CRAFT gain under *both* trainings, for example
+    by removing the crop penalty on circular (+0.0032).
 - **A C − A gain would not reach the GUI by itself.**
   - C's training is optimistic: CRAFT_k re-detects pages it was trained on.
   - The GUI keeps frozen detections, so it would have to re-derive history pages to get the
-    gain (decision 1).
+    gain (decision 1, a production change). The final report says so whenever compounding is
+    spotted.
 
 ### Decision log
 
-| Date | Candidate | Part | Root | Pre-registered expectation | a. CGO − incumbent (pooled d3) | C − A, Page CER (pooled / circular d3) | Decision |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-11-15 | revision 2: `craft_recipe_2`, canonical GNN, `improved_recipe_6`, production crops | all | `expC_r2/` | "Coupling 2×2" in the [Record](#record) | (incumbent) | −0.0004 / +0.0034 | baseline |
+| Round | Candidate | Part | Parents | Root | Screen Δ CGO s1111 (PCER / TE) | Confirmed Δ CGO pooled d3 (PCER / TE) | C − A circular / dense d3 (PCER / TE) | Outcome |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | revision 2: `craft_recipe_2`, canonical GNN, `improved_recipe_6`, production crops | all | — | `expC_r2/` | — | (incumbent) | +0.0034 / +0.0013; −0.0014 / +0.0007 | incumbent; no compounding spotted |
 
-### Starting an iteration in a new session
+**Round reports.** (none yet)
 
-Give the session one candidate and this runbook. For example:
+### Prompting a session
+
+To start or continue the search, paste:
 
 ```text
-Run one Experiment C recipe iteration. Follow "For each new recipe iteration" in
-experiments/downstream_ocr/EXPERIMENT_C.md step by step.
-Candidate: <name>. Part: <CRAFT | GNN | OCR | cropping>. Change: <one or two sentences, and why>.
-Incumbent: app/tests/logs/expC_r2.
-- If this candidate needs anything that "Before the first iteration" lists as not built, build
-  it first, with unit tests, and show me before any GPU run.
-- Pre-register the candidate in the decision log and show me the entry before any GPU run.
-- Smoke, then the seed-1111 screen. Report tables a and b. Confirm with seeds 2222 and 3333
-  only if the screen passes.
-- Report tables a, b and c, then stop. Accepting and adopting are my decisions.
+Run the autonomous Experiment C recipe search: follow "Autonomous recipe search" in
+experiments/downstream_ocr/EXPERIMENT_C.md. Start from the decision log and run rounds
+until a stop rule fires.
+Budget: <N> rounds or <H> GPU-hours, whichever comes first.
+Parts in scope: <all | CRAFT, GNN, OCR, cropping>. Ideas to include: <optional>.
+Do not ask me to choose winners; apply the runbook's rules. Ask me only before a production
+change or a deviation from the runbook. Finish with the final report.
 ```
 
-To have the session propose candidates instead, replace the candidate line with "Propose up
-to three <part> candidates, pre-register them, and wait for my pick". Run one candidate per
-root and one candidate at a time, so the screens do not compete for the GPU.
+The session works out its own candidates within the scope given. If it stops early, the same
+prompt resumes it from the decision log.
 
 ## Current baseline: results of revision 2
 
@@ -415,13 +453,14 @@ null data (decision 3).
      - 11 of 190 per-manuscript depth-3 tests pass.
    - The heatmap-rounding noise floor of the crops (about 5e-4 per fold) belongs in the
      minimum effect for CRAFT and cropping candidates.
-   - **Decided 2026-11-16:**
-     - CGO must be established better than the incumbent's, pooled at depth 3, on both
-       metrics, by at least 0.002 on each.
-     - No manuscript may be worse by more than 0.002 at any depth.
-     - Each candidate is screened with seed 1111 and confirmed with three seeds.
-     - C − A is a diagnostic only.
-     - See step 7 of the runbook.
+   - **Decided 2026-11-16, then revised the same day:** the search runs autonomously.
+     - A winner is anything whose CGO is lower than the incumbent's on both metrics (pooled,
+       depth 3, three seeds), with no minimum effect.
+     - Winners are combined in the next round.
+     - Compounding (C − A < 0, all seeds agreeing) is watched on circular and dense.
+     - See "Rules" in the [autonomous recipe search](#autonomous-recipe-search). It replaces
+       the first version (established, ≥ 0.002 on each metric, manuscript guard; C − A a
+       diagnostic only).
 4. **Deterministic OCR.** Harness-only patches (CTC loss on the CPU, the pooling as a mean)
    would make OCR repeat bit for bit, at float-rounding differences from production.
 5. **Circular unwrapping.**
@@ -452,9 +491,9 @@ null data (decision 3).
 | Faithfulness to the GUI | audited; two fixes in revision 2; rest documented in the [Record](#record) (revision 2) |
 | Code isolation and provenance | in place from revision 2 (snapshot, hashes) |
 | Run-to-run noise | CRAFT and GNN removed; OCR open (decision 4); crops are sensitive to heatmap rounding (about 5e-4 Page CER per fold, see the depth-0 note in the revision-2 run record) |
-| Recipe switches; candidate-vs-incumbent comparison | not built ([Before the first iteration](#before-the-first-iteration)) |
-| Per-iteration runbook, compounding table, decision log | written ([For each new recipe iteration](#for-each-new-recipe-iteration)) |
-| Acceptance rule, run size | decided 2026-11-16 (runbook steps 3 and 7) |
+| Recipe switches; candidate-vs-incumbent comparison | built and unit-tested 2026-11-16 ([Tools](#tools-built-2026-11-16)) |
+| Autonomous search: rules, rounds, compounding table, decision log | written ([Autonomous recipe search](#autonomous-recipe-search)) |
+| Winner, screen and compounding rules | decided 2026-11-16 ("Rules" in the search) |
 | Held-out confirmation, fixtures | open (decision 2; fixtures: keep upstream detections, layouts and crops when iterating a downstream part) |
 | Circular cuts and crop recall | open (decisions 5-6) |
 | 24-page re-check | not built |

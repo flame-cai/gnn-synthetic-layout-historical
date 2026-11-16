@@ -385,5 +385,184 @@ class CleanupTest(unittest.TestCase):
             shutil.rmtree(root, ignore_errors=True)
 
 
+def _candidate_gnn_config(tmp: Path, epochs_delta: int = 0) -> Path:
+    import yaml
+
+    payload = yaml.safe_load(C.CANONICAL_GNN_CONFIG.read_text(encoding="utf-8"))
+    payload["training_params"]["epochs"] += epochs_delta
+    path = tmp / f"gnn_candidate_{epochs_delta}.yaml"
+    if epochs_delta == 0:
+        shutil.copy2(C.CANONICAL_GNN_CONFIG, path)  # byte-identical copy
+    else:
+        path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    return path
+
+
+class RecipeSwitchTest(unittest.TestCase):
+    """The recipe switches of the autonomous search: defaults are revision 2 exactly."""
+
+    def test_defaults_are_revision_two(self):
+        r = C.DEFAULT_RECIPES
+        self.assertEqual((r.craft, r.ocr, Path(r.gnn_config), r.crop_dict()),
+                         ("craft_recipe_2", "improved_recipe_6", C.CANONICAL_GNN_CONFIG, {}))
+        self.assertTrue(r.is_default())
+        self.assertEqual(C.Recipes.build().identity(), r.identity())
+        args = SimpleNamespace(craft_recipe=None, gnn_config=None, ocr_recipe=None, crop_overrides=None)
+        self.assertTrue(C.recipes_from_args(args).is_default())
+        C.validate_recipes(r)
+
+    def test_identity_follows_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            same = C.Recipes.build(gnn_config=_candidate_gnn_config(Path(tmp)))
+            self.assertTrue(same.is_default(), "a byte-identical GNN config copy is the same recipe")
+            other = C.Recipes.build(gnn_config=_candidate_gnn_config(Path(tmp), 1))
+            self.assertFalse(other.is_default())
+        crop = C.Recipes.build(crop_overrides={"BINARIZE_THRESHOLD": 0.4})
+        self.assertFalse(crop.is_default())
+        self.assertEqual(crop.crop_dict(), {"BINARIZE_THRESHOLD": 0.4})
+        self.assertFalse(C.Recipes.build(ocr="improved_recipe_5").is_default())
+
+    def test_validation_rejects_unknown_names(self):
+        for bad in (dict(craft="no_such_recipe"), dict(ocr="no_such_recipe"), dict(crop_overrides={"NOPE": 1})):
+            with self.assertRaises((ValueError, KeyError)):
+                C.validate_recipes(C.Recipes.build(**bad))
+        with self.assertRaises(ValueError):
+            C.load_crop_overrides('{"NOPE": 1}')
+        with self.assertRaises(ValueError):
+            C.load_crop_overrides("[1, 2]")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "crop.json"
+            path.write_text('{"BINARIZE_THRESHOLD": 0.35}')
+            self.assertEqual(C.load_crop_overrides(str(path)), {"BINARIZE_THRESHOLD": 0.35})
+        self.assertEqual(C.load_crop_overrides(None), {})
+
+    def test_crop_overrides_reach_every_cut(self):
+        from experiments.downstream_ocr import runners
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "processing_settings.json").write_text(
+                '{"line_segmentation_args": {"BBOX_PAD_H": 5, "BINARIZE_THRESHOLD": 0.5}}')
+            self.assertEqual(runners._load_manuscript_line_segmentation_args(root), {"BBOX_PAD_H": 5, "BINARIZE_THRESHOLD": 0.5})
+            try:
+                runners.select_crop_overrides({"BINARIZE_THRESHOLD": 0.3})
+                self.assertEqual(runners._load_manuscript_line_segmentation_args(root),
+                                 {"BBOX_PAD_H": 5, "BINARIZE_THRESHOLD": 0.3})
+                # experiment_c's perfect-GNN arm calls the same function object
+                self.assertIs(C._load_manuscript_line_segmentation_args, runners._load_manuscript_line_segmentation_args)
+            finally:
+                runners.select_crop_overrides(None)
+            self.assertEqual(runners.active_crop_overrides(), {})
+
+    def test_seeded_gnn_config_follows_the_candidate(self):
+        import yaml
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            default = yaml.safe_load(C.write_seeded_gnn_config(2222, tmp / "d").read_text())
+            explicit = yaml.safe_load(C.write_seeded_gnn_config(2222, tmp / "e", gnn_config=C.CANONICAL_GNN_CONFIG).read_text())
+            self.assertEqual({k: v for k, v in default.items() if k != "augmentation_config"},
+                             {k: v for k, v in explicit.items() if k != "augmentation_config"})
+            cand = yaml.safe_load(C.write_seeded_gnn_config(2222, tmp / "c", gnn_config=_candidate_gnn_config(tmp, 1)).read_text())
+            self.assertEqual(cand["training_params"]["epochs"], default["training_params"]["epochs"] + 1)
+            self.assertEqual(cand["random_seed"], default["random_seed"])
+            self.assertEqual(C.seed_settings(2222, _candidate_gnn_config(tmp, 1)), C.seed_settings(2222))
+
+    def test_root_holds_one_recipe_set(self):
+        crop = C.Recipes.build(crop_overrides={"BINARIZE_THRESHOLD": 0.4})
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, legacy = Path(tmp) / "a", Path(tmp) / "b", Path(tmp) / "legacy"
+            C.root_recipes_guard(a, C.DEFAULT_RECIPES, smoke=False)
+            C.root_recipes_guard(a, C.DEFAULT_RECIPES, smoke=False)
+            with self.assertRaises(SystemExit):
+                C.root_recipes_guard(a, crop, smoke=False)
+            C.root_recipes_guard(b, crop, smoke=False)
+            with self.assertRaises(SystemExit):
+                C.root_recipes_guard(b, C.DEFAULT_RECIPES, smoke=False)
+            (legacy / "circular_layout" / "seed_1111" / "fold_1").mkdir(parents=True)
+            (legacy / "circular_layout" / "seed_1111" / "fold_1" / "DONE.json").write_text("{}")
+            with self.assertRaises(SystemExit):
+                C.root_recipes_guard(legacy, crop, smoke=False)
+        with self.assertRaises(SystemExit):
+            C.root_recipes_guard(C.OUTPUT_ROOT, crop, smoke=False)
+
+
+class SearchContrastsTest(unittest.TestCase):
+    def test_new_contrasts_only_in_full_design(self):
+        import sys
+        sys.path.insert(0, str(REPO / "experiments" / "downstream_ocr" / "scripts"))
+        import expc_aggregate as agg
+
+        labels = {c[0] for c in agg.CONTRASTS_SEARCH}
+        self.assertTrue(labels <= {c[0] for c in agg.DESIGNS["full"][1]})
+        self.assertFalse(labels & {c[0] for c in agg.DESIGNS["main"][1]})
+        self.assertFalse(labels & {c[0] for c in agg.DESIGNS["coupling_2x2"][1]})
+
+
+class CompareTest(unittest.TestCase):
+    """expc_compare.py on two synthetic roots (one test page per fold)."""
+
+    CELLS = ("none", "O", "GO", "CO", "CGO", "CGO_indep", "CGO_indep_basecut")
+
+    def _root(self, base: Path, name: str, distance, seeds=(1111, 2222, 3333)) -> Path:
+        import json
+        root = base / name
+        for ms in ("mahavakyartha", "dvadasha_mahavakyartha_vicara", "moderate_layout", "dense_layout", "circular_layout"):
+            for seed in seeds:
+                for f in range(1, 6):
+                    d = root / ms / f"seed_{seed}" / f"fold_{f}"
+                    d.mkdir(parents=True)
+                    (d / "manifest.json").write_text(json.dumps({"manuscript": ms, "seed": seed, "fold_id": f"fold_{f}",
+                                                                 "design": "full", "smoke": False}))
+                    (d / "DONE.json").write_text("{}")
+                    rows = []
+                    for depth in (0, 1, 2, 3):
+                        for cell in (("none",) if depth == 0 else self.CELLS):
+                            dist = distance(ms, seed, cell)
+                            rows.append({"manuscript_id": ms, "fold_id": f"fold_{f}", "page_id": str(f),
+                                         "method_id": C.method_id("pred", cell, depth), "page_cer": dist / 100,
+                                         "page_cer_distance": dist, "page_cer_gt_chars": 100,
+                                         "textedit": dist / 100, "textedit_all_page_avg": dist / 100})
+                    (d / "records.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        return root
+
+    def _compare(self, cand, inc, out, *extra):
+        import contextlib
+        import io
+        import json
+        import sys
+        sys.path.insert(0, str(REPO / "experiments" / "downstream_ocr" / "scripts"))
+        import expc_compare
+        with contextlib.redirect_stdout(io.StringIO()):
+            expc_compare.main([str(cand), str(inc), "--out", str(out), "--resamples", "50", *extra])
+        return json.loads((out / "compare.json").read_text())
+
+    def test_verdicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            inc = self._root(tmp, "inc", lambda ms, seed, cell: 10.0)
+            # candidate: CGO better than the incumbent's CGO and than its own CGO_indep (C - A < 0)
+            cand = self._root(tmp, "cand", lambda ms, seed, cell: 8.0 if cell == "CGO" else 10.0)
+            v = self._compare(cand, inc, tmp / "out")
+            self.assertEqual(v["stage"], "confirm")
+            self.assertTrue(v["winner"])
+            self.assertAlmostEqual(v["delta_cgo_pooled_d3"]["page_cer"], -0.02)
+            self.assertTrue(v["compounding_spotted"]["circular_layout"])
+            self.assertTrue(v["compounding_carrier"])
+            self.assertEqual(v["controls_max_abs_delta_untuned"], 0.0)
+            screen = self._compare(cand, inc, tmp / "out_s", "--seeds", "1111")
+            self.assertEqual(screen["stage"], "screen")
+            self.assertTrue(screen["screen_pass"])
+            self.assertIsNone(screen["winner"])
+            # one seed worse: the 3-seed mean still wins (anything better counts), but C - A
+            # is not spotted, since seed 3333's C - A is above 0
+            mixed = self._root(tmp, "mixed", lambda ms, seed, cell: (8.0 if seed != 3333 else 10.5) if cell == "CGO" else 10.0)
+            m = self._compare(mixed, inc, tmp / "out_m")
+            self.assertTrue(m["winner"])
+            self.assertFalse(m["compounding_spotted"]["circular_layout"])
+            worse = self._root(tmp, "worse", lambda ms, seed, cell: 10.5 if cell == "CGO" else 10.0)
+            self.assertFalse(self._compare(worse, inc, tmp / "out_w")["winner"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -400,7 +400,28 @@ def _copy_raw_manuscript_for_auto_layout(paths: ManuscriptPaths, target_root: Pa
     return target_root
 
 
+# Research-only crop / unwrap overrides (Experiment C recipe search, --crop-overrides): keys of
+# the production line-segmentation strategy's runtime config, applied on top of each
+# manuscript's own ``line_segmentation_args`` wherever this harness cuts lines (human
+# baselines for training and the human arm, predicted and perfect-GNN layouts). Empty by
+# default, which leaves every crop exactly as production cuts it. Set once per process.
+_CROP_OVERRIDES: dict = {}
+
+
+def select_crop_overrides(overrides: dict | None) -> None:
+    global _CROP_OVERRIDES
+    _CROP_OVERRIDES = dict(overrides or {})
+
+
+def active_crop_overrides() -> dict:
+    return dict(_CROP_OVERRIDES)
+
+
 def _load_manuscript_line_segmentation_args(manuscript_root: Path) -> dict:
+    return {**_load_manuscript_own_line_segmentation_args(manuscript_root), **_CROP_OVERRIDES}
+
+
+def _load_manuscript_own_line_segmentation_args(manuscript_root: Path) -> dict:
     settings_path = manuscript_root / "processing_settings.json"
     if not settings_path.exists():
         return {}
