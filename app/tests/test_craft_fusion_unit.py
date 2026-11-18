@@ -171,6 +171,15 @@ class FusionTests(unittest.TestCase):
         k_fused, k_points, _ = fuse_scores(s0, sk, MIN_DISTANCE, map_mode="k")
         np.testing.assert_array_equal(k_fused, sk)
         np.testing.assert_array_equal(k_points, points)  # nodes are fused either way
+        # "union" (research, Experiment C search): max(base, editor) everywhere, so a deleted
+        # peak's basin keeps the base ink; nodes are fused the same way.
+        u_fused, u_points, _ = fuse_scores(s0, sk, MIN_DISTANCE, map_mode="union")
+        np.testing.assert_array_equal(u_fused, np.maximum(s0, sk).astype(np.float32))
+        self.assertEqual(float(u_fused[120, 70]), float(s0[120, 70]))  # deleted basin keeps the base ink
+        np.testing.assert_array_equal(u_points, points)
+        same, same_points, same_stats = fuse_scores(s0, s0, MIN_DISTANCE, map_mode="union")
+        np.testing.assert_array_equal(same, s0)  # fusing a map with itself is the identity
+        self.assertEqual((same_stats["deleted"], same_stats["added"]), (0, 0))
 
         s0, sk = self._missed_character()
         fused, _, stats = fuse_scores(s0, sk, MIN_DISTANCE, geometry={"pitch": 20.0})
@@ -279,6 +288,78 @@ class MovesTests(unittest.TestCase):
         )
         self.assertEqual(build_page_target(page, teacher, TargetConfig(use_paste=False)).counts["pasted"], 0)
 
+    def test_ink_cover_raises_verified_and_added_nodes_only(self):
+        """Ink coverage (Experiment C search, 2026-11-16): ink-fitted Gaussians at kept nodes of
+        lines without edits and at added nodes; never inside a deleted peak's basin; the target
+        is only raised; everything outside cover and edits is the cover-off target."""
+        shape = (80, 200)
+        verified = [(20.0 * i, 20.0) for i in range(1, 9)]  # line 0: no edit
+        edited = [(20.0 * i, 60.0) for i in range(1, 7)]  # line 1: one raw peak deleted, one node added
+        raw = verified + edited
+        deleted = [len(verified) + 2]  # (60, 60)
+        added = [(150.0, 60.0)]
+        lines = [0] * len(verified) + [1] * (len(edited) - 1) + [1]
+        page = make_page(raw, deleted, added, node_line=lines, shape=shape)
+        page.edges = np.array([[i, i + 1] for i in range(len(page.nodes_xy) - 1) if lines[i] == lines[i + 1]])
+        teacher = blob_map(shape, [(x, y, 0.8) for x, y in raw], sigma=2.0)
+        image = np.full((shape[0] * 2, shape[1] * 2, 3), 230, np.uint8)
+        for x, y in verified + edited + added:  # a character: body plus a "matra" above it
+            cx, cy = int(2 * x), int(2 * y)
+            image[cy - 6 : cy + 6, cx - 7 : cx + 7] = 20
+            image[cy - 16 : cy - 8, cx - 2 : cx + 3] = 20
+        off = build_page_target(page, teacher, TargetConfig())
+        self.assertIsNone(off.cover_mask)
+        with self.assertRaises(ValueError):
+            build_page_target(page, teacher, TargetConfig(cover_mode="ink"))  # needs the image
+        on = build_page_target(page, teacher, TargetConfig(cover_mode="ink"), image=image)
+        np.testing.assert_array_equal(on.edit_mask, off.edit_mask)
+        self.assertGreater(on.counts["covered"], len(verified) - 1)
+        cover = on.cover_mask
+        self.assertTrue(cover.any())
+        self.assertFalse((cover & on.edit_mask).any())
+        self.assertTrue((on.target >= off.target - 1e-7).all())  # only raised
+        untouched = ~cover & ~on.edit_mask
+        np.testing.assert_array_equal(on.target[untouched], off.target[untouched])
+        # the verified line is covered above its nodes (the matra), the edited line's kept nodes are not
+        self.assertTrue(cover[10:20, 15:165].any())
+        self.assertFalse(cover[50:70, 10:110].any())
+        # the deleted peak's suppressed basin stays 0
+        self.assertEqual(float(on.target[60, 60]), 0.0)
+        # "all" also covers the kept nodes of the edited line
+        every = build_page_target(page, teacher, TargetConfig(cover_mode="ink", cover_scope="all"), image=image)
+        self.assertTrue(every.cover_mask[50:70, 10:110].any())
+
+    def test_ink_mask_on_textured_paper_finds_only_the_ink(self):
+        """Regression (review 2026-11-16): Sauvola on 0-255 data needs r=128; with the float
+        dtype's default range every pixel of real (textured) paper came out as ink."""
+        from craft_finetuning.targets import _ink_mask
+
+        rng = np.random.default_rng(0)
+        image = np.clip(rng.normal(200, 18, (200, 300, 3)), 0, 255).astype(np.uint8)
+        image[60:100, 40:260] = 30  # a dark band = 1/7.5 of the page at full resolution
+        image[150:156, 10:290, 0] = 220  # a red rule: dark in G and B only, not ink
+        image[150:156, 10:290, 1:] = 40
+        ink = _ink_mask(image, (100, 150), TargetConfig(cover_mode="ink"))
+        self.assertLess(ink.mean(), 0.25)
+        self.assertGreater(ink[32:48, 25:125].mean(), 0.6)  # the band, heatmap scale
+        self.assertLess(ink[76:77, 10:140].mean(), 0.1)  # the red rule
+
+    def test_ink_cover_never_glues_two_lines(self):
+        """A cover component joining two lines that the teacher's blobs kept apart is reverted."""
+        shape = (60, 140)
+        top = [(20.0 * i, 20.0) for i in range(1, 7)]
+        bottom = [(20.0 * i, 34.0) for i in range(1, 7)]  # lines only 14 px apart
+        page = make_page(top + bottom, [], [], node_line=[0] * 6 + [1] * 6, shape=shape)
+        page.edges = np.array([[i, i + 1] for i in range(5)] + [[i, i + 1] for i in range(6, 11)])
+        teacher = blob_map(shape, [(x, y, 0.8) for x, y in top + bottom], sigma=1.5)
+        image = np.full((shape[0] * 2, shape[1] * 2, 3), 230, np.uint8)
+        image[30:76, 30:250] = 20  # one tall ink slab spanning both lines
+        on = build_page_target(page, teacher, TargetConfig(cover_mode="ink", cover_line_margin_pitch=0.0), image=image)
+        labels, _ = __import__("scipy").ndimage.label(on.target > 0.45)
+        tops = {int(labels[20, int(x)]) for x, _ in top} - {0}
+        bottoms = {int(labels[34, int(x)]) for x, _ in bottom} - {0}
+        self.assertFalse(tops & bottoms)  # no component holds both lines' nodes
+
     def test_geometry_select_keeps_only_edits_off_text_and_away_from_kept_peaks(self):
         line = [(20.0 * i, 50.0) for i in range(1, 13)]  # pitch 20
         raw = line + [(130.0, 52.0), (130.0, 150.0)]  # deleted: on the text / far off it
@@ -367,6 +448,53 @@ class TrainingDefaultsTests(unittest.TestCase):
         with mock.patch.object(craft_train, "_crop_batch", side_effect=recording):
             state, report, _ = craft_train.finetune([self.page], cfg, "cpu", log=None, log_every=1, detection_maps=self.maps)
         return state, [h["loss"] for h in report["history"]], batches
+
+    def test_cover_weight_zero_and_no_cover_mode_leave_training_unchanged(self):
+        """Ink coverage (Experiment C search, 2026-11-16) is off unless both switches are set."""
+        state_a, losses_a, batches_a = self._run()
+        state_b, losses_b, batches_b = self._run(cover_weight=0.0)
+        self.assertEqual(losses_a, losses_b)
+        for batch_a, batch_b in zip(batches_a, batches_b):
+            self.assertEqual(len(batch_a), len(batch_b))
+            for array_a, array_b in zip(batch_a, batch_b):
+                np.testing.assert_array_equal(array_a, array_b)
+        for key in state_a:
+            self.assertTrue(torch.equal(state_a[key], state_b[key]), key)
+        # cover_weight > 0 without cover_mode: a cover mask of zeros, same weights
+        state_c, losses_c, batches_c = self._run(cover_weight=1.0)
+        self.assertEqual(losses_a, losses_c)
+        self.assertFalse(any(b[5].any() for b in batches_c))
+        for key in state_a:
+            self.assertTrue(torch.equal(state_a[key], state_c[key]), key)
+
+    def test_edit_norm_decision_keeps_the_crops_and_changes_only_the_loss(self):
+        """edit_norm (Experiment C round 4, 2026-11-17): "pixel" is today's training; "decision"
+        draws the same crops (no extra random numbers) and adds unit labels: each edit region and
+        each kept basin outside edits is one unit, numbered across the batch."""
+        state_a, losses_a, batches_a = self._run()
+        state_b, losses_b, batches_b = self._run(edit_norm="pixel")
+        self.assertEqual(losses_a, losses_b)
+        for key in state_a:
+            self.assertTrue(torch.equal(state_a[key], state_b[key]), key)
+        state_d, losses_d, batches_d = self._run(edit_norm="decision")
+        self.assertEqual(len(batches_d), len(batches_a))
+        for batch_a, batch_d in zip(batches_a, batches_d):
+            self.assertEqual(len(batch_a), 5)
+            self.assertEqual(len(batch_d), 7)
+            for array_a, array_d in zip(batch_a, batch_d[:5]):
+                np.testing.assert_array_equal(array_a, array_d)  # same crops, targets and masks
+            _, _, edits, keeps, valid, _, units = batch_d
+            ids_per_sample = [set(np.unique(u[u > 0]).tolist()) for u in units]
+            for i, ids in enumerate(ids_per_sample):
+                for j in range(i):
+                    self.assertFalse(ids & ids_per_sample[j])  # unique across the batch
+            self.assertTrue(((units > 0) <= ((edits | keeps) & valid)).all())
+            self.assertTrue(((edits & valid & (units == 0)) == False).all())  # every valid edit pixel is a unit
+        self.assertTrue(any(u[6].any() for u in batches_d))
+        self.assertNotEqual(losses_a, losses_d)
+        # with the rotation warp the unit map is warped like the masks
+        _, losses_r, _ = self._run(edit_norm="decision", aug_prob=1.0, aug_rot_deg=180.0, aug_shift_px=8.0)
+        self.assertTrue(all(np.isfinite(losses_r)))
 
     def test_aug_prob_zero_leaves_the_sample_stream_and_weights_unchanged(self):
         state_a, losses_a, batches_a = self._run()

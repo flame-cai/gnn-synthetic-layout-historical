@@ -1201,5 +1201,314 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
         self.assertLess(line["local_n_max"] - line["local_n_min"], 55.0)
 
 
+class StableUnwrapResearchOptInTest(unittest.TestCase):
+    """Experiment C recipe search (2026-11-16): research keys of the stable-unwrap strategy
+    are absent from every production config and change nothing unless set."""
+
+    def test_research_keys_are_absent_from_production_configs(self):
+        from recognition.line_segmentation.local_polygons_stable_unwrap import (
+            DEFAULT_LOCAL_POLYGON_CONFIG,
+            RESEARCH_OPT_IN_KEYS,
+            _normalise_config,
+        )
+        from recognition.line_segmentation.runtime_config import PRODUCTION_STRATEGY_RUNTIME_CONFIGS
+
+        for key in RESEARCH_OPT_IN_KEYS:
+            self.assertNotIn(key, DEFAULT_LOCAL_POLYGON_CONFIG)
+            self.assertNotIn(key, _normalise_config({}))
+            for config in PRODUCTION_STRATEGY_RUNTIME_CONFIGS.values():
+                self.assertNotIn(key, config)
+
+    def test_non_horizontal_final_pad_applies_to_open_non_horizontal_kinds_only(self):
+        from types import SimpleNamespace
+
+        from recognition.line_segmentation.local_polygons_stable_unwrap import _final_mask_padding_px, _normalise_config
+
+        kinds = ("horizontal_straight", "vertical_straight", "curved_open", "point", "closed_circular")
+        default = _normalise_config({})
+        for kind in kinds:  # unset: the production values
+            expected = default["closed_circular_final_mask_normal_pad_px"] if kind == "closed_circular" else default["final_mask_normal_pad_px"]
+            self.assertEqual(_final_mask_padding_px(default, SimpleNamespace(line_kind=kind)),
+                             (expected, default["final_mask_station_pad_px"]))
+        research = _normalise_config({"non_horizontal_final_mask_normal_pad_px": 7.0})
+        got = {kind: _final_mask_padding_px(research, SimpleNamespace(line_kind=kind))[0] for kind in kinds}
+        self.assertEqual(got, {"horizontal_straight": default["final_mask_normal_pad_px"], "vertical_straight": 7.0,
+                               "curved_open": 7.0, "point": 7.0,
+                               "closed_circular": default["closed_circular_final_mask_normal_pad_px"]})
+
+
+    def test_cleanup_ownership_gate_only_trims_components_owned_elsewhere(self):
+        from recognition.line_segmentation.local_polygons_stable_unwrap import _clean_local_remap_crop, _normalise_config
+
+        crop = np.full((40, 60), 220, np.uint8)
+        crop[12:28, 5:55] = 20  # the line's own ink
+        crop[0:6, 20:26] = 20  # a small component touching the top edge
+        config = _normalise_config({})
+        default = _clean_local_remap_crop(crop, config)
+        self.assertEqual(default[0][0], 6)  # production trims the top past it
+        self.assertEqual(_clean_local_remap_crop(crop, config, owned_elsewhere=None), default)
+        self.assertEqual(_clean_local_remap_crop(crop, config, owned_elsewhere=lambda x, y: True), default)
+        kept = _clean_local_remap_crop(crop, config, owned_elsewhere=lambda x, y: False)
+        self.assertEqual(kept[0][0], 0)  # the line's own mark: no trim
+        self.assertEqual(kept[1]["removed_boundary_component_count"], 0)
+
+
+    def test_ink_completion_adds_touching_ink_of_this_line_only(self):
+        from recognition.line_segmentation.geometry import normalize_baseline_topology
+        from recognition.line_segmentation.local_polygons_stable_unwrap import (
+            _RESEARCH_BRIGHT_IMAGE,
+            _research_ink_completion,
+        )
+
+        bright = np.full((200, 300), 230, np.uint8)
+        bright[95:106, 50:250] = 20  # the line's ink around its baseline y=100
+        bright[84:95, 120:126] = 20  # a matra touching it from above
+        bright[60:70, 200:206] = 20  # a detached mark 25+ px above: beyond the extent
+        bright[110:150, 80:86] = 20  # a long stroke reaching the canvas edge
+        topology = normalize_baseline_topology([[50.0, 100.0], [250.0, 100.0]])
+        mask = np.zeros((14, 200), np.uint8)  # local canvas: s 50..250, n -7..+7
+        mask[2:12, :] = 255
+        config = {_RESEARCH_BRIGHT_IMAGE: bright}
+        out, origin_n, summary = _research_ink_completion(
+            mask, origin_s=0.0, origin_n=-7.0, topology=topology, config=config, extent_px=12.0,
+            image_width=300, image_height=200)
+        self.assertEqual(origin_n, -19.0)
+        self.assertEqual(out.shape, (38, 200))
+        # canvas row = page y - 100 - origin_n (the normal points down for this baseline); the band
+        # (the old mask) is rows 14..23
+        self.assertTrue(out[5:14, 70:76].all())  # the matra (page y 84..94, x 120..125) is added
+        self.assertFalse(out[0:14, 150:156].any())  # nothing above the band where the detached mark is
+        self.assertFalse(out[26:, 30:36].any())  # the stroke that reaches the canvas edge is not added
+        self.assertTrue(out[24, 30:36].all())  # while the line's own ink below the band (page y 105) is
+        self.assertEqual(summary["ink_completion_added_components"], 1)
+        unchanged, same_origin, _ = _research_ink_completion(
+            mask, origin_s=0.0, origin_n=-7.0, topology=topology, config={}, extent_px=12.0,
+            image_width=300, image_height=200)  # no image: nothing changes
+        self.assertIs(unchanged, mask)
+        self.assertEqual(same_origin, -7.0)
+
+
+    def test_topology_research_repairs_are_off_by_default_and_fix_rewalks_and_rings(self):
+        import math
+
+        from recognition.line_segmentation.geometry import normalize_baseline_topology, research_topology_kwargs
+
+        self.assertEqual(research_topology_kwargs({}), {})
+        # (1) a curved line traced by the GNN export's backtracking walk from a one-node spur at its
+        # middle: spur, junction, out to one end, back over that arm, then out to the other end
+        arc = [[300 + 200 * math.cos(math.radians(a)), 300 + 200 * math.sin(math.radians(a))] for a in range(200, 345, 15)]
+        spur = [arc[5][0], arc[5][1] - 30.0]
+        walk = [spur] + arc[5:] + arc[8:4:-1] + arc[4::-1]
+        plain = normalize_baseline_topology(walk)
+        spine = normalize_baseline_topology(walk, research_single_pass=True)
+        self.assertNotIn("research_single_pass_spine", plain.normalization_actions)
+        self.assertIn("research_single_pass_spine", spine.normalization_actions)
+        self.assertEqual(len(spine.normalized_points), len(arc))  # the arc once, the spur dropped
+        self.assertAlmostEqual(spine.baseline_length, sum(math.dist(a, b) for a, b in zip(arc, arc[1:])), places=3)
+        self.assertLess(spine.baseline_length, plain.baseline_length)
+        # (2) an open walk around 0.93 of a circle: closed and cut at its top
+        ring = [[300 + 150 * math.cos(math.radians(a)), 300 + 150 * math.sin(math.radians(a))] for a in range(40, 375, 21)]
+        open_arc = normalize_baseline_topology(ring)
+        closed = normalize_baseline_topology(ring, research_ring_close_min_turns=0.875)
+        self.assertFalse(open_arc.is_closed)
+        self.assertTrue(closed.is_closed)
+        self.assertIn("research_ring_closed", closed.normalization_actions)
+        top_y = min(p[1] for p in ring)
+        self.assertAlmostEqual(closed.normalized_points[0][1], top_y, places=6)
+        half = normalize_baseline_topology(ring[:9], research_ring_close_min_turns=0.875)  # about half a turn
+        self.assertFalse(half.is_closed)
+        # an annotated line is never touched
+        annotated = normalize_baseline_topology(ring, research_ring_close_min_turns=0.875, reading_direction=[1.0, 0.0])
+        self.assertFalse(annotated.is_closed)
+        # (3) a "ring" over four collinear nodes is read as an open line; a real ring stays closed
+        cycle = [[100.0, 100.0], [120.0, 100.0], [140.0, 100.0], [160.0, 100.0], [100.0, 100.0]]
+        self.assertTrue(normalize_baseline_topology(cycle).is_closed)
+        opened = normalize_baseline_topology(cycle, research_ring_check_closed=True)
+        self.assertFalse(opened.is_closed)
+        self.assertIn("research_ring_check_opened", opened.normalization_actions)
+        self.assertAlmostEqual(opened.baseline_length, 60.0, places=6)
+        real = ring + [ring[0]]
+        full = [[300 + 150 * math.cos(math.radians(a)), 300 + 150 * math.sin(math.radians(a))] for a in range(0, 360, 30)]
+        kept = normalize_baseline_topology(full + [full[0]], research_ring_check_closed=True)
+        self.assertTrue(kept.is_closed)
+        self.assertNotIn("research_ring_check_opened", kept.normalization_actions)
+        self.assertTrue(normalize_baseline_topology(real).is_closed)
+
+    def test_native_scale_frames_strips_to_the_pretraining_band_ratio(self):
+        from recognition.line_segmentation.unwrap import _research_native_scale
+
+        fill = 200
+        strip = np.full((20, 400), fill, np.uint8)
+        strip[5:15, 20:380] = 30  # 10 ink rows; the core band (central 60% of the ink) is 7 rows
+        mask = np.full(strip.shape, 255, np.uint8)
+        padded, padded_mask, meta = _research_native_scale(strip, mask, fill, 3.79)
+        self.assertEqual(meta["native_scale_band_px"], 7)
+        self.assertEqual(meta["native_scale_action"], "pad")
+        self.assertEqual(padded.shape, (27, 400))  # round(3.79 x 7)
+        self.assertTrue((padded[:3] == fill).all() and (padded[-4:] == fill).all())
+        self.assertTrue((padded_mask[:3] == 0).all())
+        self.assertTrue((padded[8:18, 20:380] == 30).all())  # the ink is untouched, centred
+        tall = np.full((60, 400), fill, np.uint8)
+        tall[20:30, 20:380] = 30
+        trimmed, _, meta = _research_native_scale(tall, np.full(tall.shape, 255, np.uint8), fill, 3.79)
+        self.assertEqual(meta["native_scale_action"], "trim")
+        self.assertEqual(trimmed.shape[0], 27)
+        self.assertEqual(int((trimmed == 30).sum()), 10 * 360)  # only ink-free rows were dropped
+        short = np.full((30, 60), fill, np.uint8)
+        short[10:20, 5:55] = 30
+        same, _, meta = _research_native_scale(short, np.full(short.shape, 255, np.uint8), fill, 3.79)
+        self.assertIs(same, short)
+        self.assertEqual(meta["native_scale_action"], "skip_shape")
+
+    def test_ink_completion_clip_adds_this_lines_side_of_joined_ink(self):
+        from recognition.line_segmentation.geometry import normalize_baseline_topology
+        from recognition.line_segmentation.local_polygons_stable_unwrap import (
+            _RESEARCH_BRIGHT_IMAGE,
+            _RESEARCH_OWNER_LABEL,
+            _RESEARCH_OWNER_MAP,
+            _research_ink_completion,
+            _research_owner_map,
+        )
+
+        bright = np.full((200, 300), 230, np.uint8)
+        bright[95:106, 50:250] = 20  # this line's ink around its baseline y=100
+        bright[125:136, 50:250] = 20  # the next line's ink around y=130
+        bright[105:126, 80:87] = 20  # a stroke joining the two: one component reaching past the canvas
+        own = normalize_baseline_topology([[50.0, 100.0], [250.0, 100.0]])
+        neighbour = normalize_baseline_topology([[50.0, 130.0], [250.0, 130.0]])
+        owner_map, labels = _research_owner_map({0: own, 1: neighbour}, bright.shape)
+        mask = np.zeros((14, 200), np.uint8)  # local canvas: s 50..250, n -7..+6
+        mask[2:12, :] = 255  # page y 95..104
+        base = {_RESEARCH_BRIGHT_IMAGE: bright, _RESEARCH_OWNER_MAP: owner_map, _RESEARCH_OWNER_LABEL: labels}
+        kwargs = dict(origin_s=0.0, origin_n=-7.0, topology=own, extent_px=12.0, image_width=300, image_height=200)
+        plain, _, plain_summary = _research_ink_completion(mask, config=base, **kwargs)
+        clipped, origin_n, summary = _research_ink_completion(mask, config={**base, "ink_completion_clip": True}, **kwargs)
+        row = lambda y: int(y - 100 - origin_n)  # canvas rows: page y 81..118
+        self.assertEqual(plain_summary["ink_completion_added_components"], 0)  # the joined component is skipped
+        self.assertFalse(plain[row(105):, :].any())
+        self.assertEqual(summary["ink_completion_clipped_components"], 1)
+        self.assertTrue(clipped[row(105), :].all())  # this line's own ink at y=105
+        self.assertTrue(clipped[row(106):row(115), 30:37].all())  # the stroke on this line's side of y=115
+        self.assertFalse(clipped[row(116):, :].any())  # nothing on the neighbour's side
+        self.assertFalse(clipped[row(106):, :30].any())
+        self.assertTrue((clipped[:row(105)] == plain[:row(105)]).all())  # above: as without the clip
+
+    def test_column_envelope_keeps_own_marks_and_stops_at_neighbours(self):
+        from recognition.line_segmentation.geometry import normalize_baseline_topology
+        from recognition.line_segmentation.local_polygons_stable_unwrap import (
+            _RESEARCH_BRIGHT_IMAGE,
+            _RESEARCH_OWNER_LABEL,
+            _RESEARCH_OWNER_MAP,
+            _research_column_envelope,
+            _research_owner_map,
+        )
+
+        bright = np.full((260, 420), 230, np.uint8)
+        bright[85:116, 50:350] = 20  # this line's body, baseline y=100
+        bright[73:85, 120:126] = 20  # its matra, 12 px above the body (attached)
+        bright[165:196, 50:350] = 20  # the next line's body, baseline y=180
+        bright[125:165, 200:206] = 20  # the next line's tall matra rising towards this line (attached to it)
+        bright[115:165, 300:305] = 20  # a stroke that touches both lines
+        own = normalize_baseline_topology([[50.0, 100.0], [350.0, 100.0]])
+        neighbour = normalize_baseline_topology([[50.0, 180.0], [350.0, 180.0]])
+        owner_map, labels = _research_owner_map({0: own, 1: neighbour}, bright.shape)
+        config = {_RESEARCH_BRIGHT_IMAGE: bright, _RESEARCH_OWNER_MAP: owner_map, _RESEARCH_OWNER_LABEL: labels}
+        # the CRAFT core: one blob per 50 px, n from -13 to +13 around the baseline (s = x - 50)
+        rects = [{"s_min": float(s0), "s_max": float(s0 + 46), "n_min": -13.0, "n_max": 13.0, "station_pad": 0.0,
+                  "normal_pad": 0.0, "local_outline_points": [[s0, -13.0], [s0 + 46, -13.0], [s0 + 46, 13.0], [s0, 13.0]]}
+                 for s0 in range(0, 300, 50)]
+        mask, origin_n, summary = _research_column_envelope(rects, origin_s=0.0, width=300, topology=own,
+                                                            baseline_length=300.0, config=config)
+        self.assertTrue(summary["column_envelope_used"])
+        n_of = lambda row: origin_n + row
+        top = {s_: n_of(int(np.argmax(mask[:, s_] > 0))) for s_ in (72, 100, 152, 252)}
+        bottom = {s_: n_of(mask.shape[0] - 1 - int(np.argmax(mask[::-1, s_] > 0))) for s_ in (100, 152, 252)}
+        self.assertLessEqual(top[72], -26.0)  # the own matra (y 73-85 -> n -27..-16) is inside
+        self.assertGreater(top[100], -20.0)  # elsewhere the top stays near the body
+        self.assertLess(bottom[152], 25.0)  # the neighbour's matra (from n=+25) stays out
+        cap = 13.0 + 0.6 * 26.0 + 2 + 2  # core edge + line-statistics cap + widening + margin
+        self.assertLessEqual(bottom[252], cap)  # touching ink is cut within the cap
+        self.assertGreater(summary["column_envelope_cut_down_columns"], 0)
+        none, _, unused = _research_column_envelope(rects, origin_s=0.0, width=300, topology=own,
+                                                    baseline_length=300.0, config={})
+        self.assertIsNone(none)  # no colour image: no envelope, the strategy keeps its own mask
+        self.assertFalse(unused["column_envelope_used"])
+        # a line whose rects carry no CRAFT outline (anchor-window clip, image fallback) keeps
+        # the strategy's own mask: a clip window is not a character core
+        bare = [{k: v for k, v in rect.items() if k != "local_outline_points"} for rect in rects]
+        skipped, _, info = _research_column_envelope(bare, origin_s=0.0, width=300, topology=own,
+                                                     baseline_length=300.0, config=config)
+        self.assertIsNone(skipped)
+        self.assertEqual(info["column_envelope_skipped"], "no_craft_outline")
+        # an outline-less rect inside an outlined line (an endpoint anchor, here a tall one at the
+        # line end) contributes only the line's median core band
+        anchor_rect = {"s_min": 290.0, "s_max": 300.0, "n_min": -60.0, "n_max": 60.0, "station_pad": 0.0, "normal_pad": 0.0}
+        mixed, mixed_origin, _ = _research_column_envelope(rects + [anchor_rect], origin_s=0.0, width=300, topology=own,
+                                                           baseline_length=300.0, config=config)
+        self.assertIsNotNone(mixed)
+        column = mixed[:, 295] > 0
+        top_n = mixed_origin + int(np.argmax(column))
+        self.assertGreater(top_n, -13.0 - 0.6 * 26.0 - 6)  # not the anchor's -60
+
+
+    def test_ink_end_adds_missed_end_characters_of_this_line_only(self):
+        from recognition.line_segmentation.geometry import normalize_baseline_topology
+        from recognition.line_segmentation.local_polygons_stable_unwrap import (
+            _RESEARCH_BRIGHT_IMAGE,
+            _RESEARCH_OTHER_POLYLINES,
+            _research_ink_end,
+        )
+
+        bright = np.full((200, 400), 230, np.uint8)
+        bright[95:106, 50:250] = 20  # the detected part of the line (baseline y=100, s = x - 50)
+        bright[96:105, 250:263] = 20  # a character CRAFT missed, attached to the last one
+        bright[95:106, 268:271] = 20  # a danda after a space
+        bright[95:106, 274:277] = 20  # the second danda
+        bright[96:105, 300:306] = 20  # a mark 23 px further on: beyond half a pitch
+        bright[96:105, 33:38] = 20  # before the start, but nearer the line that ends at x=30
+        bright[60:104, 120:123] = 20  # a tall stroke inside the span: ink completion's business
+        bright[80:106, 285:288] = 20  # a tall stroke after the dandas: leaves the line's rows
+        topology = normalize_baseline_topology([[50.0, 100.0], [250.0, 100.0]])
+        others = {id(topology): [[[0.0, 100.0], [30.0, 100.0]]]}
+        config = {_RESEARCH_BRIGHT_IMAGE: bright, _RESEARCH_OTHER_POLYLINES: others}
+        rects = [{"s_min": float(c - 15), "s_max": float(c + 15)} for c in (20, 60, 100, 140, 180)]  # pitch 40
+        mask = np.zeros((14, 208), np.uint8)  # canvas: s -4..203, n -7..+6 (page y 93..106)
+        mask[2:13, 4:204] = 255  # s 0..199, i.e. page x 50..249, y 95..105
+        out, origin_s, summary = _research_ink_end(
+            mask, rects=rects, origin_s=-4.0, origin_n=-7.0, topology=topology, config=config,
+            pitch_ratio=1.5, image_width=400, image_height=200)
+        self.assertEqual(origin_s, -60.0)  # reach = 1.5 x 40 px before the mask's first column
+        self.assertEqual(out.shape, (14, 200 + 2 * 60))
+        col = lambda x: x - 50 - int(origin_s)  # canvas column of page x
+        row = lambda y: y - 93
+        self.assertTrue(out[row(96):row(105), col(250):col(263)].all())  # the missed character
+        self.assertTrue(out[row(95):row(106), col(268):col(271)].all())  # both dandas,
+        self.assertTrue(out[row(95):row(106), col(274):col(277)].all())
+        self.assertTrue(out[row(96):row(105), col(263):col(268)].all())  # bridged over the shared rows
+        self.assertFalse(out[:, col(278):].any())  # nothing past the second danda
+        self.assertFalse(out[:, :col(50)].any())  # the other line's character stays out
+        self.assertEqual(summary["ink_end_added_components"], 3)
+        self.assertEqual(summary["ink_end_bridged_components"], 2)
+        self.assertTrue((out[:, col(50):col(250)] == mask[:, 4:204]).all())  # the span is unchanged
+        # without the other line, the character before the start is this line's (gap 12 < 20 px)
+        alone, _, alone_summary = _research_ink_end(
+            mask, rects=rects, origin_s=-4.0, origin_n=-7.0, topology=topology,
+            config={_RESEARCH_BRIGHT_IMAGE: bright}, pitch_ratio=1.5, image_width=400, image_height=200)
+        self.assertTrue(alone[row(96):row(105), col(33):col(38)].all())
+        self.assertEqual(alone_summary["ink_end_added_components"], 4)
+        # no image, a closed ring, or too few rects: the mask and its origin are returned unchanged
+        for kwargs, reason in (({"config": {}}, "no_image_or_mask"),
+                               ({"rects": rects[:2]}, "too_few_rects"),
+                               ({"topology": normalize_baseline_topology(
+                                   [[50.0, 100.0], [150.0, 50.0], [250.0, 100.0], [150.0, 150.0], [50.0, 100.0]])},
+                                "no_open_ends")):
+            call = {"rects": rects, "topology": topology, "config": config, **kwargs}
+            same, same_origin, info = _research_ink_end(
+                mask, origin_s=-4.0, origin_n=-7.0, pitch_ratio=1.5, image_width=400, image_height=200, **call)
+            self.assertIs(same, mask)
+            self.assertEqual(same_origin, -4.0)
+            self.assertEqual(info["ink_end_skipped"], reason)
+
+
 if __name__ == "__main__":
     unittest.main()

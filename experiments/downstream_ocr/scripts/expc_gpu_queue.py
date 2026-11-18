@@ -13,6 +13,9 @@ Rules (AGENTS.md and the GPU-sharing decisions of 2026-11-13):
 * at most ``MAX_JOBS_PER_GPU`` of our jobs per GPU, a second one only while the
   card's memory use stays under ``SECOND_JOB_MAX_USED_MB``;
 * our processes are never counted as foreign, other processes are never touched;
+* several queues running side by side never start two jobs on one GPU within
+  ``START_GAP_SECONDS`` (a shared per-GPU stamp file under ``EXPC_SHARED_DIR``, taken under a
+  file lock), so their memory-heavy CRAFT phases do not all begin at once;
 * GPU state is logged every ``STATE_LOG_SECONDS``; a foreign process that appears
   on a GPU we use is logged, and no further job starts there until it is gone.
 
@@ -22,8 +25,14 @@ while the queue runs never reach its jobs. ``EXPC_SNAPSHOT=0`` runs from the liv
 repository instead (logged as a warning).
 
 ``<queue_dir>/config.json`` (optional, re-read every poll, so a running queue can be
-retuned without a restart) may set ``max_jobs_per_gpu`` and ``second_job_max_used_mb``;
-each change is logged. It overrides the environment variables.
+retuned without a restart) may set ``max_jobs_per_gpu``, ``second_job_max_used_mb`` and
+``allowed_gpus`` (a list of GPU indices in order of preference, e.g. ``[2, 1]``; empty or
+absent = every GPU), ``max_jobs_by_gpu`` (a per-GPU cap below the global one, e.g.
+``{"1": 4}`` on a card another user returns to) and ``free_window_by_gpu`` (seconds a GPU
+must have been free of foreign processes before a job starts there, per GPU, e.g.
+``{"1": 1800}``; default ``FREE_WINDOW``); each change is logged. It overrides the
+environment variables (``EXPC_ALLOWED_GPUS="2,1"`` for the GPU list). A GPU outside the
+list is never used, whatever its state.
 
 State: ``status.json`` (per job: queued / running / done / failed, GPU, pid, exit
 code, times), ``queue.log``, ``gpu_state.log``, one log per job under ``logs/``.
@@ -45,6 +54,8 @@ FREE_WINDOW = int(os.environ.get("EXPC_FREE_WINDOW", 600))
 MAX_JOBS_PER_GPU = int(os.environ.get("EXPC_MAX_JOBS_PER_GPU", 2))
 SECOND_JOB_MAX_USED_MB = int(os.environ.get("EXPC_SECOND_JOB_MAX_USED_MB", 20000))
 POLL_SECONDS = 60
+START_GAP_SECONDS = int(os.environ.get("EXPC_START_GAP_SECONDS", 90))
+SHARED_DIR = Path(os.environ.get("EXPC_SHARED_DIR", REPO / "app" / "tests" / "logs" / "_expc_queue_shared"))
 STATE_LOG_SECONDS = 600
 OURS = str(REPO)
 # absolute on the command line, so our jobs are recognisable; overridable (smoke runs)
@@ -54,6 +65,16 @@ EXTRA_ARGS = os.environ.get("EXPC_EXTRA_ARGS", "").split()  # e.g. "--smoke --ma
 # queue's gpu_state.log when restarting): waive the start-up window only if none is on them now
 KNOWN_FREE_GPUS = {int(x) for x in os.environ.get("EXPC_KNOWN_FREE_GPUS", "").replace(",", " ").split()}
 SNAPSHOT = os.environ.get("EXPC_SNAPSHOT", "1") != "0"
+# GPUs this queue may use, in order of preference ("2,1": GPU 2 first, then GPU 1); empty = all
+ALLOWED_GPUS = [int(x) for x in os.environ.get("EXPC_ALLOWED_GPUS", "").replace(",", " ").split()]
+
+
+def gpu_order(available, allowed) -> list[int]:
+    """The GPUs to try, in order: the ``allowed`` ones that exist when a list is given (a GPU
+    outside it is never used), else every available GPU by index."""
+    if not allowed:
+        return sorted(available)
+    return [int(i) for i in allowed if int(i) in set(available)]
 
 
 def code_dir_for(qdir: Path, log) -> Path:
@@ -73,6 +94,25 @@ def code_dir_for(qdir: Path, log) -> Path:
         log(f"code: snapshot {dest}: {meta['copied_files']} files, tree {meta['tree_sha256'][:16]}, "
             f"HEAD {meta['git_head'][:10]}, {len(meta['git_status'])} uncommitted paths")
     return dest
+
+
+def claim_start(index: int, now: float) -> bool:
+    """True (and the GPU's start stamp set to ``now``) when no queue sharing ``SHARED_DIR``
+    started a job on GPU ``index`` in the last ``START_GAP_SECONDS``."""
+    import fcntl
+
+    SHARED_DIR.mkdir(parents=True, exist_ok=True)
+    with (SHARED_DIR / f"gpu{index}.lock").open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            stamp = SHARED_DIR / f"gpu{index}.last_start"
+            last = float(stamp.read_text()) if stamp.exists() else 0.0
+            if now - last < START_GAP_SECONDS:
+                return False
+            stamp.write_text(f"{now}")
+            return True
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def sh(cmd: list[str]) -> str:
@@ -133,6 +173,8 @@ def main() -> None:
         os.replace(tmp, status_path)
 
     limits = {"max_jobs_per_gpu": MAX_JOBS_PER_GPU, "second_job_max_used_mb": SECOND_JOB_MAX_USED_MB}
+    allowed = {"gpus": list(ALLOWED_GPUS)}
+    per_gpu = {"max_jobs_by_gpu": {}, "free_window_by_gpu": {}}
 
     def reload_limits() -> None:
         path = qdir / "config.json"
@@ -147,6 +189,17 @@ def main() -> None:
             if name in wanted and int(wanted[name]) != limits[name]:
                 log(f"config.json: {name} {limits[name]} -> {int(wanted[name])}")
                 limits[name] = int(wanted[name])
+        for name in per_gpu:
+            if name in wanted:
+                value = {int(k): int(v) for k, v in dict(wanted[name] or {}).items()}
+                if value != per_gpu[name]:
+                    log(f"config.json: {name} {per_gpu[name]} -> {value}")
+                    per_gpu[name] = value
+        if "allowed_gpus" in wanted:
+            gpus_wanted = [int(x) for x in (wanted["allowed_gpus"] or [])]
+            if gpus_wanted != allowed["gpus"]:
+                log(f"config.json: allowed_gpus {allowed['gpus']} -> {gpus_wanted}")
+                allowed["gpus"] = gpus_wanted
 
     def sync_jobs(startup: bool) -> None:
         """jobs.txt is the source of truth for what runs, re-read every poll: new lines are
@@ -184,7 +237,7 @@ def main() -> None:
     reload_limits()
     log(f"start: {sum(e['state'] == 'queued' for e in status.values())} queued, "
         f"{sum(e['state'] == 'deferred' for e in status.values())} deferred (not in jobs.txt); FREE_WINDOW={FREE_WINDOW}s; "
-        f"limits {limits}; output root {OUTPUT_ROOT}; extra args {EXTRA_ARGS}")
+        f"limits {limits}; allowed GPUs {allowed['gpus'] or 'all'}; output root {OUTPUT_ROOT}; extra args {EXTRA_ARGS}")
     while True:
         reload_limits()
         sync_jobs(startup=False)
@@ -225,7 +278,7 @@ def main() -> None:
         if not queued and not running:
             _finish(qdir, status, log)
             return
-        for index in sorted(gpus):
+        for index in gpu_order(gpus, allowed["gpus"]):
             if not queued:
                 break
             gpu = gpus[index]
@@ -233,12 +286,15 @@ def main() -> None:
             # our jobs on this card: this queue's, or more if another of our queues runs there too
             ours_here = max(sum(1 for e in status.values() if e.get("state") == "running" and e.get("gpu") == index),
                             sum(1 for p in gpu["procs"] if p["ours"]))
-            if free_for < FREE_WINDOW or ours_here >= limits["max_jobs_per_gpu"]:
+            cap = min(limits["max_jobs_per_gpu"], per_gpu["max_jobs_by_gpu"].get(index, limits["max_jobs_per_gpu"]))
+            if free_for < per_gpu["free_window_by_gpu"].get(index, FREE_WINDOW) or ours_here >= cap:
                 continue
             if ours_here == 0 and gpu["util"] > 10:
                 continue  # busy with something nvidia-smi did not list
             if ours_here >= 1 and gpu["used_mb"] > limits["second_job_max_used_mb"]:
                 continue
+            if not claim_start(index, time.time()):
+                continue  # another of our queues started a job on this GPU moments ago
             key = queued.pop(0)
             manuscript, seed, fold = key.split("|")
             job_log = qdir / "logs" / f"{manuscript}__seed{seed}__{fold}.log"
@@ -256,6 +312,9 @@ def main() -> None:
             save()
             time.sleep(90)  # let it allocate before judging the card's memory again
             gpus = gpu_state({proc.pid for proc in running.values()})
+            for other, state in gpus.items():  # a foreign process that arrived during the sleep counts at once
+                if any(not proc_["ours"] for proc_ in state["procs"]):
+                    foreign_last_seen[other] = time.time()
         time.sleep(POLL_SECONDS)
 
 

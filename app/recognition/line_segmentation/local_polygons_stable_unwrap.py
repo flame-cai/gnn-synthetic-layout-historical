@@ -10,7 +10,8 @@ from typing import Any
 import cv2
 import numpy as np
 
-from .geometry import BaselineTopology, distance, nearest_point_on_polyline, normalize_baseline_topology, polyline_length
+from .geometry import (BaselineTopology, distance, nearest_point_on_polyline, normalize_baseline_topology, polyline_length,
+                       research_topology_kwargs)
 from .legacy_axis_bound import _segment_module
 from .pagexml import (
     PAGE_XML_NAMESPACE,
@@ -107,6 +108,69 @@ DEFAULT_LOCAL_POLYGON_CONFIG = {
 
 
 LOCAL_CLEANUP_MODEL = "legacy_remap_top_bottom_cc"
+
+
+# Research-only opt-in keys (Experiment C recipe search, 2026-11-16). They are absent from
+# DEFAULT_LOCAL_POLYGON_CONFIG on purpose: unless a caller sets one, the config, polygons,
+# crops and metadata are exactly what they were. The harness's --crop-overrides accepts them.
+# - non_horizontal_final_mask_normal_pad_px: final normal dilation (px) of every open line
+#   that is not horizontal-straight (curved_open, vertical_straight, point); closed rings keep
+#   closed_circular_final_mask_normal_pad_px and horizontal lines final_mask_normal_pad_px.
+# - cleanup_ownership_gate (bool): the local cleanup trims a rect past a small edge-touching ink
+#   component only when that component's centre lies nearer another line's baseline than this
+#   line's (an intruder); the line's own matras and vowel signs are kept.
+# - ink_completion_px (float): after the final padding, every dark-ink component (dark in all
+#   three colour channels, so red rules and stains do not count) that touches the line's mask,
+#   ends within this many px of it in the normal direction and is not nearer another line's
+#   baseline is added to the mask whole (matras, vowel signs, anusvara).
+# - column_envelope (bool; user's idea, 2026-11-16): the line's mask is rebuilt column by column
+#   in its unwrapped frame (each column is orthogonal to the local baseline edge). The core is
+#   the line's own CRAFT blobs (no pads; inter-word gaps get the line's median core band). Ink
+#   (dark in every colour channel) is this line's when its whole 2D connected component touches
+#   the core or lies nearer this line's baseline than any other (nearest-baseline ownership of
+#   the page); tiny specks are ignored. Each column then reaches up and down to the farthest
+#   own-ink pixel within column_envelope_extent_ratio (0.6) x the line's median core height,
+#   gaps or not, since a dot, a reph or the loop of a matra is often a separate body in a
+#   column. Where own ink runs on past that cap (it touches another line or a rule), the column
+#   is cut at its lightest row (ink counted over a character-wide window) between the cap and
+#   column_envelope_inner_ratio x core height from the core. All cuts are horizontal in the
+#   unwrapped frame; the edge-component trim is skipped.
+# - ink_end_pitch (float; round 3, 2026-11-17): ink completion along the line, for the
+#   characters a crop loses at an open line's ends when CRAFT missed them (the crop stops at the
+#   last detected node). The line's pitch is the median spacing of its rect centres (at least
+#   3 rects). Beyond each end of the mask, a dark-ink component (as for ink_completion_px) is
+#   added whole when it ends within ink_end_pitch x pitch of the mask's end column, stays within
+#   the mask's rows (+-2 px, so the crop height and glyph scale do not change), is nearer this
+#   line's polyline than any other's, and touches the mask or lies at most 0.5 pitch past it (a
+#   danda after a space); such a gap is bridged over the rows the two share. Components are taken
+#   outward from each end, so a second danda follows the first. Closed rings have no ends.
+# - ink_completion_clip (bool; round 3, 2026-11-17; with ink_completion_px): a component that
+#   touches the mask but runs on past the enlarged canvas (this line's matra joined to the
+#   neighbouring line's ink, or a long stroke) is no longer skipped: its pixels nearer this
+#   line's baseline than any other's (exact nearest-baseline ownership of the page), within the
+#   canvas, are added where they connect to the mask. Components that end inside the canvas are
+#   handled exactly as by ink_completion_px alone.
+# - baseline_single_pass, ring_close_min_turns, ring_check_closed (round 4, 2026-11-17): baseline
+#   topology repairs in geometry.normalize_baseline_topology, applied identically by this strategy
+#   and by the unwrap (see research_topology_kwargs), never to a line with a reading annotation.
+#   A walk that re-traverses itself (the GNN export's backtracking trace of a line with a spur) is
+#   replaced by its longest simple path; an open walk that is a near-complete ring (circle fit, 7/8
+#   to 1.15 turns at ring_close_min_turns 0.875) is closed so the ring code cuts it at the top; a
+#   closed walk that is not ring-like is read as an open line.
+# - native_scale_ink_core_ratio (float; round 4): the stable unwrap frames each strip to this
+#   multiple of its ink-core band (3.79 = the OCR's pretraining crops), padding with page-median
+#   rows or dropping ink-free rows, so glyphs reach the OCR at its pretraining scale
+#   (unwrap._research_native_scale). Polygons are unchanged.
+RESEARCH_OPT_IN_KEYS = ("non_horizontal_final_mask_normal_pad_px", "cleanup_ownership_gate", "ink_completion_px",
+                        "column_envelope", "column_envelope_extent_ratio", "column_envelope_inner_ratio",
+                        "column_envelope_min_area_px", "ink_end_pitch", "ink_completion_clip",
+                        "baseline_single_pass", "ring_close_min_turns", "ring_check_closed",
+                        "native_scale_ink_core_ratio")
+_RESEARCH_OTHER_POLYLINES = "_research_other_polylines"  # private: set by apply() for the gate and completion
+_RESEARCH_BRIGHT_IMAGE = "_research_bright_image"  # private: max over colour channels, set by apply() for completion
+_RESEARCH_OWNER_MAP = "_research_owner_map"  # private: page pixel -> 1 + index of the nearest baseline (column_envelope)
+_RESEARCH_OWNER_LABEL = "_research_owner_label"  # private: id(topology) -> its label in the owner map
+_RESEARCH_BRIGHT_MEDIAN = "_research_bright_median"  # private: the bright image's page median (ink_end_pitch)
 
 
 def _normalise_config(config: dict | None) -> dict:
@@ -507,6 +571,7 @@ def _topologies_for_records(records: list[dict], config: dict) -> dict[int, Base
             circular_direction=config["circular_direction"],
             reading_direction=(reading_annotation or {}).get("reading_direction"),
             reading_cut_point=(reading_annotation or {}).get("cut_midpoint"),
+            **research_topology_kwargs(config),
         )
     return topologies
 
@@ -793,7 +858,11 @@ def _final_mask_padding_px(config: dict, topology: BaselineTopology) -> tuple[fl
         normal_pad_key = "closed_circular_final_mask_normal_pad_px"
     else:
         normal_pad_key = "final_mask_normal_pad_px"
-    return float(config[normal_pad_key]), float(config["final_mask_station_pad_px"])
+    normal_pad = float(config[normal_pad_key])
+    research_pad = config.get("non_horizontal_final_mask_normal_pad_px")  # research opt-in, absent by default
+    if research_pad is not None and topology.line_kind not in ("horizontal_straight", "closed_circular"):
+        normal_pad = float(research_pad)
+    return normal_pad, float(config["final_mask_station_pad_px"])
 
 
 def _apply_final_mask_padding(
@@ -885,7 +954,10 @@ def _remap_local_crop(
     )
 
 
-def _clean_local_remap_crop(local_crop: np.ndarray, config: dict) -> tuple[tuple[int, int, int, int] | None, dict]:
+def _clean_local_remap_crop(local_crop: np.ndarray, config: dict, owned_elsewhere=None) -> tuple[tuple[int, int, int, int] | None, dict]:
+    """``owned_elsewhere`` (research ownership gate; None in production): called with a
+    component's crop-local centre (x, y), True when it belongs to another line; only such
+    components trim the crop."""
     if local_crop.size == 0:
         return None, {
             "removed_boundary_component_count": 0,
@@ -909,6 +981,8 @@ def _clean_local_remap_crop(local_crop: np.ndarray, config: dict) -> tuple[tuple
             is_touching_boundary = y_val == 0 or y_val + height == crop_h
             is_size_constrained = height <= float(config["CC_SIZE_THRESHOLD_RATIO"]) * crop_h
             if not (is_touching_boundary and is_size_constrained):
+                continue
+            if owned_elsewhere is not None and not owned_elsewhere(x_val + width / 2.0, y_val + height / 2.0):
                 continue
             removed_boundary_component_count += 1
             if y_val == 0:
@@ -945,9 +1019,31 @@ def _clean_component_rects_in_local_space(
     bottom_trim_px_total = 0
     foreground_component_count = 0
 
+    others = config.get(_RESEARCH_OTHER_POLYLINES) if config.get("cleanup_ownership_gate") else None
+    image_height, image_width = processing_image.shape[:2]
+    if config.get("column_envelope"):  # research opt-in: the column envelope replaces the rect trim
+        return [dict(rect) for rect in rects], {
+            "local_cleanup_model": LOCAL_CLEANUP_MODEL + "+skipped_for_column_envelope",
+            "local_cleanup_input_component_count": len(rects),
+            "local_cleanup_output_component_count": len(rects),
+            "local_cleanup_empty_component_count": 0,
+            "local_cleanup_removed_boundary_component_count": 0,
+            "local_cleanup_foreground_component_count": 0,
+            "local_cleanup_top_trim_px_total": 0,
+            "local_cleanup_bottom_trim_px_total": 0,
+        }
     for rect in rects:
         local_crop = _remap_local_crop(processing_image, topology, rect, page_median_color)
-        crop_coords, cleanup_summary = _clean_local_remap_crop(local_crop, config)
+        gate = None
+        if others is not None:
+            def gate(x_local, y_local, rect=rect):
+                station = float(rect["s_min"]) + float(x_local)
+                normal_offset = float(rect["n_min"]) + float(y_local)
+                page_point = _local_to_page_point(topology, station, normal_offset, image_width, image_height)
+                own = abs(normal_offset)
+                return any(nearest_point_on_polyline(page_point, points).distance < own
+                           for points in others.get(id(topology), ()))
+        crop_coords, cleanup_summary = _clean_local_remap_crop(local_crop, config, owned_elsewhere=gate)
         removed_boundary_component_count += int(cleanup_summary["removed_boundary_component_count"])
         top_trim_px_total += int(cleanup_summary["top_trim_px"])
         bottom_trim_px_total += int(cleanup_summary["bottom_trim_px"])
@@ -2206,6 +2302,387 @@ def _should_apply_anchor_window_clip(
     return False, "point_heatmap_components_preserved"
 
 
+def _research_local_maps(topology: BaselineTopology, origin_s: float, origin_n: float, width: int, height: int):
+    """Page coordinates (map_x, map_y) of every pixel of a local (s, n) canvas, the way
+    ``_remap_local_crop`` samples them (research helper; production code unchanged)."""
+    normal_offsets = (float(origin_n) + np.arange(height, dtype=np.float32)).astype(np.float32)
+    map_x = np.zeros((height, width), dtype=np.float32)
+    map_y = np.zeros((height, width), dtype=np.float32)
+    single = len(topology.normalized_points) == 1 or topology.baseline_length <= 1e-6
+    tangent0 = _point_baseline_tangent(topology) if single else None
+    for column_index in range(width):
+        station = float(origin_s) + float(column_index)
+        if single:
+            origin = topology.normalized_points[0] if topology.normalized_points else [0.0, 0.0]
+            center = (float(origin[0]) + tangent0[0] * station, float(origin[1]) + tangent0[1] * station)
+            tangent = tangent0
+        else:
+            center, tangent = _point_at_station(topology.normalized_points, station, topology.is_closed)
+        normal = (-float(tangent[1]), float(tangent[0]))
+        map_x[:, column_index] = float(center[0]) + normal[0] * normal_offsets
+        map_y[:, column_index] = float(center[1]) + normal[1] * normal_offsets
+    return map_x, map_y
+
+
+def _research_owner_map(topologies: dict, shape: tuple[int, int]) -> tuple[np.ndarray, dict]:
+    """Page pixel -> 1 + index of the nearest baseline polyline (exact Euclidean distance
+    transform), and id(topology) -> label (research helper for column_envelope)."""
+    from scipy.ndimage import distance_transform_edt
+
+    seeds = np.zeros(shape, dtype=np.uint16)
+    label_of = {}
+    for index, topology in enumerate(topologies.values(), start=1):
+        points = np.asarray(topology.normalized_points, dtype=np.float64).reshape(-1, 2)
+        if not len(points):
+            continue
+        label_of[id(topology)] = index
+        pts = np.rint(points).astype(np.int32)
+        pts[:, 0] = np.clip(pts[:, 0], 0, shape[1] - 1)
+        pts[:, 1] = np.clip(pts[:, 1], 0, shape[0] - 1)
+        if len(pts) == 1:
+            seeds[pts[0, 1], pts[0, 0]] = index
+        else:
+            cv2.polylines(seeds, [pts.reshape(-1, 1, 2)], bool(topology.is_closed), int(index), 1)
+    if not seeds.any():
+        return np.zeros(shape, dtype=np.uint16), label_of
+    _, (iy, ix) = distance_transform_edt(seeds == 0, return_indices=True)
+    return seeds[iy, ix], label_of
+
+
+def _research_column_envelope(
+    rects: list[dict],
+    *,
+    origin_s: float,
+    width: int,
+    topology: BaselineTopology,
+    baseline_length: float,
+    config: dict,
+) -> tuple[np.ndarray | None, float, dict]:
+    """Research opt-in ``column_envelope`` (see RESEARCH_OPT_IN_KEYS): the per-column mask on a
+    canvas of ``width`` columns starting at ``origin_s``, its ``origin_n``, and a summary; (None,
+    0, summary) when it cannot be built (no colour image, no core)."""
+    from scipy.ndimage import maximum_filter1d, median_filter, minimum_filter1d, uniform_filter1d
+
+    summary = {"column_envelope_used": False}
+    bright = config.get(_RESEARCH_BRIGHT_IMAGE)
+    if bright is None or not rects or width < 2:
+        return None, 0.0, summary
+    extent_ratio = float(config.get("column_envelope_extent_ratio", 0.6))
+    min_area = int(config.get("column_envelope_min_area_px", 6))
+    inner_ratio = float(config.get("column_envelope_inner_ratio", 0.25))
+    # unpadded core extents (n) of the line's CRAFT blobs. A line with no outlined blob (anchor-
+    # window-clipped short lines, image fallbacks) keeps the strategy's own mask: a clip window
+    # is not a character core (review 2026-11-17: such cores swallowed the neighbouring lines).
+    outlined = [rect for rect in rects if len(rect.get("local_outline_points") or []) >= 3]
+    if not outlined:
+        summary["column_envelope_skipped"] = "no_craft_outline"
+        return None, 0.0, summary
+    core_n = [(min(p[1] for p in rect["local_outline_points"]), max(p[1] for p in rect["local_outline_points"]))
+              for rect in outlined]
+    core_height = max(float(np.median([hi - lo for lo, hi in core_n])), 4.0)
+    band_lo = float(np.median([lo for lo, _ in core_n]))
+    band_hi = float(np.median([hi for _, hi in core_n]))
+    reach = int(math.ceil(extent_ratio * core_height)) + 3
+    origin_n = math.floor(min(lo for lo, _ in core_n)) - reach
+    height = int(math.ceil(max(hi for _, hi in core_n))) - origin_n + reach + 1
+    # the core: outlined blobs without pads; an outline-less rect inside an outlined line (an
+    # endpoint anchor) adds only the line's median core band over its own stations
+    core = np.zeros((height, width), dtype=np.uint8)
+    for rect in rects:
+        if len(rect.get("local_outline_points") or []) >= 3:
+            _draw_component_mask(core, {**rect, "station_pad": 0.0, "normal_pad": 0.0}, origin_s, origin_n)
+        else:
+            station_pad = float(rect.get("station_pad", 0.0) or 0.0)
+            s_lo, s_hi = float(rect["s_min"]) + station_pad, float(rect["s_max"]) - station_pad
+            if s_hi < s_lo:
+                s_lo = s_hi = (float(rect["s_min"]) + float(rect["s_max"])) / 2.0
+            _draw_rect(core, {**rect, "s_min": s_lo, "s_max": s_hi, "n_min": band_lo, "n_max": band_hi},
+                       origin_s, origin_n)
+    core = core > 0
+    has_core = core.any(axis=0)
+    if not has_core.any():
+        return None, 0.0, summary
+    rows = np.arange(height)
+    top = np.where(has_core, np.argmax(core, axis=0), 0)
+    bottom = np.where(has_core, height - 1 - np.argmax(core[::-1], axis=0), 0)
+    med_top, med_bottom = int(np.median(top[has_core])), int(np.median(bottom[has_core]))
+    top = np.where(has_core, top, med_top)  # inter-word gaps take the line's median core band
+    bottom = np.where(has_core, bottom, med_bottom)
+    # dark-in-every-channel ink in the unwrapped frame (columns orthogonal to the baseline)
+    map_x, map_y = _research_local_maps(topology, origin_s, origin_n, width, height)
+    local = cv2.remap(bright, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
+                      borderValue=int(np.median(bright)))
+    _, ink_u8 = cv2.threshold(local, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    ink = ink_u8 > 0
+    # this line's ink: whole connected components that touch its core, or whose centre lies
+    # nearer its baseline than any other baseline (a neighbour's matra, attached to its own
+    # character, stays out and stops the expansion)
+    count, labels, stats, centroids = cv2.connectedComponentsWithStats(ink_u8, connectivity=8)
+    own_component = np.zeros(count, dtype=bool)
+    if count > 1:
+        touches_core = np.zeros(count, dtype=bool)
+        touches_core[np.unique(labels[core & ink])] = True
+        owner_map = config.get(_RESEARCH_OWNER_MAP)
+        mine = (config.get(_RESEARCH_OWNER_LABEL) or {}).get(id(topology))
+        if owner_map is not None and mine is not None:
+            cx = np.clip(np.rint(centroids[:, 0]).astype(int), 0, width - 1)
+            cy = np.clip(np.rint(centroids[:, 1]).astype(int), 0, height - 1)
+            px = np.clip(np.rint(map_x[cy, cx]).astype(int), 0, owner_map.shape[1] - 1)
+            py = np.clip(np.rint(map_y[cy, cx]).astype(int), 0, owner_map.shape[0] - 1)
+            own_component = owner_map[py, px] == mine
+        else:
+            own_component[:] = True  # no ownership available: every component counts
+        own_component &= stats[:, cv2.CC_STAT_AREA] >= min_area  # specks
+        # a component reaching the canvas edge runs on past the cap and is cut off here, so its
+        # visible centre is biased towards this line: it counts only when it touches the core
+        edge_rows = set(np.unique(labels[0])) | set(np.unique(labels[-1]))
+        own_component[list(edge_rows)] = False
+        own_component |= touches_core
+        own_component[0] = False
+    own_ink = own_component[labels] & ink
+    limit = int(math.ceil(extent_ratio * core_height))
+    inner = int(math.ceil(inner_ratio * core_height))
+    up_limit, down_limit = np.maximum(top - limit, 0), np.minimum(bottom + limit, height - 1)
+    # farthest own ink within the cap, per column, whatever the gaps in that column
+    above = own_ink & (rows[:, None] < top[None, :]) & (rows[:, None] >= up_limit[None, :])
+    below = own_ink & (rows[:, None] > bottom[None, :]) & (rows[:, None] <= down_limit[None, :])
+    new_top = np.where(above.any(axis=0), np.argmax(above, axis=0), top)
+    new_bottom = np.where(below.any(axis=0), height - 1 - np.argmax(below[::-1], axis=0), bottom)
+    # own ink that runs on past the cap (touching another line, a rule): cut at the lightest row,
+    # ink counted over a character-wide window, between the cap and inner x core height from the core
+    columns = np.arange(width)
+    cut_up = (new_top == up_limit) & (up_limit > 0) & own_ink[np.maximum(up_limit - 1, 0), columns]
+    cut_down = (new_bottom == down_limit) & (down_limit < height - 1) & own_ink[np.minimum(down_limit + 1, height - 1), columns]
+    counts = uniform_filter1d(ink.astype(np.float32), size=max(3, int(round(core_height)) | 1), axis=1, mode="nearest")
+    for column in np.flatnonzero(cut_up):
+        lo, hi = up_limit[column], max(up_limit[column], top[column] - inner)
+        new_top[column] = lo + int(np.argmin(counts[lo:hi + 1, column])) + 1
+    for column in np.flatnonzero(cut_down):
+        lo, hi = min(down_limit[column], bottom[column] + inner), down_limit[column]
+        new_bottom[column] = lo + int(np.argmin(counts[lo:hi + 1, column])) - 1
+    new_top = np.minimum(new_top, top)
+    new_bottom = np.maximum(new_bottom, bottom)
+    # drop single-column spikes (a 3-column median keeps any stroke 2+ px wide), then widen by
+    # 2 columns each side to cover stroke edges, plus a 2 px margin
+    new_top = minimum_filter1d(median_filter(new_top, size=3, mode="nearest"), size=5, mode="nearest") - 2
+    new_bottom = maximum_filter1d(median_filter(new_bottom, size=3, mode="nearest"), size=5, mode="nearest") + 2
+    new_top, new_bottom = np.clip(new_top, 0, height - 1), np.clip(new_bottom, 0, height - 1)
+    mask = ((rows[:, None] >= new_top[None, :]) & (rows[:, None] <= new_bottom[None, :])).astype(np.uint8) * 255
+    if topology.is_closed:
+        left = max(0, int(math.floor(0.0 - origin_s)))
+        right = min(width, int(math.ceil(baseline_length - origin_s)) + 1)
+        mask[:, :left] = 0
+        mask[:, right:] = 0
+    summary = {
+        "column_envelope_used": True,
+        "column_envelope_core_height_px": round(core_height, 2),
+        "column_envelope_min_area_px": min_area,
+        "column_envelope_cut_up_columns": int(cut_up.sum()),
+        "column_envelope_cut_down_columns": int(cut_down.sum()),
+        "column_envelope_mean_height_px": round(float((new_bottom - new_top + 1).mean()), 2),
+        "column_envelope_ink_components": int(max(0, count - 1)),
+        "column_envelope_own_components": int(own_component.sum()),
+    }
+    return mask, float(origin_n), summary
+
+
+def _research_ink_completion(
+    mask: np.ndarray,
+    *,
+    origin_s: float,
+    origin_n: float,
+    topology: BaselineTopology,
+    config: dict,
+    extent_px: float,
+    image_width: int,
+    image_height: int,
+) -> tuple[np.ndarray, float, dict]:
+    """Research opt-in ``ink_completion_px`` (see RESEARCH_OPT_IN_KEYS): returns the mask on a
+    canvas enlarged by ``extent_px`` above and below, with the accepted ink components added,
+    its new ``origin_n``, and a summary."""
+    summary = {"ink_completion_px": float(extent_px), "ink_completion_added_components": 0,
+               "ink_completion_added_px": 0}
+    clip = bool(config.get("ink_completion_clip"))
+    if clip:
+        summary.update({"ink_completion_clipped_components": 0, "ink_completion_clipped_px": 0})
+    bright = config.get(_RESEARCH_BRIGHT_IMAGE)
+    if bright is None or extent_px <= 0 or not mask.any():
+        return mask, origin_n, summary
+    pad = int(math.ceil(extent_px))
+    height, width = mask.shape
+    rect = {"s_min": float(origin_s), "s_max": float(origin_s) + width,
+            "n_min": float(origin_n) - pad, "n_max": float(origin_n) + height + pad}
+    local = _remap_local_crop(bright, topology, rect, int(np.median(bright)))
+    canvas = np.zeros(local.shape, dtype=np.uint8)
+    rows = min(height, local.shape[0] - pad)
+    cols = min(width, local.shape[1])
+    canvas[pad:pad + rows, :cols] = mask[:rows, :cols]
+    _, ink = cv2.threshold(local, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    count, labels, stats, centroids = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    others = (config.get(_RESEARCH_OTHER_POLYLINES) or {}).get(id(topology), ())
+    owner_map = config.get(_RESEARCH_OWNER_MAP) if clip else None
+    mine = (config.get(_RESEARCH_OWNER_LABEL) or {}).get(id(topology)) if clip else None
+    owned_px = None  # canvas pixel -> nearer this line's baseline (computed when first needed)
+    for label_index in range(1, count):
+        x_val, y_val, w_val, h_val, _ = (int(v) for v in stats[label_index])
+        reaches_edge = y_val == 0 or y_val + h_val >= local.shape[0]
+        if reaches_edge and (owner_map is None or mine is None):
+            continue  # reaches the enlarged canvas's edge: more than extent_px beyond the mask
+        own = labels[y_val:y_val + h_val, x_val:x_val + w_val] == label_index
+        window = canvas[y_val:y_val + h_val, x_val:x_val + w_val]
+        inside = window[own] > 0
+        if not inside.any() or inside.all():
+            continue  # does not touch the mask, or is already in it
+        if reaches_edge:  # ink_completion_clip: this line's side of the component, where it joins the mask
+            if owned_px is None:
+                map_x, map_y = _research_local_maps(topology, origin_s, float(origin_n) - pad, local.shape[1], local.shape[0])
+                px = np.clip(np.rint(map_x).astype(np.int32), 0, owner_map.shape[1] - 1)
+                py = np.clip(np.rint(map_y).astype(np.int32), 0, owner_map.shape[0] - 1)
+                owned_px = owner_map[py, px] == mine
+            part = own & owned_px[y_val:y_val + h_val, x_val:x_val + w_val] & (window == 0)
+            if not part.any():
+                continue
+            pieces, piece_labels = cv2.connectedComponents(part.astype(np.uint8), connectivity=8)
+            near_mask = cv2.dilate((window > 0).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            keep = np.isin(piece_labels, np.unique(piece_labels[near_mask & part]))
+            keep &= part
+            if not keep.any():
+                continue
+            summary["ink_completion_clipped_px"] += int(keep.sum())
+            window[keep] = 255
+            summary["ink_completion_clipped_components"] += 1
+            continue
+        if others:
+            station = float(origin_s) + float(centroids[label_index][0])
+            normal_offset = float(origin_n) - pad + float(centroids[label_index][1])
+            page_point = _local_to_page_point(topology, station, normal_offset, image_width, image_height)
+            if any(nearest_point_on_polyline(page_point, points).distance < abs(normal_offset) for points in others):
+                continue  # nearer another line: not this line's ink
+        summary["ink_completion_added_px"] += int((~inside).sum())
+        window[own] = 255
+        summary["ink_completion_added_components"] += 1
+    return canvas, float(origin_n) - pad, summary
+
+
+def _research_ink_end(
+    mask: np.ndarray,
+    *,
+    rects: list[dict],
+    origin_s: float,
+    origin_n: float,
+    topology: BaselineTopology,
+    config: dict,
+    pitch_ratio: float,
+    image_width: int,
+    image_height: int,
+) -> tuple[np.ndarray, float, dict]:
+    """Research opt-in ``ink_end_pitch`` (see RESEARCH_OPT_IN_KEYS): returns the mask, on a canvas
+    reaching ``pitch_ratio`` x the line's pitch past both ends of the mask when ink was added (else
+    the mask unchanged), the canvas's ``origin_s``, and a summary. Rows are not changed."""
+    summary = {"ink_end_pitch": float(pitch_ratio), "ink_end_added_components": 0,
+               "ink_end_bridged_components": 0, "ink_end_added_px": 0, "ink_end_skipped": None}
+
+    def unchanged(reason: str | None) -> tuple[np.ndarray, float, dict]:
+        summary["ink_end_skipped"] = reason
+        return mask, origin_s, summary
+
+    bright = config.get(_RESEARCH_BRIGHT_IMAGE)
+    if bright is None or pitch_ratio <= 0 or not mask.any():
+        return unchanged("no_image_or_mask")
+    if topology.is_closed or len(topology.normalized_points) < 2 or topology.baseline_length <= 1e-6:
+        return unchanged("no_open_ends")
+    centres = np.sort(np.asarray([(float(r["s_min"]) + float(r["s_max"])) / 2.0 for r in rects], dtype=np.float64))
+    steps = np.diff(centres)
+    steps = steps[steps > 1.0]
+    if len(rects) < 3 or steps.size < 2:
+        return unchanged("too_few_rects")
+    pitch = float(np.median(steps))
+    reach = int(math.ceil(pitch_ratio * pitch))
+    max_gap = 0.5 * pitch
+    min_area = max(6.0, (0.1 * pitch) ** 2)
+    columns = np.flatnonzero(mask.max(axis=0) > 0)
+    mask_rows = np.flatnonzero(mask.max(axis=1) > 0)
+    c0, c1 = int(columns[0]), int(columns[-1])
+    row_lo, row_hi = int(mask_rows[0]) - 2, int(mask_rows[-1]) + 2
+    height = mask.shape[0]
+    span = c1 - c0 + 1
+    new_origin_s = float(origin_s) + c0 - reach
+    new_width = span + 2 * reach
+    median = config.get(_RESEARCH_BRIGHT_MEDIAN)
+    if median is None:
+        median = int(np.median(bright))
+    local = _remap_local_crop(bright, topology, {"s_min": new_origin_s, "s_max": new_origin_s + new_width,
+                                                 "n_min": float(origin_n), "n_max": float(origin_n) + height}, median)
+    canvas = np.zeros(local.shape, dtype=np.uint8)
+    canvas[:height, reach:reach + span] = mask[:, c0:c1 + 1]
+    _, ink = cv2.threshold(local, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    count, labels, stats, centroids = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    own_points = [list(map(float, point)) for point in topology.normalized_points]
+    others = (config.get(_RESEARCH_OTHER_POLYLINES) or {}).get(id(topology), ())
+    first, last = reach, reach + span - 1  # canvas columns of the mask's first and last column
+    kernel = np.ones((3, 3), np.uint8)
+    sides: dict[str, list[int]] = {"right": [], "left": []}
+    for label_index in range(1, count):
+        x_val, _, w_val, _, _ = (int(v) for v in stats[label_index])
+        beyond_right, beyond_left = x_val + w_val - 1 > last, x_val < first
+        if beyond_right != beyond_left:  # else inside the span (ink completion's business) or spanning it
+            sides["right" if beyond_right else "left"].append(label_index)
+    for side, group in sides.items():
+        parts = []
+        for label_index in group:  # only the part beyond the mask's end: the span stays as it is
+            x_val, y_val, w_val, h_val, _ = (int(v) for v in stats[label_index])
+            lo_col, hi_col = (last + 1, x_val + w_val) if side == "right" else (x_val, first)
+            part = labels[y_val:y_val + h_val, lo_col:hi_col] == label_index
+            rows, cols = np.flatnonzero(part.any(axis=1)), np.flatnonzero(part.any(axis=0))
+            top, left = y_val + int(rows[0]), lo_col + int(cols[0])
+            sub = part[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+            parts.append((label_index, top, left, sub))
+        parts.sort(key=lambda item: item[2] if side == "right" else -(item[2] + item[3].shape[1]))
+        edge = last if side == "right" else first
+        for label_index, top, left, sub in parts:
+            bottom, right = top + sub.shape[0] - 1, left + sub.shape[1] - 1
+            if left <= 0 or right >= canvas.shape[1] - 1:
+                continue  # runs on to the canvas's end: further than the reach
+            if top <= 0 or bottom >= canvas.shape[0] - 1 or top < row_lo or bottom > row_hi:
+                continue  # leaves the mask's rows
+            around = cv2.dilate(np.pad(sub.astype(np.uint8), 1), kernel) > 0
+            touching = bool((canvas[top - 1:bottom + 2, left - 1:right + 2][around] > 0).any())
+            shared = None
+            if not touching:
+                gap = left - edge - 1 if side == "right" else edge - right - 1
+                if gap < 0 or gap > max_gap or int(sub.sum()) < min_area:
+                    continue
+                band = canvas[:, max(0, edge - int(math.ceil(pitch)) + 1):edge + 1] if side == "right" \
+                    else canvas[:, edge:edge + int(math.ceil(pitch))]
+                band_rows = np.flatnonzero(band.max(axis=1) > 0)
+                if band_rows.size == 0:
+                    continue
+                shared = (max(int(band_rows[0]), top), min(int(band_rows[-1]), bottom))
+                if shared[0] > shared[1]:
+                    continue  # no rows in common with the line's end: not its continuation
+            ys, xs = np.nonzero(sub)
+            station = new_origin_s + left + float(xs.mean())
+            normal_offset = float(origin_n) + top + float(ys.mean())
+            page_point = _local_to_page_point(topology, station, normal_offset, image_width, image_height)
+            own_distance = nearest_point_on_polyline(page_point, own_points).distance
+            if any(nearest_point_on_polyline(page_point, points).distance < own_distance for points in others):
+                continue  # nearer another line: not this line's ink
+            window = canvas[top:bottom + 1, left:right + 1]
+            summary["ink_end_added_px"] += int((window[sub] == 0).sum())
+            window[sub] = 255
+            if shared is not None:
+                if side == "right":
+                    canvas[shared[0]:shared[1] + 1, edge + 1:left] = 255
+                else:
+                    canvas[shared[0]:shared[1] + 1, right + 1:edge] = 255
+                summary["ink_end_bridged_components"] += 1
+            summary["ink_end_added_components"] += 1
+            edge = max(edge, right) if side == "right" else min(edge, left)
+    if summary["ink_end_added_components"] == 0:
+        return unchanged(None)
+    return canvas, new_origin_s, summary
+
+
 def _build_local_polygon(
     topology: BaselineTopology,
     rects: list[dict],
@@ -2344,6 +2821,25 @@ def _build_local_polygon(
         baseline_length=baseline_length,
         config=config,
     )
+    ink_completion_summary = {}
+    envelope_summary = {}
+    if config.get("column_envelope"):  # research opt-in, absent by default
+        envelope, envelope_origin_n, envelope_summary = _research_column_envelope(
+            rects, origin_s=origin_s, width=width, topology=topology, baseline_length=baseline_length, config=config,
+        )
+        if envelope is not None and envelope.any():
+            mask, origin_n = envelope, envelope_origin_n
+    if config.get("ink_completion_px"):  # research opt-in, absent by default
+        mask, origin_n, ink_completion_summary = _research_ink_completion(
+            mask, origin_s=origin_s, origin_n=origin_n, topology=topology, config=config,
+            extent_px=float(config["ink_completion_px"]), image_width=image_width, image_height=image_height,
+        )
+    ink_end_summary = {}
+    if config.get("ink_end_pitch"):  # research opt-in, absent by default
+        mask, origin_s, ink_end_summary = _research_ink_end(
+            mask, rects=rects, origin_s=origin_s, origin_n=origin_n, topology=topology, config=config,
+            pitch_ratio=float(config["ink_end_pitch"]), image_width=image_width, image_height=image_height,
+        )
     local_s_min, local_s_max, local_n_min, local_n_max = _mask_local_bounds(
         mask,
         origin_s=origin_s,
@@ -2379,6 +2875,9 @@ def _build_local_polygon(
             **endpoint_anchor_summary,
             **image_fallback_summary,
             **anchor_window_clip_summary,
+            **ink_completion_summary,
+            **envelope_summary,
+            **ink_end_summary,
             "fallback_used": fallback_used,
             "fallback_reason": "empty_local_mask",
             "component_projection_model": IMAGE_FALLBACK_MODEL if used_image_fallback else COMPONENT_PROJECTION_MODEL,
@@ -2436,6 +2935,9 @@ def _build_local_polygon(
         **endpoint_anchor_summary,
         **image_fallback_summary,
         **anchor_window_clip_summary,
+        **ink_completion_summary,
+        **envelope_summary,
+        **ink_end_summary,
         "fallback_used": fallback_used,
         "fallback_reason": (
             "image_adaptive_binarization_no_assigned_components"
@@ -2595,6 +3097,23 @@ class LocalPolygonsStableUnwrapStrategy:
         )
         assignments, assignment_summary = _assign_components_to_lines(boxes, topologies, config)
         _debug_write_page_assignment_overview(processing_image, boxes, topologies, assignments, config)
+        if config.get("column_envelope") or config.get("ink_completion_clip"):
+            # research opt-in: nearest-baseline ownership of every page pixel
+            config[_RESEARCH_OWNER_MAP], config[_RESEARCH_OWNER_LABEL] = _research_owner_map(
+                topologies, processing_image.shape[:2])
+        if config.get("ink_completion_px") or config.get("column_envelope") or config.get("ink_end_pitch"):
+            # research opt-in: dark-in-every-channel image
+            colour = cv2.imread(str(request.page_image_path), cv2.IMREAD_COLOR)
+            config[_RESEARCH_BRIGHT_IMAGE] = colour.max(axis=2) if colour is not None else None
+            if config.get("ink_end_pitch") and colour is not None:
+                config[_RESEARCH_BRIGHT_MEDIAN] = int(np.median(config[_RESEARCH_BRIGHT_IMAGE]))
+        if config.get("cleanup_ownership_gate") or config.get("ink_completion_px") or config.get("ink_end_pitch"):
+            # research opt-in: other lines' polylines
+            polylines = {line_id: [list(map(float, p)) for p in t.normalized_points] for line_id, t in topologies.items()}
+            config[_RESEARCH_OTHER_POLYLINES] = {
+                id(t): [pts for other_id, pts in polylines.items() if other_id != line_id and pts]
+                for line_id, t in topologies.items()
+            }
 
         polygons_by_line_numeric_id = {}
         line_details: dict[int, dict] = {}

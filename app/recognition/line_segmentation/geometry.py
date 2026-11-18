@@ -310,6 +310,117 @@ def _line_kind(points: list[list[float]], closed: bool, straightness_chord_ratio
     return "curved_open"
 
 
+
+
+def research_topology_kwargs(config) -> dict:
+    """The research topology opt-ins (Experiment C round 4) a crop config asks for, as keyword
+    arguments of ``normalize_baseline_topology``; empty unless one is set, so the line-segmentation
+    strategy and the unwrap normalise every baseline the same way."""
+    config = config or {}
+    kwargs = {}
+    if config.get("baseline_single_pass"):
+        kwargs["research_single_pass"] = True
+    if config.get("ring_close_min_turns"):
+        kwargs["research_ring_close_min_turns"] = float(config["ring_close_min_turns"])
+    if config.get("ring_check_closed"):
+        kwargs["research_ring_check_closed"] = True
+    return kwargs
+
+def _research_ring_fit(points, *, min_points: int = 8, max_residual: float = 0.10, min_turns: float = 0.75,
+                       max_turns: float = 1.15):
+    """Research helper (Experiment C round 4): a least-squares circle through the points; None
+    unless the radial residual's 90th percentile is at most ``max_residual`` x R, the angle around
+    the centre sweeps monotonically (90% of the steps one way) and covers ``min_turns`` to
+    ``max_turns`` turns. Returns (unwrapped angles, turns)."""
+    import numpy as np
+
+    pts = np.asarray([[float(p[0]), float(p[1])] for p in points], dtype=np.float64).reshape(-1, 2)
+    if len(pts) < min_points:
+        return None
+    lhs = np.c_[2.0 * pts, np.ones(len(pts))]
+    sol = np.linalg.lstsq(lhs, (pts ** 2).sum(axis=1), rcond=None)[0]
+    centre = sol[:2]
+    radius = float(np.sqrt(max(sol[2] + centre @ centre, 1e-9)))
+    residual = np.abs(np.linalg.norm(pts - centre, axis=1) - radius) / radius
+    if float(np.percentile(residual, 90)) > max_residual:
+        return None
+    theta = np.unwrap(np.arctan2(pts[:, 1] - centre[1], pts[:, 0] - centre[0]))
+    steps = np.diff(theta)
+    if not len(steps) or float(np.mean(np.sign(steps) == np.sign(np.median(steps)))) < 0.9:
+        return None
+    turns = abs(float(theta[-1] - theta[0])) / (2.0 * math.pi)
+    if turns < min_turns or turns > max_turns:
+        return None
+    return theta, turns
+
+
+def _research_close_ring(points, *, min_turns: float):
+    """Research opt-in ``ring_close_min_turns``: an open walk that is a near-complete ring (see
+    ``_research_ring_fit``, at least 8 points) is closed along its circle (points beyond one full
+    turn dropped), so the closed-ring code cuts it at the top. None if it does not qualify."""
+    fit = _research_ring_fit(points, min_points=8, min_turns=min_turns)
+    if fit is None:
+        return None
+    theta, _ = fit
+    kept = [list(points[i]) for i in range(len(points)) if abs(float(theta[i] - theta[0])) < 2.0 * math.pi - 1e-6]
+    if len(kept) < 3:
+        return None
+    return kept + [list(kept[0])]
+
+
+def _research_spine(points, tolerance: float, *, force: bool = False):
+    """Research opt-in ``baseline_single_pass``: a walk that re-traverses itself (the GNN export's
+    backtracking trace of a line with a spur: near-duplicate vertices, and a walk more than 1.3 x the
+    minimum spanning tree of its distinct vertices) is replaced by its longest simple path through
+    the walk's own edges (the diameter of their minimum spanning tree). ``force`` skips the
+    re-traversal test. None when nothing changes."""
+    import numpy as np
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra, minimum_spanning_tree
+    from scipy.spatial.distance import pdist, squareform
+
+    pts = [[float(p[0]), float(p[1])] for p in points]
+    if len(pts) < 3:
+        return None
+    unique: list[list[float]] = []
+    index: list[int] = []
+    for point in pts:
+        found = next((k for k, q in enumerate(unique) if distance(point, q) <= tolerance), None)
+        if found is None:
+            unique.append(point)
+            found = len(unique) - 1
+        index.append(found)
+    if len(unique) < 3:
+        return None
+    if not force:
+        if len(pts) - len(unique) < 2:
+            return None
+        tree_length = float(minimum_spanning_tree(squareform(pdist(np.asarray(unique)))).sum())
+        if polyline_length(pts) <= 1.3 * max(tree_length, 1e-6):
+            return None
+    rows, cols, weights = [], [], []
+    for a, b in zip(index[:-1], index[1:]):
+        if a != b:
+            rows.append(a)
+            cols.append(b)
+            weights.append(max(distance(unique[a], unique[b]), 1e-6))
+    if not rows:
+        return None
+    graph = coo_matrix((weights, (rows, cols)), shape=(len(unique), len(unique))).tocsr()
+    graph = graph.maximum(graph.T)
+    tree = minimum_spanning_tree(graph)
+    tree = tree.maximum(tree.T)
+    first = dijkstra(tree, directed=False, indices=0)
+    far = int(np.argmax(np.where(np.isfinite(first), first, -1.0)))
+    dist, pred = dijkstra(tree, directed=False, indices=far, return_predecessors=True)
+    end = int(np.argmax(np.where(np.isfinite(dist), dist, -1.0)))
+    path = [end]
+    while path[-1] != far and pred[path[-1]] >= 0:
+        path.append(int(pred[path[-1]]))
+    if len(path) < 2:
+        return None
+    return [list(unique[k]) for k in reversed(path)]
+
 def normalize_baseline_topology(
     points: Iterable[Iterable[float]],
     *,
@@ -322,6 +433,9 @@ def normalize_baseline_topology(
     circular_direction: str = "clockwise",
     reading_direction: Iterable[float] | None = None,
     reading_cut_point: Iterable[float] | None = None,
+    research_single_pass: bool = False,
+    research_ring_close_min_turns: float = 0.0,
+    research_ring_check_closed: bool = False,
 ) -> BaselineTopology:
     original_points = as_float_points(points)
     normalized_reading_direction = _normalize_optional_vector(reading_direction)
@@ -396,6 +510,26 @@ def normalize_baseline_topology(
             )
     else:
         _, repeated_near_point_count = _near_unique_points(original_points, mirror_match_tolerance)
+
+    # Research opt-ins (Experiment C recipe search, round 4, 2026-11-17); off by default, so the
+    # topology is exactly what it was. Lines with a reading annotation are never touched.
+    if normalized_reading_direction is None:
+        if research_ring_check_closed and is_closed and _research_ring_fit(normalized_points[:-1], min_points=4) is None:
+            # a closed walk that is not ring-like (e.g. a GNN cycle over a few collinear nodes): read it as an open line
+            normalized_points = _research_spine(normalized_points, mirror_match_tolerance, force=True) or normalized_points[:-1]
+            is_closed = False
+            normalization_actions.append("research_ring_check_opened")
+        if research_single_pass and not is_closed:
+            spine = _research_spine(normalized_points, mirror_match_tolerance)
+            if spine is not None:
+                normalized_points = spine
+                normalization_actions.append("research_single_pass_spine")
+        if research_ring_close_min_turns > 0 and not is_closed:
+            ring = _research_close_ring(normalized_points, min_turns=float(research_ring_close_min_turns))
+            if ring is not None:
+                normalized_points = ring
+                is_closed = True
+                normalization_actions.append("research_ring_closed")
 
     cut_index = None
     orientation_action = "preserved"

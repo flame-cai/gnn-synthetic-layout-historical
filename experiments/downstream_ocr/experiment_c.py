@@ -147,9 +147,16 @@ class Recipes:
         return {k: json.loads(v) for k, v in self.crop_overrides}
 
     def identity(self) -> dict:
-        """What decides the results: names, the GNN config's content (with the two YAMLs it
-        refers to), and the crop overrides. Equal identities = the same recipes."""
-        return {"craft": self.craft, "gnn_config_sha256": gnn_config_sha256(self.gnn_config_path), "ocr": self.ocr,
+        """What decides the results: names, the CRAFT recipe's resolved training and fusion
+        settings (so a name redefined in a later snapshot is a different recipe), the GNN
+        config's content (with the two YAMLs it refers to), and the crop overrides. Equal
+        identities = the same recipes."""
+        _ensure_src_path()
+        from craft_finetuning.recipes import fusion_config, recipe_config
+
+        return {"craft": self.craft, "craft_config": dataclasses.asdict(recipe_config(self.craft)),
+                "craft_fusion": fusion_config(self.craft).to_dict(),
+                "gnn_config_sha256": gnn_config_sha256(self.gnn_config_path), "ocr": self.ocr,
                 "crop_overrides": self.crop_dict()}
 
     def is_default(self) -> bool:
@@ -176,11 +183,19 @@ DEFAULT_RECIPES = Recipes()
 
 
 def production_crop_config_keys() -> set[str]:
+    """Keys --crop-overrides may set: the production strategy's runtime config, plus the
+    research-only opt-in keys the strategy module declares (absent from production configs)."""
     _ensure_app_import_path()
     from recognition.line_segmentation.runtime_config import PRODUCTION_STRATEGY_RUNTIME_CONFIGS
     from recognition.line_segmentation.strategy_config import get_production_strategy_name
 
-    return set(PRODUCTION_STRATEGY_RUNTIME_CONFIGS[get_production_strategy_name()])
+    name = get_production_strategy_name()
+    keys = set(PRODUCTION_STRATEGY_RUNTIME_CONFIGS[name])
+    if name == "local_polygons_stable_unwrap_v1":
+        from recognition.line_segmentation.local_polygons_stable_unwrap import RESEARCH_OPT_IN_KEYS
+
+        keys |= set(RESEARCH_OPT_IN_KEYS)
+    return keys
 
 
 def load_crop_overrides(value: str | None) -> dict:
@@ -195,6 +210,11 @@ def load_crop_overrides(value: str | None) -> dict:
     unknown = sorted(set(overrides) - production_crop_config_keys())
     if unknown:
         raise ValueError(f"unknown crop config keys {unknown}; known: {sorted(production_crop_config_keys())}")
+    # get_strategy_runtime_config drops None values and forces include_empty_text_lines
+    # (harness audit 2026-11-16): such overrides would be silently ignored.
+    ignored = sorted(k for k, v in overrides.items() if v is None or k == "include_empty_text_lines")
+    if ignored:
+        raise ValueError(f"crop overrides {ignored} would be ignored (None value or a key the harness forces)")
     return overrides
 
 
@@ -209,6 +229,26 @@ def validate_recipes(recipes: Recipes) -> None:
     recipe_config(recipes.craft)
     if not fusion_config(recipes.craft).enabled:
         raise ValueError(f"CRAFT recipe {recipes.craft!r} does not detect anchored; Experiment C needs anchored detection")
+    if fusion_config(recipes.craft).geometry:
+        # write_anchored_detections fuses without layout geometry (harness audit 2026-11-16)
+        raise ValueError(f"CRAFT recipe {recipes.craft!r} asks for geometry-aware fusion, which Experiment C does not pass")
+    from dataclasses import fields as _fields
+
+    from craft_finetuning.recipes import CRAFT_RECIPE_REVISIONS
+    from craft_finetuning.targets import TargetConfig
+    from craft_finetuning.train import RecipeConfig
+
+    target_fields = {f.name for f in _fields(TargetConfig)}
+    recipe_fields = {f.name for f in _fields(RecipeConfig)}
+
+    def known(key: str) -> bool:
+        if key.startswith("target."):
+            return key.removeprefix("target.") in target_fields
+        return key in recipe_fields or key in target_fields
+
+    typos = sorted(k for k in CRAFT_RECIPE_REVISIONS[recipes.craft] if not known(k))
+    if typos:
+        raise ValueError(f"CRAFT recipe {recipes.craft!r} sets unknown fields {typos}")
     _ensure_app_import_path()
     from recognition.active_learning_recipe import OCR_RECIPE_REVISIONS
 

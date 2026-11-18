@@ -21,6 +21,65 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[3]
 
 
+def _craft_settings(recipes: dict) -> tuple[dict, dict]:
+    """(training config, fusion config) of a fold's CRAFT recipe: from its manifest when
+    recorded (``identity`` since 2026-11-16), else resolved by name with today's registry."""
+    import dataclasses
+    import sys
+
+    sys.path.insert(0, str(REPO / "src"))
+    if recipes.get("craft_config") is not None and recipes.get("craft_fusion") is not None:
+        # A field added to RecipeConfig/TargetConfig after a manifest was written is absent from it;
+        # its default reproduces the older code exactly (opt-in fields), so read a missing field as
+        # its default. Otherwise "same training" would fail to match and silently skip the CRAFT_k
+        # checkpoint control (round 4, 2026-11-17: edit_norm).
+        from craft_finetuning.targets import TargetConfig
+        from craft_finetuning.train import RecipeConfig
+
+        config = {**dataclasses.asdict(RecipeConfig()), **recipes["craft_config"]}
+        if isinstance(recipes["craft_config"].get("target"), dict):
+            config["target"] = {**dataclasses.asdict(TargetConfig()), **recipes["craft_config"]["target"]}
+        return config, recipes["craft_fusion"]
+    from craft_finetuning.recipes import fusion_config, recipe_config
+
+    name = recipes.get("craft") or "craft_recipe_2"
+    return dataclasses.asdict(recipe_config(name)), fusion_config(name).to_dict()
+
+
+def control_failures(fold_dir: Path, other: Path, checks: dict, manifest: dict) -> list[str]:
+    """Hard controls against the incumbent's fold, by candidate kind (harness audit
+    2026-11-16). CRAFT_0 (the fresh base detection) must always reproduce. A candidate with
+    the same CRAFT training must reproduce every CRAFT_k checkpoint; with the same training
+    and the same node fusion (any crop map), the node edits, the sync and the perfect-GNN
+    statistics too. Each failure disqualifies the candidate (runbook step 4)."""
+    theirs = json.loads((other / "checks.json").read_text())
+    their_manifest = json.loads((other / "manifest.json").read_text())
+    mine_rec = manifest.get("recipes") or {"craft": manifest.get("craft_recipe")}
+    their_rec = their_manifest.get("recipes") or {"craft": their_manifest.get("craft_recipe")}
+    hard = []
+    if checks["stored_vs_fresh_base_detection"] != theirs["stored_vs_fresh_base_detection"]:
+        hard.append("CRAFT_0's fresh base detection differs from the incumbent's")
+    if checks["craft_fusion"].get("0") != theirs["craft_fusion"].get("0"):
+        hard.append("CRAFT_0's nodes differ from the incumbent's")
+    (mine_cfg, mine_fus), (their_cfg, their_fus) = _craft_settings(mine_rec), _craft_settings(their_rec)
+    if mine_cfg != their_cfg:
+        return hard
+    for step_dir in sorted((fold_dir / "craft").glob("step_*")):
+        if step_dir.name == "step_00":
+            continue
+        a = json.loads((step_dir / "craft_manifest.json").read_text()).get("checkpoint_sha256")
+        b_path = other / "craft" / step_dir.name / "craft_manifest.json"
+        b = json.loads(b_path.read_text()).get("checkpoint_sha256") if b_path.exists() else "missing"
+        if a != b:
+            hard.append(f"same CRAFT training, but {step_dir.name}'s checkpoint differs from the incumbent's")
+    node_rules = {k: v for k, v in mine_fus.items() if k != "map_mode"}
+    if node_rules == {k: v for k, v in their_fus.items() if k != "map_mode"}:
+        for key in ("craft_fusion", "gnn_sync", "perfect_gnn"):
+            if key in checks and checks[key] != theirs.get(key):
+                hard.append(f"same CRAFT nodes expected, but checks.json {key!r} differs from the incumbent's")
+    return hard
+
+
 def _mean(values):
     values = [v for v in values if v is not None]
     return float(np.mean(values)) if values else float("nan")
@@ -123,6 +182,8 @@ def report(fold_dir: Path, compare_root: Path | None = None) -> list[str]:
     if other and (other / "DONE.json").exists() and not same_pages:
         print(f"vs {compare_root.name}: different test pages (smoke?), not compared")
     elif same_pages:
+        for failure in control_failures(fold_dir, other, checks, manifest):
+            flags.append(f"HARD: {failure}")
         theirs = json.loads((other / "summary.json").read_text())
         # recipe search: a candidate that changes cropping moves the untuned cells too
         crop_mine = (manifest.get("recipes") or {}).get("crop_overrides") or {}
@@ -177,6 +238,9 @@ def main() -> None:
             if len(inputs) > 1 and "null" not in inputs:
                 all_flags[f"inputs {ms}"] = ["the folds saw different inputs (input_sha256 differs)"]
     print("\nALL FLAGS:", json.dumps(all_flags, indent=1, ensure_ascii=False) if all_flags else "none")
+    hard = {k: [f for f in v if f.startswith("HARD:")] for k, v in all_flags.items()}
+    hard = {k: v for k, v in hard.items() if v}
+    print("HARD FAILURES (disqualify):", json.dumps(hard, indent=1) if hard else "none")
 
 
 if __name__ == "__main__":

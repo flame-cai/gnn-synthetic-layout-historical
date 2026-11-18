@@ -251,6 +251,10 @@ def main(argv=None) -> None:
                                               default=None),
         "crop_overrides_differ": recipes["candidate"].get("crop_overrides") != recipes["incumbent"].get("crop_overrides"),
     }
+    if missing[CAND] or missing[INC]:  # --allow-partial dropped folds: no verdict (harness audit 2026-11-16)
+        verdict.update({"screen_pass": None, "winner": None, "compounding_spotted": "withheld (partial)",
+                        "compounding_carrier": None, "partial": True})
+        stage = "partial"
 
     for name, rows in (("delta_cells.csv", delta_rows), ("decision.csv", decision_rows), ("compounding.csv", comp_rows)):
         fields = sorted({k for r in rows for k in r}, key=lambda k: list(rows[0]).index(k) if k in rows[0] else 99)

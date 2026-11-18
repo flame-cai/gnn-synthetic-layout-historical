@@ -28,6 +28,14 @@ Optional edit selection (iteration 6, all off by default): a deleted peak with
 an added node close by is a re-positioned detection ("move", ``resolve_moves``),
 not a negative plus a positive, and both stay kept; geometry-aware selection
 (``_geometry_select``) trains only the edits anchored detection can make.
+
+Optional ink coverage (Experiment C recipe search, 2026-11-16; off by default,
+``cover_mode=""``): the nodes the annotator verified (kept nodes of lines with no
+node edit) and the nodes they added get ink-fitted Gaussian labels
+(``_ink_cover``), so that a fine-tuned map covers each character's ink, matras and
+vowel signs included, for the line crops. It only raises the target
+(max(target, Gaussian)) and returns those pixels as ``cover_mask``, supervised by
+their own loss term (``RecipeConfig.cover_weight``).
 """
 
 from __future__ import annotations
@@ -70,6 +78,27 @@ class TargetConfig:
     move_radius_pitch: float = 0.0
     del_offtext_pitch: float = 0.0
     add_min_pitch: float = 0.0
+    # Ink coverage (Experiment C recipe search, 2026-11-16); "" keeps every earlier target.
+    # A covered node's ink = the dark pixels (Sauvola on the darkest-channel image: ink is
+    # dark in every channel, so red rules and stains are not ink) nearer to it than to any
+    # other corrected node, within cover_cell_pitch x the page's pitch. Its label is a
+    # Gaussian with covariance cover_sigma_scale^2 x that ink's covariance (1.75: the 0.45
+    # contour of a 0.8 peak reaches about 2 ink sigmas), mean node + cover_mean_shift x
+    # (ink centroid - node), and peak max(teacher at the node, the line's median kept
+    # peak) for a verified node, or the edit target's own value for an added node.
+    cover_mode: str = ""  # "" (off) | "ink"
+    cover_scope: str = "unedited_lines"  # "unedited_lines": verified kept nodes + added nodes | "all": every corrected node
+    cover_sigma_scale: float = 1.75
+    cover_mean_shift: float = 0.5
+    cover_cell_pitch: float = 1.0
+    # A covered pixel (and a node's ink pixel) must be nearer to its node than to any node of
+    # another line by this many pitches; a cover component that still joins two lines the
+    # teacher's 0.45 blobs did not join is reverted, so lines never glue together.
+    cover_line_margin_pitch: float = 0.5
+    cover_floor: float = 0.2  # cover label pixels below this stay distillation pixels (no low tails)
+    cover_min_ink_px: int = 6
+    cover_window_px: int = 25  # Sauvola window, heatmap px (odd)
+    cover_k: float = 0.2  # Sauvola k
 
 
 @dataclass
@@ -78,6 +107,7 @@ class PageTarget:
     edit_mask: np.ndarray  # bool (rows, cols)
     counts: dict
     keep_mask: np.ndarray | None = None  # bool: kept (human-verified) peak basins outside edits
+    cover_mask: np.ndarray | None = None  # bool: ink-coverage label pixels outside edits (cover_mode only)
 
 
 def _round_xy(xy: np.ndarray, shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
@@ -180,8 +210,16 @@ def _geometry_select(page: PageAnnotation, cfg: TargetConfig) -> tuple[PageAnnot
     return dataclasses.replace(page, raw_deleted=raw_deleted, node_added=node_added), out
 
 
-def build_page_target(page: PageAnnotation, teacher: np.ndarray, config: TargetConfig | None = None) -> PageTarget:
+def build_page_target(
+    page: PageAnnotation, teacher: np.ndarray, config: TargetConfig | None = None, image: np.ndarray | None = None
+) -> PageTarget:
+    """``image``: the page's RGB image at inference scale (2x the heatmap); needed only
+    with ``cover_mode`` (ink coverage)."""
     cfg = config or TargetConfig()
+    if cfg.cover_mode not in ("", "ink"):
+        raise ValueError(f"unknown cover_mode {cfg.cover_mode!r}")
+    if cfg.cover_mode and image is None:
+        raise ValueError("cover_mode needs the page image")
     shape = teacher.shape
     teacher = np.clip(teacher.astype(np.float32), 0.0, 1.0)
     target = teacher.copy()
@@ -243,6 +281,7 @@ def build_page_target(page: PageAnnotation, teacher: np.ndarray, config: TargetC
         return np.median(covs, axis=0), float(np.median(raw_peak[raws]))
 
     # --- Deletions -------------------------------------------------------
+    negative = np.zeros(shape, dtype=bool)  # suppressed basins and merge unions (cover never raises them)
     merge_groups: dict[int, list[int]] = {}
     for d in np.flatnonzero(page.raw_deleted):
         partner = -1
@@ -261,6 +300,7 @@ def build_page_target(page: PageAnnotation, teacher: np.ndarray, config: TargetC
                 )
             target[region] = 0.0
             edit |= region
+            negative |= region
             counts["suppressed"] += 1
 
     for k, deleted in merge_groups.items():
@@ -275,6 +315,7 @@ def build_page_target(page: PageAnnotation, teacher: np.ndarray, config: TargetC
             window = union[ys, xs]
             target[ys, xs][window] = g[window]
         edit |= union
+        negative |= union
         counts["merged"] += len(deleted)
 
     # --- Additions -------------------------------------------------------
@@ -340,4 +381,160 @@ def build_page_target(page: PageAnnotation, teacher: np.ndarray, config: TargetC
         counts["pasted"] += 1
 
     keep = np.isin(basins, kept_raw + 1) & (teacher > cfg.keep_floor) & ~edit if len(kept_raw) else np.zeros(shape, bool)
-    return PageTarget(target.astype(np.float32), edit, counts, keep)
+    if not cfg.cover_mode:
+        return PageTarget(target.astype(np.float32), edit, counts, keep)
+    cover, cover_counts = _ink_cover(page, teacher, target, edit, image, cfg, raw_peak, negative)
+    counts.update(cover_counts)
+    return PageTarget(target.astype(np.float32), edit, counts, keep, cover)
+
+
+def _ink_mask(image: np.ndarray, shape: tuple[int, int], cfg: TargetConfig) -> np.ndarray:
+    """Dark pixels at heatmap scale: the darkest-channel image is (max over R, G, B)
+    resized to the heatmap grid, then Sauvola-thresholded (ink is dark in every channel,
+    so red rules and red stains do not count)."""
+    import cv2
+    from skimage.filters import threshold_sauvola
+
+    bright = np.asarray(image).max(axis=2).astype(np.float32)
+    small = cv2.resize(bright, (shape[1], shape[0]), interpolation=cv2.INTER_AREA)
+    window = max(3, int(cfg.cover_window_px) // 2 * 2 + 1)
+    # r = 128: the dynamic range of the standard deviation for 0-255 data (skimage would take
+    # half the float dtype's range, 1, and call every pixel ink)
+    return small < threshold_sauvola(small, window_size=window, k=float(cfg.cover_k), r=128.0)
+
+
+def _ink_cover(page: PageAnnotation, teacher: np.ndarray, target: np.ndarray, edit: np.ndarray, image: np.ndarray,
+               cfg: TargetConfig, raw_peak: np.ndarray, negative: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+    """Raise ``target`` (in place) by ink-fitted Gaussians at the covered nodes; return the
+    cover mask (pixels whose label is such a Gaussian, outside ``edit``) and counts."""
+    from scipy.spatial import cKDTree
+
+    from .geometry import layout_geometry
+
+    shape = teacher.shape
+    cover = np.zeros(shape, dtype=bool)
+    counts = {"covered": 0, "cover_skipped_little_ink": 0, "cover_reverted_components": 0, "cover_px": 0}
+    negative = np.zeros(shape, dtype=bool) if negative is None else negative
+    nodes = np.asarray(page.nodes_xy, dtype=float).reshape(-1, 2)
+    geo = layout_geometry([page])
+    if not len(nodes) or geo is None:
+        return cover, counts
+    pitch = float(geo["pitch"])
+    added = np.asarray(page.node_added, dtype=bool)
+    # Edited lines: a line with an added node, or with a deleted raw peak within one pitch of it.
+    edited_lines = set(np.unique(page.node_line[added]).tolist())
+    deleted_xy = page.raw_xy[page.raw_deleted]
+    if len(deleted_xy):
+        near = cKDTree(nodes).query(deleted_xy)
+        for dist, index in zip(*near):
+            if dist <= pitch:
+                edited_lines.add(int(page.node_line[index]))
+    if cfg.cover_scope == "all":
+        chosen = np.ones(len(nodes), dtype=bool)
+    elif cfg.cover_scope == "unedited_lines":
+        chosen = added | ~np.isin(page.node_line, sorted(edited_lines))
+    else:
+        raise ValueError(f"unknown cover_scope {cfg.cover_scope!r}")
+    # Line reference peak: median teacher peak of the line's kept raw nodes (page median fallback).
+    kept_peak = {}
+    for n in np.flatnonzero(page.node_to_raw >= 0):
+        kept_peak.setdefault(int(page.node_line[n]), []).append(float(raw_peak[int(page.node_to_raw[n])]))
+    page_median = float(np.median([v for vals in kept_peak.values() for v in vals])) if kept_peak else 0.8
+    line_peak = {k: float(np.median(v)) for k, v in kept_peak.items()}
+
+    ink = _ink_mask(image, shape, cfg)
+    radius = cfg.cover_cell_pitch * pitch
+    # Cells over the corrected nodes and the deleted raw peaks, so the ink of a deleted
+    # detection (bleed-through, stains) never counts as a kept character's ink.
+    tree = cKDTree(np.concatenate([nodes, deleted_xy.reshape(-1, 2)], axis=0))
+    rows_all, cols_all = np.nonzero(ink)
+    if not len(rows_all):
+        return cover, counts
+    dist, owner = tree.query(np.column_stack([cols_all, rows_all]).astype(float))
+    ok = (dist <= radius) & (owner < len(nodes))
+    rows_all, cols_all, owner = rows_all[ok], cols_all[ok], owner[ok]
+    order = np.argsort(owner, kind="stable")
+    rows_all, cols_all, owner = rows_all[order], cols_all[order], owner[order]
+    line_of = np.asarray(page.node_line)
+    other_line_tree = {int(L): (cKDTree(nodes[line_of != L]) if (line_of != L).any() else None)
+                       for L in np.unique(line_of)}
+    margin = float(cfg.cover_line_margin_pitch) * pitch
+    if margin > 0 and len(owner):  # a node's ink must also be clear of other lines by the margin
+        keep_ink = np.ones(len(owner), dtype=bool)
+        for L in np.unique(line_of[owner]):
+            tree_other = other_line_tree[int(L)]
+            if tree_other is None:
+                continue
+            sel = line_of[owner] == L
+            d_other = tree_other.query(np.column_stack([cols_all[sel], rows_all[sel]]).astype(float))[0]
+            d_own = np.hypot(cols_all[sel] - nodes[owner[sel], 0], rows_all[sel] - nodes[owner[sel], 1])
+            keep_ink[np.flatnonzero(sel)] = d_other - d_own >= margin
+        rows_all, cols_all, owner = rows_all[keep_ink], cols_all[keep_ink], owner[keep_ink]
+    starts = np.searchsorted(owner, np.arange(len(nodes) + 1))
+    before = target.copy()
+    for n in np.flatnonzero(chosen):
+        r = rows_all[starts[n]:starts[n + 1]]
+        c = cols_all[starts[n]:starts[n + 1]]
+        if len(r) < max(3, int(cfg.cover_min_ink_px)):
+            counts["cover_skipped_little_ink"] += 1
+            continue
+        centroid = np.array([c.mean(), r.mean()])
+        d = np.stack([c - centroid[0], r - centroid[1]])
+        cov = _regularize((d @ d.T) / len(r), cfg.min_sigma_px) * float(cfg.cover_sigma_scale) ** 2
+        mean = nodes[n] + float(cfg.cover_mean_shift) * (centroid - nodes[n])
+        rr, cc = _round_xy(nodes[n : n + 1], shape)
+        if added[n]:
+            peak = float(target[rr[0], cc[0]])  # the edit target's own peak (NMS-aware rendering kept)
+        else:
+            peak = max(float(teacher[rr[0], cc[0]]), line_peak.get(int(page.node_line[n]), page_median))
+        if peak <= cfg.basin_floor:
+            continue
+        ys, xs, g = _render_gaussian(shape, mean, cov, peak, cfg.gaussian_truncate)
+        if not g.size:
+            continue
+        # the node's own cell: pixels nearer to it than to any other corrected node, and nearer
+        # than any node of another line by the line margin
+        yy, xx = np.mgrid[ys, xs]
+        pts = np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
+        cell = tree.query(pts)[1].reshape(g.shape) == n
+        if other_line_tree[int(page.node_line[n])] is not None:
+            d_other = other_line_tree[int(page.node_line[n])].query(pts)[0].reshape(g.shape)
+            d_own = np.hypot(xx - nodes[n, 0], yy - nodes[n, 1])
+            cell &= d_other - d_own >= margin
+        # never inside an edit, except an added node's own positive edit region; never a
+        # suppressed basin or a merge union (``negative``)
+        edit_w, neg_w = edit[ys, xs], negative[ys, xs]
+        allowed = (~edit_w | (target[ys, xs] > 0)) & ~neg_w if added[n] else ~edit_w
+        raise_px = cell & allowed & (g >= cfg.cover_floor) & (g > target[ys, xs])
+        if not raise_px.any():
+            continue
+        target[ys, xs][raise_px] = g[raise_px]
+        cover[ys, xs] |= raise_px
+        counts["covered"] += 1
+    # Revert any cover component that joins two lines the teacher's blobs did not join.
+    if cover.any():
+        thr = cfg.blob_threshold
+        rr, cc = _round_xy(nodes, shape)
+        labels_before, _ = ndimage.label(before > thr)
+        labels_after, n_after = ndimage.label(target > thr)
+
+        def line_pairs(labels):
+            comp_lines: dict[int, set] = {}
+            for lab, line in zip(labels[rr, cc], line_of):
+                if lab > 0:
+                    comp_lines.setdefault(int(lab), set()).add(int(line))
+            return comp_lines
+
+        joined_before = set()
+        for lines in line_pairs(labels_before).values():
+            joined_before |= {(a, b) for a in lines for b in lines if a < b}
+        for lab, lines in line_pairs(labels_after).items():
+            pairs = {(a, b) for a in lines for b in lines if a < b}
+            if pairs - joined_before:
+                region = (labels_after == lab) & cover
+                target[region] = before[region]
+                cover[region] = False
+                counts["cover_reverted_components"] += 1
+    cover &= ~edit
+    counts["cover_px"] = int(cover.sum())
+    return cover, counts

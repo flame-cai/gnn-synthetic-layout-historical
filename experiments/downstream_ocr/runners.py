@@ -377,12 +377,17 @@ def _prepare_generated_layout_page(
         ],
     )
     metadata_path = default_line_segmentation_metadata_path(xml_path)
+    # Research crop overrides (Experiment C search) must reach the unwrap of these test crops
+    # too: without them the unwrap reads unwrap.DEFAULT_UNWRAP_CONFIG, while training crops
+    # (``_prepare_gt_layout_pages``) unwrap with the strategy config plus the overrides
+    # (harness audit 2026-11-16). Empty overrides pass None: today's crops exactly.
     return prepare_page_line_dataset(
         source_xml_path,
         image_path,
         prepared_root / page_id,
         geometry_source="pagexml_coords",
         line_segmentation_metadata_path=metadata_path if metadata_path.exists() else None,
+        crop_config=dict(_CROP_OVERRIDES) or None,
     )
 
 

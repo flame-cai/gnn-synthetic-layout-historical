@@ -272,8 +272,656 @@ How to read it:
 | Round | Candidate | Part | Parents | Root | Screen Δ CGO s1111 (PCER / TE) | Confirmed Δ CGO pooled d3 (PCER / TE) | C − A circular / dense d3 (PCER / TE) | Outcome |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0 | revision 2: `craft_recipe_2`, canonical GNN, `improved_recipe_6`, production crops | all | — | `expC_r2/` | — | (incumbent) | +0.0034 / +0.0013; −0.0014 / +0.0007 | incumbent; no compounding spotted |
+| 1 | `craft_union` (`--craft-recipe expc_craft_union`) | CRAFT (detection-time crop map) | r2 | `expC_craft_union/` | +0.0002 / −0.0006 | — | s1111: +0.0102 / +0.0027; +0.0038 / +0.0029 | **screen-rejected** (23:29; Page CER not lower). The circular crop penalty went as hypothesised (crop side CGO_indep − CGO_indep_basecut −0.0013 / −0.0073, incumbent +0.0024 / +0.0025; circular CGO −0.0015 / −0.0061, TextEdit established), but the broader map cost dense (+0.0026 / +0.0029; crop side +0.0038 / +0.0049). The smoke had shown that the union picks up every pixel where the fine-tuned map runs higher, not only deleted basins, so it changes crops broadly. No HARD failure (CRAFT_k checkpoints and node statistics equal revision 2's fold by fold); 9 soft flags (depth-0 arm ordering). Fine-tuned checkpoints deleted |
+| 1 | `craft_rot` (`--craft-recipe expc_craft_rot`) | CRAFT (training) | r2 | `expC_craft_rot/` | −0.0016 / −0.0013 | **−0.0010 / −0.0010** (score 0.1240; not established) | −0.0012 / −0.0023; +0.0027 / +0.0025 (seeds disagree: not spotted) | **WINNER** (03:03). Carried by circular: −0.0207 Page CER, established (interval [−0.0376, −0.0079], all three seeds below 0), −0.0143 TextEdit (one seed +0.0014); dense +0.0026 / +0.0005, moderate +0.0007 / +0.0009, mahavakyartha +0.0001 / +0.0010, dvadasha −0.0001 / +0.0001 (all within noise). C − A on circular moved from +0.0034 / +0.0013 to −0.0012 / −0.0023 but the seeds disagree (−0.0091 to +0.0094), so no compounding is spotted and it is not a carrier. No HARD failure; 27 soft flags (depth-0 arm ordering, 9 per seed as in revision 2). Its combination `ink_rot` was pre-registered conditional on this |
+| 1 | `craft_inkcov` (`--craft-recipe expc_craft_inkcov`) | CRAFT (training targets) | `craft_union` | `expC_craft_inkcov/` | +0.0242 / +0.0152 | — | s1111: −0.0040 / −0.0110; −0.0343 / −0.0255 | **screen-rejected** (23:13): worse everywhere CRAFT trains (dense +0.085 / +0.051, moderate +0.050 / +0.039, circular +0.024 / +0.032, mahavakyartha +0.017 / +0.004). Cause, read from the cells: the nodes are harmless (CGO_indep_basecut, its nodes with base-map crops, +0.0006 / +0.0012 pooled; dense −0.0002) but its crop map is not (human baselines cut on it: dense human:C +0.154, while human:O ≈ 0): the coverage-trained CRAFT generalises into broad maps that, unioned with the base, let crops swallow neighbouring lines. C − A strongly negative (dense established) only because C's re-cut OCR adapts to those crops: not compounding, since CGO itself is far worse. Lesson: recall belongs in crop-time ink logic, not in a learned heatmap. Fine-tuned checkpoints deleted |
+| 1 | `crop_notrim` (`--crop-overrides {"CC_SIZE_THRESHOLD_RATIO": 0.0}`) | cropping | r2 | `expC_crop_notrim/` | +0.0008 / +0.0009 | — | — | **screen-rejected** (20:27): worse on moderate (+0.006 to +0.008 Page CER at every depth), dense (d1-d2) and dvadasha (d1); better only on mahavakyartha (−0.005 d3); circular flat. Neighbour ink comes in (dvadasha proxy 2.7% → 15.6%); the fine-tuned OCR only partly adapts with depth. No HARD failure; 9 soft flags, all depth-0 arm-ordering cases as in revision 2. Fine-tuned checkpoints deleted |
+| 1 | `crop_curvepad` (`--crop-overrides {"non_horizontal_final_mask_normal_pad_px": 10.0}`) | cropping and unwrapping | r2 | `expC_crop_curvepad/` | +0.0003 / +0.0002 | — | — | **screen-rejected** (23:11): circular worse (+0.0022 / +0.0022), dense +0.0017 / +0.0012, others within ±0.001. The blanket 10 px pad raises own-ink recall on circular (proxy 0.961 → 0.974) but brings 3% neighbour ink and taller crops (smaller glyphs at the 50 px OCR input). No HARD failure; 4 soft flags (depth-0 arm ordering). Fine-tuned checkpoints deleted |
+| 1 | `crop_ink` (`--crop-overrides {"ink_completion_px": 10.0}`) | cropping | r2 | `expC_crop_ink/` | −0.0036 / −0.0011 | **−0.0032 / −0.0014, established on both** (score 0.1227) | −0.0010 / −0.0002; +0.0010 / +0.0010 (not spotted) | **WINNER, best winner → incumbent of round 2** (05:03). Established pooled at depths 1-3; dvadasha established at every depth on both metrics (d3 −0.0032 / −0.0015), dense Page CER at every depth (d3 −0.0059 / −0.0015), mahavakyartha Page CER at every depth (d3 −0.0059 / −0.0016); circular −0.0034 / −0.0023, moderate −0.0003 / −0.0004. Deterministic evidence: the base OCR on human layouts gains too (human:none pooled −0.0050 / −0.0022). No HARD failure; 12 soft flags (depth-0 arm ordering) |
+| 2 | `ink_gate` (`--crop-overrides {"ink_completion_px": 10.0, "cleanup_ownership_gate": true}`) | cropping | `crop_ink` | `expC_ink_gate/` | +0.0009 / +0.0004 (vs `crop_ink`) | — | — | **screen-rejected** (06:38): dense +0.0080 / +0.0031, mahavakyartha +0.0013 / +0.0025; circular −0.0033 / −0.0017, moderate +0.0004 / −0.0016, dvadasha −0.0000 / +0.0004. On tightly set dense lines a neighbour's descender can lie nearer this line's node polyline, so the gate keeps it: ownership by nearest baseline is too coarse where lines nearly touch, and the plain trim protected dense better. No HARD failure (CRAFT_k checkpoints and node statistics equal `crop_ink`'s fold by fold); 3 soft flags. Checkpoints deleted |
+| 2 | `ink_colfix` (`--crop-overrides {"ink_completion_px": 10.0, "column_envelope": true, "max_polygon_points": 2000}`) | cropping and unwrapping | `crop_ink`, user's idea | `expC_ink_colfix/` | +0.0037 / −0.0020 (vs `crop_ink`) | — | — | **screen-rejected** (07:47; Page CER worse, TextEdit better: pooled −0.0026 at d2, established). dvadasha +0.0052 / −0.0006 (Page CER established at every depth), dense +0.0090 / −0.0042, circular −0.0064 / −0.0043 (TextEdit established at d1-d2), mahavakyartha +0.0016 / −0.0033, moderate +0.0006 / −0.0021. The deterministic cells show why: the untuned base OCR reads the envelope's crops much worse (pred:none@0 pooled +0.0128 / +0.0036, human:none +0.0152 / +0.0022): per-column boundaries, thin margins and page-median fill are a large style shift from the padded masks the OCR was pretrained on; three pages of fine-tuning recover the consonants (TextEdit) but not the vowel signs and dandas (Page CER). Same pattern as `crop_notrim` and `crop_curvepad`; ink completion, which only adds whole own components to the usual mask, is the change that respects the OCR's prior. No HARD failure; 7 soft flags. Checkpoints deleted |
+| 2 | `ink_rot` (`--craft-recipe expc_craft_rot --crop-overrides {"ink_completion_px": 10.0}`) | CRAFT + cropping | `crop_ink`, `craft_rot` | `expC_ink_rot/` | −0.0010 / −0.0005 (vs `crop_ink`) | **−0.0015 / −0.0012** (Page CER established; score 0.1214) | −0.0039 / −0.0026; −0.0064 / −0.0031 (dense seeds −0.0173 to +0.0001: not spotted) | **WINNER, best winner → incumbent of round 3** (12:22). Circular −0.0168 / −0.0103 (Page CER established), dense −0.0022 / −0.0016, mahavakyartha −0.0001 / −0.0010, dvadasha −0.0001 / −0.0000, moderate +0.0001 / +0.0005. The two round-1 winners add: rotation acts through the nodes on circular, ink completion through the crops elsewhere. One confirm fold (dvadasha 3333 fold 5) was stopped on GPU 1 at the user's request and rerun on GPU 2 from the same code snapshot. No HARD failure; 12 soft flags |
+| 3 | `rot_end` (`--craft-recipe expc_craft_rot --crop-overrides {"ink_completion_px": 10.0, "ink_end_pitch": 1.5}`) | cropping | `ink_rot` | `expC_rot_end/` | −0.0004 / +0.0002 (vs `ink_rot`) | — | — | **screen-rejected** (15:49; TextEdit not lower). Mahavakyartha −0.0027 / −0.0012, circular −0.0028 / −0.0044, dvadasha −0.0006 / −0.0002; moderate +0.0011 / +0.0042, dense +0.0011 / +0.0019. Deterministic base-OCR cells about flat pooled (pred:none +0.0001 / +0.0004; dense −0.0007 / −0.0009, moderate +0.0006 / −0.0001): what it appends at line ends is as often noise (marginal marks, frame strokes) as a missed character. On circular, the perfect-GNN `none` cell moved +0.0185 Page CER against −0.0129 TextEdit: lengthened polygons move their centroids, and Page CER orders lines by centroid. No HARD failure; 3 soft flags. Checkpoints deleted |
+| 3 | `rot_clip` (`--craft-recipe expc_craft_rot --crop-overrides {"ink_completion_px": 10.0, "ink_completion_clip": true}`) | cropping | `ink_rot` | `expC_rot_clip/` | −0.0001 / −0.0000 (vs `ink_rot`) | +0.0003 / −0.0003 (not a winner; d1 +0.0001 / +0.0005, d2 +0.0003 / +0.0007) | **−0.0103 / −0.0052 (seeds −0.0218 to −0.0031; established)**; +0.0010 / +0.0041 | **not a winner; COMPOUNDING CARRIER, compounding spotted and established on circular** (10:50, 2026-11-18). On circular, CRAFT fine-tuning gains −0.0333 / −0.0256 with C's training against −0.0230 / −0.0204 with A's; the incumbent's C − A there was −0.0039 / −0.0026 with disagreeing seeds. The clip changes how much ink joins a line's crop, and C's re-cut OCR learns on crops cut from CRAFT_k's heatmap, so the couplings act on different ink. Per manuscript: mahavakyartha −0.0016 / −0.0016, dvadasha −0.0004 / −0.0001, circular −0.0012 / +0.0007; moderate +0.0012 / −0.0005, dense +0.0041 / +0.0018. The runbook's next step (best winner with the carrier) is `rot_topoclip`, screened in round 5. No HARD failure; 3 soft flags. Checkpoints deleted |
+| 3 | `rot_p75` (`--craft-recipe expc_craft_rot_p75 --crop-overrides {"ink_completion_px": 10.0}`) | CRAFT (training) | `ink_rot` | `expC_rot_p75/` | +0.0006 / +0.0003 (vs `ink_rot`) | — | — | **screen-rejected** (18:53). Dense +0.0054 / +0.0050, circular +0.0075 / +0.0016, mahavakyartha +0.0007 / +0.0031; dvadasha −0.0008 / −0.0006 and moderate −0.0012 / −0.0027 (both outside CRAFT's reach or within OCR noise). The deterministic CRAFT-only cell (C) is worse on circular (+0.0036 / +0.0071) and dense (+0.0023 / +0.0102): a three-quarter rotated share overshoots; half is nearer the optimum. No HARD failure; 4 soft flags. Checkpoints deleted |
+| 4 | `rot_topo` (`--craft-recipe expc_craft_rot --crop-overrides {"ink_completion_px": 10.0, "baseline_single_pass": true, "ring_close_min_turns": 0.875, "ring_check_closed": true}`) | cropping and unwrapping (baseline topology) | `ink_rot`; cross-stage ideation | `expC_rot_topo/` | −0.0022 / −0.0021 (vs `ink_rot`) | **−0.0004 / −0.0013** (score 0.1206; d1 −0.0013 / −0.0024, d2 −0.0014 / −0.0021, established at d2) | +0.0002 / +0.0001; −0.0004 / +0.0021 (not spotted) | **WINNER, best winner → new incumbent** (04:56, 2026-11-18). Circular −0.0047 / −0.0114 (seeds −0.0233 to +0.0163 on Page CER), moderate −0.0021 / −0.0020 (Page CER established), dvadasha −0.0003 / −0.0000, mahavakyartha +0.0001 / +0.0000, dense +0.0044 / +0.0032. Rules fired in the CGO layouts (all folds, 3 seeds): circular 68 ring closures, 57 spines, 12 ring checks; moderate 52 ring checks; dvadasha 30 ring checks and 14 spines; dense 6; mahavakyartha 4 (the pre-registration's "none on dense" came from fold 1 only). Dense's loss is mostly GNN noise (pred:G +0.0027 / +0.0029 with identical GNN inputs), with a small deterministic part (pred:none +0.0010 / −0.0006). Deterministic gains: circular pred:none −0.0064 / −0.0157, CRAFT-only −0.0025 / −0.0105 (all seeds). No HARD failure; 12 soft flags |
+| 4 | `rot_scale` (`--craft-recipe expc_craft_rot --crop-overrides {"ink_completion_px": 10.0, "native_scale_ink_core_ratio": 3.79}`) | unwrapping (strip framing) | `ink_rot`; crop ideation | `expC_rot_scale/` | +0.0024 / +0.0019 (vs `ink_rot`) | — | — | **screen-rejected** (22:56; worse at every depth: d1 +0.0027 / +0.0046, d2 +0.0026 / +0.0035). Dense +0.0068 / +0.0079 and dvadasha +0.0018 / +0.0013 (both established worse), mahavakyartha +0.0024 / +0.0043, circular +0.0072 / +0.0037; moderate −0.0003 / −0.0020. The deterministic base-OCR cells refute the mechanism: padding to the "native" band ratio made the untuned OCR read dvadasha (pred:none +0.0036 / +0.0037) and mahavakyartha (+0.0196 / +0.0181) much worse. The ideation agent's OCR-confidence proxy (entropy per character) pointed the other way. Only moderate, mostly trimmed, improved (pred:none −0.0019 / −0.0033, human:none −0.0069 / −0.0062): trimming ink-free rows of tall strips may help where padding hurts (idea, not run). No HARD failure; 2 soft flags. Checkpoints deleted |
+| 4 | `rot_decbal` (`--craft-recipe expc_craft_rot_decbal --crop-overrides {"ink_completion_px": 10.0}`) | CRAFT (training loss) | `ink_rot`; CRAFT ideation | `expC_rot_decbal/` | +0.0023 / +0.0029 (vs `ink_rot`) | — | — | **screen-rejected** (01:33, 2026-11-18). The pre-registered risk: circular gave back its CRAFT gain (+0.0185 / +0.0217); dense +0.0104 / +0.0154, moderate +0.0016 / +0.0006; dvadasha −0.0007 / −0.0008 (CRAFT trains there in fold 5 only) and mahavakyartha −0.0014 / +0.0002. The deterministic CRAFT-only cell (C) is worse on circular (+0.0045 / +0.0036) and on dense (+0.0019 / +0.0041): counting each decision once did not make the editor's edits more precise in practice. No HARD failure; 4 soft flags. Checkpoints deleted |
+| 5 | `rot_topoclip` (`--craft-recipe expc_craft_rot --crop-overrides {"ink_completion_px": 10.0, "ink_completion_clip": true, "baseline_single_pass": true, "ring_close_min_turns": 0.875, "ring_check_closed": true}`) | cropping and unwrapping | `rot_topo`, `rot_clip` | `expC_rot_topoclip/` | −0.0008 / −0.0006 (vs `ink_rot`, as pre-registered); +0.0014 / +0.0015 (vs the new incumbent `rot_topo`) | not run (budget) | — | **screen pass against `ink_rot`, worse than `rot_topo` alone at seed 1111** (09:13, 2026-11-18). The parts add as expected per manuscript (against `rot_topo`): the clip's gains on mahavakyartha (−0.0031 / −0.0015) and dvadasha (−0.0006 / −0.0005), and its cost on moderate (+0.0029 / +0.0037). Circular moves +0.0159 / +0.0144, mostly because `rot_topo`'s own seed 1111 was unusually good there (−0.0233 against its 3-seed −0.0047). No confirm: it could not finish within the budget. No HARD failure; 1 soft flag. Checkpoints deleted |
 
-**Round reports.** (none yet)
+**Round 1 pre-registration** (session of 2026-11-16, budget 48 GPU-hours on GPU 2 plus GPU 1
+when free; parts in scope: CRAFT, cropping and unwrapping; written before any run of these
+candidates). The user's brief for this search: augmentation for CRAFT (it fails on rotated
+characters it had learnt; it is not translation equivariant); domain adaptation from the
+correctly detected nodes of lines with no user edit, mixed with the corrected ones (no weak
+supervision); the Gaussian labels' mean, covariance and spacing; and crops with higher recall
+(all of the line's ink, some of the neighbours' allowed), especially for unwrapped circular
+lines, in the hope that C − A grows on circular. Iteration 6 already tried the first three
+directions in Experiment A, with node-only anchored detection (`map_mode: orig`), and found
+them within noise; under `orig` a CRAFT change can reach the crops only inside edited basins.
+The candidates below therefore also act on the crop map. New code is opt-in by recipe name
+(`src/craft_finetuning/`: fusion `map_mode: "union"`, `TargetConfig.cover_*`,
+`RecipeConfig.cover_weight`); the production recipes give bit-identical maps, nodes, targets
+and trained weights against HEAD (checked on CPU with a tiny stand-in model; the only
+difference is new default-valued keys in the training report's config).
+
+- **`craft_union`.** *Change:* the crop map handed to the polygon code is max(base, CRAFT_k)
+  everywhere, instead of the base map with min(base, CRAFT_k) in deleted basins and
+  max in added ones. Training and nodes are `craft_recipe_2`'s, unchanged.
+  *Why:* the crop side is the one place revision 2 found CRAFT fine-tuning hurting
+  (CGO_indep − CGO_indep_basecut +0.0032 Page CER on circular, established; human CO worse
+  than human O by +0.008 there): a deletion removes its basin's ink from the crop. A union map
+  never loses ink (open decision 6). *Moves:* every cell with C, through its crops only.
+  *Controls:* none, G, O, GO and the untuned/base-OCR cells of every arm exactly; CRAFT_k's
+  nodes and checkpoints equal revision 2's (CRAFT is deterministic) so `checks.json`
+  `craft_fusion` node counts must match `expC_r2` fold by fold. *Expected:* Δ CGO < 0 on
+  circular (about −0.003), about 0 elsewhere, pooled about −0.0002 (inside rerun noise).
+  C − A on circular and dense: toward 0 (the re-cut changes fewer training crops: deleted
+  basins no longer change them). *C's training:* re-derives a different heatmap under the
+  training crops (re-cut), same nodes (sync unchanged).
+- **`craft_rot`.** *Change:* equivariance augmentation in CRAFT training on half of each
+  batch: rotation uniform in ±180°, shift ±8 px; the student must output the equally
+  transformed target of the un-augmented crop (`train.py` `aug_*`, existing code).
+  Detection as `craft_recipe_2`. *Why:* the user saw fine-tuned CRAFT miss rotated characters
+  it had learnt, and circular text runs at every angle; iteration 6 tried only ±15°
+  (`c6_equiv`, `fuse_move_equiv`, Experiment A, within noise), never the full circle and
+  never with the couplings. *Moves:* every cell with C (nodes, and the map inside edited
+  basins). *Controls:* as for any CRAFT recipe. *Expected:* Δ CGO ≤ 0 on circular, about 0
+  elsewhere; risk on dense, whose peaks are fragile (anchored detection keeps positions).
+  C − A: about 0 (the re-cut acts only near edits). *C's training:* CRAFT_k's nodes (sync)
+  and edited-basin heatmap (re-cut) on the training pages change.
+- **`craft_inkcov`** (compounding-oriented). *Change:* `craft_union` plus ink-coverage labels
+  in CRAFT training: every kept node of a line with no node edit (no added node, no deleted
+  peak within one pitch) and every added node gets a Gaussian label fitted to its own ink
+  (dark-in-every-channel Sauvola pixels in its Voronoi cell within one pitch, cells shared
+  with the deleted peaks so their ink never counts; covariance 1.75² × the ink covariance,
+  mean half-way from the node to the ink centroid, peak max(teacher, the line's median kept
+  peak), or the edit target's own peak for an added node), kept 0.25 pitch inside the
+  boundary with any other line, raising the target only (max), with its own MSE term (weight
+  1). *Amended before its screen (15:35), after an independent code review:* the first
+  version's Sauvola call used the float dtype's range, so every pixel counted as ink and the
+  labels filled whole Voronoi cells (only its smoke ran, discarded as
+  `expC_craft_inkcov_smoke_bug_sauvola/`). Fixed (`r=128`), with three more review fixes:
+  the line margin is 0.5 pitch and applies to the ink assignment too, a cover component that
+  joins two lines the teacher kept apart is reverted, cover pixels start at 0.2 (no low
+  tails), never touch suppressed or merged basins, and leave the keep term. With the fix the
+  area above the crop threshold 0.45 grows ×1.47 on circular page 14 (2.1% → 3.1%), ×1.36
+  on dense page 10, ×1.5 on moderate and mahavakyartha, ×1.1 on dvadasha, one ellipse per
+  character covering its body and most of its matras, no line pair glued. *Why:* the user's domain-adaptation and Gaussian-label ideas,
+  aimed at the crops: the base map covers only each character's core, so the line crops rely
+  on padding for matras and vowel signs. *Moves:* every cell with C, crops most. *Controls:*
+  as `craft_union`, except that CRAFT_k now differs from revision 2's. *Expected:* Δ CGO < 0
+  on circular; uncertain on dense and moderate (bands also bring in neighbours' ink, and the
+  OCR input is 50 px high, so taller crops shrink the characters). **C − A < 0 on circular
+  and dense**: the re-cut now changes most training crops where CRAFT trains, so C's OCR
+  trains on band-shaped crops like its test crops while A's does not. *Risk:* the band may
+  create editor peaks that anchored detection adds as nodes; the smoke compares added nodes
+  per test page with `craft_union`'s. *C's training:* re-derives a very different heatmap
+  under the training crops (re-cut), and CRAFT_k's nodes (sync). dvadasha folds 1-4 never
+  train CRAFT, so they stay exact natural nulls for all three.
+- **`crop_notrim`.** *Change:* `CC_SIZE_THRESHOLD_RATIO` 0.4 → 0.0, which switches off the
+  boundary trim of `_clean_local_remap_crop` (`local_polygons_stable_unwrap.py`): each heatmap
+  component's local rectangle is Otsu-binarized, and any ink component touching its top or
+  bottom edge and no taller than 0.4 of it is taken for an intruder from a neighbouring line,
+  so the rectangle is cut back past it. That also cuts away the line's own matras and vowel
+  signs that stick out of the rectangle: the "heuristic that crops away diacritics from above
+  and below" the user described. A polygon-level key, so it reaches training and test crops
+  alike. *Why:* the user's high-recall request; the trim fires on most lines (fold-1
+  training lines of revision 2: 308 edge components cut on circular's 80 lines, 2,970 on
+  dense's 156, 3,317 on dvadasha's 44). *Moves:* every score, training crops too.
+  *Controls:* detections and baselines (`checks.json` CRAFT, sync and perfect-GNN statistics
+  and CRAFT_k checkpoints equal revision 2's); untuned cells may move. *Expected:* the sign is
+  open: more of each line's own ink, more neighbour intrusions, and taller crops at the 50 px
+  OCR input height. If it helps, most on circular and dense. C − A: toward 0 (the crops
+  depend less on the exact heatmap). *C's training:* unchanged inputs from CRAFT; only the
+  cut changes, on both ladders.
+- **`crop_curvepad`.** *Change:* every open line that is not horizontal-straight (curved
+  open arcs, vertical lines, single-node "point" lines) gets the final normal dilation that
+  closed rings already get, 10 px (`closed_circular_final_mask_normal_pad_px`), instead of
+  0. Horizontal lines and closed rings are untouched. New research key
+  `non_horizontal_final_mask_normal_pad_px` in `local_polygons_stable_unwrap.py`, absent from
+  every production config (re-cutting circular page 14 with it unset reproduces revision 2's
+  72 crop and XML files byte for byte); polygon-level, so training and test crops alike.
+  *Why:* the user's observation that unwrapped circular crops lose their own ink. An ink
+  proxy over circular's human layouts (dark pixels given to the nearest baseline within 70 px;
+  a diagnostic, not gold) keeps 86% of an open arc's ink inside its polygon, against 99% for
+  closed rings and 97% for straight lines; the final dilation is the main difference
+  between arcs and rings. The value 10 is production's own setting for rings, not tuned.
+  *Moves:* every score, mostly circular (on fold 1's page 14, 6 arcs and 22 point lines
+  change, 5 straight lines and 2 rings do not). *Controls:* as `crop_notrim`. *Expected:*
+  Δ CGO < 0 on circular, about 0 elsewhere (few non-horizontal lines). C − A: about 0.
+  *C's training:* only the cut changes, on both ladders.
+- **`crop_ink`** (added 16:28, before any round-1 screen finished; round 1 allows up to six,
+  and later rounds admit only combinations and refinements). *Change:* after the final
+  padding, every dark-ink component (dark in all three colour channels, so the red rules and
+  stains do not count) that touches the line's mask, ends within 10 px of it in the normal
+  direction (it must not reach the canvas enlarged by 10 px) and does not lie nearer another
+  line's baseline is added to the mask whole. New research key `ink_completion_px` (absent
+  from production configs; re-cutting circular page 14, dense page 10 and a dvadasha page
+  with it unset reproduces revision 2's crop and XML files byte for byte); polygon-level.
+  10 px is production's own closed-ring pad, not tuned. *Why:* the user's high-recall
+  request done with ink instead of blanket padding: whole matras, vowel signs and anusvara of
+  the line come in, a neighbour's ink only when it is nearer this line. It also re-adds own
+  marks that the edge trim cut off. On page 14 it adds 49 components (3,226 px), on dense page
+  10 268 (25,552 px). *Moves:* every score. *Controls:* as `crop_notrim`. *Expected:* Δ CGO
+  < 0 on circular and dense (Page CER more than TextEdit, which strips vowel signs); about 0
+  elsewhere. C − A: about 0 (ink, not heatmap, completes the crop). *C's training:* only the
+  cut changes, on both ladders.
+
+**Round 2 pre-registration** (2026-11-17 00:01, before round 1's confirms finished; written
+after reading round 1's screens and an independent juxtaposition review). Round 1 screens:
+`craft_rot` and `crop_ink` passed (confirms running); `craft_union`, `craft_inkcov`,
+`crop_notrim`, `crop_curvepad` were rejected. The candidates below assume `crop_ink` becomes
+the incumbent (the likelier best winner: seed-1111 score 0.1230 against `craft_rot`'s 0.1238,
+and its gain shows in the deterministic base-OCR cells too: pooled `none` −0.0044, dvadasha
+and dense in all five folds). Each keeps `ink_completion_px` 10. If the confirms say
+otherwise, the candidates are compared against the actual incumbent and that is recorded.
+Insights they build on: whole own-ink components matter more than raw recall (ink completion
+helped where blanket pads and no-trim hurt); crop height costs at the 50 px OCR input
+(`crop_curvepad` lost every circular cell, untuned ones included); neighbour ink hurts the
+base OCR and is only partly learned away (`crop_notrim`); heatmap-based coverage generalises
+badly (`craft_inkcov`, `craft_union`); rotation augmentation helps circular through nodes.
+
+- **`ink_gate`** (refinement of `crop_ink`; new mechanism informed by `crop_notrim`'s
+  failure). *Change:* the edge trim cuts a rectangle only past a component nearer another
+  line's baseline (research key `cleanup_ownership_gate`), so the line's own matras are not
+  trimmed in the first place; ink completion stays. *Why:* `crop_notrim` showed the trim
+  cuts mahavakyartha's own ink but protects moderate; the gate keeps the protection. Proxy
+  (training pages, diagnostic): own-ink recall up on all five manuscripts, neighbour share and
+  crop heights flat. *Expected Δ vs `crop_ink`:* dvadasha −0.0005 to −0.002, mahavakyartha
+  about −0.002 Page CER, circular about −0.002; pooled about −0.0008 / −0.0003. C − A about 0.
+  *Risk:* a TextEdit gain inside the noise.
+- **`ink_colfix`** (the user's per-column envelope on top of `crop_ink`). *Change:*
+  `column_envelope` plus `ink_completion_px` 10 plus `max_polygon_points` 2000. Two defects
+  of the first version were found on training-page proxies and fixed before any screen of
+  it: (1) the strategy's 240-point polygon cap truncated the envelope's per-column contour
+  (35 of 44 dvadasha training lines need more than 225 points), so the candidate lifts the
+  cap; (2) anchor-window-clipped short lines carry no CRAFT outline, and the envelope took
+  the whole clip window as their core and swallowed the lines above and below: a line whose
+  rects have no outline now keeps the strategy's own mask, and an outline-less rect inside an
+  outlined line (an endpoint anchor) contributes only the line's median core band. *Why:*
+  shorter crops with the line's whole own components, every character benefits (not only
+  vowel signs), so TextEdit can move too. *Expected Δ vs `crop_ink`:* dense −0.002 to −0.004,
+  circular −0.003 to −0.006, mahavakyartha −0.001 to −0.003, moderate about −0.001, dvadasha
+  about −0.0005; pooled about −0.001 / −0.0007. C − A about 0. *Risk:* valley cuts on dense
+  pages where lines touch; some neighbour fragments on dvadasha.
+- **`ink_rot`** (combination of round 1's two passes; runs only if `craft_rot` confirms as a
+  winner). *Change:* `--craft-recipe expc_craft_rot` with `ink_completion_px` 10. *Why:* the
+  two act at different stages (nodes on circular; crop ink everywhere), so they should add.
+  *Expected Δ vs `crop_ink`:* circular −0.010 to −0.017 / −0.010 to −0.013, elsewhere about 0
+  (dvadasha trains CRAFT in fold 5 only); pooled about −0.001 / −0.0012. C − A on circular
+  below 0 (seed 1111 of `craft_rot`: −0.004 / −0.007, through sync), dense about 0. *Risk:*
+  its gain rides on circular's noise (±0.009 per seed there).
+
+Not proposed: `ink_completion_px` 6 or 16 (proxy shows no difference from 10); a
+rotation-averaged editor at detection; union or base-map fusion (`crop_ink` already removes
+most of circular's crop-side penalty: +0.0003 against +0.0024).
+
+**Round 3 pre-registration** (2026-11-17 09:17, before `ink_rot`'s confirm finished; written
+after round 2's screens, a reading of their deterministic cells, an independent juxtaposition
+review and the checks listed per candidate). Round 2: `ink_gate` and `ink_colfix` were
+screen-rejected; `ink_rot` passed its screen (confirm running, verdict about 12:30). The
+candidates assume `ink_rot` becomes the incumbent and build on it (`--craft-recipe
+expc_craft_rot`, `ink_completion_px` 10). If `ink_rot` is not a winner, round 2 has no winner;
+if it is not a compounding carrier either, the stop rule fires: these screens are then
+cancelled, not judged, and that is recorded. They start before the verdict so the GPUs do not
+idle; a screen reads only `ink_rot`'s seed 1111, which is complete.
+
+Insights they build on:
+- Adding the line's own ink in the OCR's familiar crop style wins (`crop_ink`; its base-OCR
+  cells gain too). Changing the crop style loses through the pretrained OCR's prior
+  (`crop_notrim`, `crop_curvepad`, `ink_colfix`, whose crops the base OCR reads +0.013 worse
+  pooled).
+- Rotation helps circular because the GNN groups CRAFT_k's nodes into rings better (`craft_rot`
+  vs r2: C −0.019 on circular, perfect-GNN C ≈ 0; closed rings per page 0.43 → 0.57). Its cost
+  on upright text is small in the deterministic C cell (dense +0.0010, mahavakyartha −0.0015),
+  though its editor deletes more on-ink peaks on dense (1.5 → 2.7 per page).
+- GNN fine-tuning does not repeat on dense and circular. The G control (identical GNN inputs
+  in both roots) moved −0.0027 on dense between `craft_rot` and r2, all seeds below 0, and
+  0.56 → 0.49 Page CER on one circular fold; mahavakyartha repeats exactly. Cells with G
+  carry this noise there. `ink_rot`'s dense screen gain (−0.0045 / −0.0074) matches its own
+  G and GO drift; its circular C gain (−0.0173) is real.
+- Remaining own-ink loss with `ink_completion_px` 10 (training-page proxy, human baselines):
+  circular 3.0%, dvadasha 1.3% (1.2% in ink joined to the neighbouring line), mahavakyartha
+  1.3%, dense and moderate ≤ 0.2%. Of the nodes humans added because CRAFT missed them, 30%
+  on dense and 47% on moderate sit at a line end: a crop cut from detected nodes stops
+  before them.
+
+- **`rot_end`** (new idea: ink completion along the line). *Change:* research key
+  `ink_end_pitch` 1.5. Beyond each end of an open line's mask, a dark-ink component is added
+  when it ends within 1.5 × the line's pitch (median spacing of its rect centres; ≥ 3 rects),
+  stays within the mask's rows ± 2 px (crop height and glyph scale unchanged), is nearer this
+  line's polyline than any other's, and touches the mask or lies ≤ 0.5 pitch past it (then
+  bridged over the rows they share). Only the part beyond the mask's end is added; the span
+  is left to ink completion. *Checks:* unit test; default and `ink_completion_px` 10 re-cuts
+  byte-identical to the round-2 snapshot (1660 / 1660 files); on fold-1 test layouts (base
+  CRAFT, pretrained and perfect GNN; no transcription read) it extends 4-18% of the lines
+  (dvadasha 4%, circular 6%, dense and moderate 15%, mahavakyartha 18%) by a median 6-17 px,
+  and changes the crop height of at most one line per manuscript. Zoomed views show the tails
+  of last characters, separator dots and dandas, the cut-off half of a large character, and
+  one frame stroke on circular. *Expected Δ vs `ink_rot`:* dense −0.001 to −0.004, moderate
+  −0.001 to −0.002, mahavakyartha −0.001 to −0.003, circular ± 0.003, dvadasha ≈ 0; pooled
+  about −0.0006 / −0.0004. Deterministic check: pred and perfect-GNN `none` drop on dense,
+  moderate and mahavakyartha, while human `none` barely moves (human baselines reach the
+  corrected end nodes). C − A about 0 (training crops are cut from human baselines). *Risk:*
+  marginal marks after a line's end; a gain near the noise floor.
+- **`rot_clip`** (refinement of `crop_ink`: a stronger ink completion). *Change:* research
+  key `ink_completion_clip`. A component that touches the mask but runs on past the
+  completion canvas (this line's matra joined to the neighbouring line's ink, or a long
+  stroke) is no longer skipped: its pixels nearer this line's baseline than any other's
+  (exact nearest-baseline ownership) and within the canvas are added where they connect to
+  the mask. Components ending inside the canvas are handled as before. *Checks:* unit test;
+  byte identity as above; training-page proxy, own-ink recall `ink_completion_px` 10 → clip:
+  dvadasha 0.987 → 0.9965, mahavakyartha 0.987 → 0.993, circular 0.970 → 0.977, dense and
+  moderate +0.0006; neighbour share and crop heights unchanged (circular median +3 px). The
+  proxy shares the rule's ownership, so it cannot show ownership errors. Zoomed views: thin
+  slivers where two lines touch. *Expected Δ vs `ink_rot`:* dvadasha −0.001 to −0.002 Page
+  CER (vowel signs: Page CER more than TextEdit), mahavakyartha −0.001 to −0.002, circular
+  about −0.002, dense ± 0.003; pooled about −0.0008 / −0.0002. C − A about 0. *Risk:*
+  `ink_gate`'s failure mode (nearest-baseline ownership is coarse where dense lines nearly
+  touch); a TextEdit tie.
+- **`rot_p75`** (refinement of `craft_rot`: a stronger setting). *Change:* `--craft-recipe
+  expc_craft_rot_p75`, three quarters of each batch rotated instead of half; crops as
+  `ink_rot`. *Expected Δ vs `ink_rot`:* circular −0.003 to −0.010 on both metrics, dense 0
+  to +0.003, others ≈ 0; pooled about −0.0003 / −0.0005. C − A about 0. *Risk:* more on-ink
+  deletions on upright text.
+
+Not proposed: an ink gate on the editor's deletions and additions at detection (iteration 6
+screened geometry-gated deletion and addition rules with no gain; expected about −0.0003
+pooled; its thresholds would be read off human edits of pages that are test pages in other
+folds); additions of detached diacritics (≤ 0.15% of own ink outside circular crops); a
+rotation-averaged editor (tied in iteration 6); scale augmentation (weak motivation).
+
+**Round 4 pre-registration** (2026-11-17 13:03, before any round-4 screen; round 3's screens are
+about half done, with no round-3 verdict yet). Incumbent: `ink_rot`. The candidates come from
+three independent ideation agents: crop and unwrap, CRAFT, and cross-stage. Each got the problem,
+the scope and the measured headroom, with earlier results only as brief inspiration (user
+decision about 11:55). They were implemented and checked here. Every check reads no
+transcription.
+
+- **`rot_topo`** (new idea; baseline topology in the crop stage).
+  - *Change:* research keys `baseline_single_pass`, `ring_close_min_turns` 0.875 and
+    `ring_check_closed`, in `geometry.normalize_baseline_topology`. The strategy and the unwrap
+    apply them identically (`research_topology_kwargs`); lines with a reading annotation are
+    untouched.
+  - *Mechanism:*
+    - The GNN export traces each line with a backtracking walk over all its edges
+      (`trace_component_with_backtracking`). A predicted line with a spur is walked partly
+      twice, once reversed.
+    - Today's normalisation repairs only walks that mirror as a whole, and near-horizontal
+      lines.
+    - On circular (CGO, depth 3) such strips read at 0.50 characters per node, against 1.86
+      elsewhere, and often exceed the OCR's 2000 px width.
+    - The repairs: the longest simple path replaces such a walk; a near-complete open ring
+      (circle fit, 7/8 to 1.15 turns) is closed, so the existing ring rule cuts it at the top
+      instead of at the GNN's break; a closed walk that is not ring-like (for example a cycle
+      over collinear nodes) is read as an open line.
+  - *Checks:*
+    - Unit test; default and `ink_completion_px` 10 re-cuts byte-identical (1660 / 1660).
+    - On the incumbent's fold-1 layouts (3 seeds), it changes 11 of 254 circular predicted
+      lines (8 spines, 4 ring closures), 4 of 1247 dvadasha lines and 1 moderate line.
+    - It changes 0 lines in dense and mahavakyartha, 0 perfect-GNN lines and 0 training-crop
+      lines (human baselines never re-walk, and human rings are closed or annotated). So
+      training is unchanged and C − A cannot move.
+  - *Expected Δ vs `ink_rot`:* circular −0.01 to −0.03 on both metrics, others ≈ 0; pooled
+    about −0.001 / −0.002. The deterministic predicted cells (none, G) show it without OCR noise.
+  - *Risk:* where two ring rows merged, the spine still mixes them. In a third of rings, the
+    human cut sits 2-5 pitches from the top.
+- **`rot_scale`** (new idea; strip framing).
+  - *Change:* research key `native_scale_ink_core_ratio` 3.79 (stable unwrap). Each strip is
+    framed to 3.79 × its ink-core band (the rows holding the central 60% of its ink). 3.79 is
+    the median crop/band ratio of the OCR's pretraining manuscript (vadakautuhala, 83 lines, no
+    test data). Framing pads with page-median rows or drops ink-free rows only. Lines narrower
+    than 3× their height are untouched. Polygons are unchanged, so Page CER's line order is
+    too.
+  - *Mechanism:* a strip's height is set by its tallest marks, so the glyph scale at the 50 px
+    input is accidental. Dvadasha's ink core reaches the input at 14-16 px, against 13 px in
+    the pretraining crops.
+  - *Checks:*
+    - Unit test; byte identity as above.
+    - Fold-1 training crops: dvadasha pads 34 of 44 lines (median height ×1.15), mahavakyartha
+      ×1.10, dense ×1.07, moderate ×0.97, circular ×0.98 (60 of its 80 short lines untouched).
+    - The ideation agent's OCR-confidence proxy (entropy per emitted character, paired line
+      bootstrap): with the depth-3 OCR on dvadasha, −0.016 [−0.027, −0.005].
+  - *Expected Δ vs `ink_rot`:* dvadasha −0.001 to −0.004, dense −0.002 to −0.005,
+    mahavakyartha −0.001 to −0.003, moderate and circular ≈ 0; pooled about −0.0015 / −0.001.
+    C − A about 0 (training and test crops change alike).
+  - *Risk:* overshoot (the dvadasha proxy optimum is nearer +10%). Taller strips cost glyph
+    resolution (`crop_curvepad`), though here only where the native scale is above the
+    pretraining scale.
+
+Designed but held for the GPU budget (fixed here; run only if round 3's screens leave room):
+- **`rot_decbal`** (CRAFT): count every decision once in the editor's loss. Each edit region
+  and each kept-peak basin contributes its own mean error, averaged over the units of the
+  batch. The CRAFT agent measured that one edit weighs 7× (circular) to 74× (moderate) as much
+  as a kept peak, while edits are only 1-6% of decisions. Outside circular, most of the
+  editor's edits on test pages are wrong (dense: 40 of 44 deletions remove characters the
+  human kept). Expected pooled −0.0004 to −0.0009. Risk: circular gives back part of its CRAFT
+  gain.
+
+Not run:
+- an exemplar gate on additions (needs base features at detection; the bank is thin at depth
+  1);
+- a stricter deletion threshold (circular loses 115 correct deletions for 76 recovered nodes);
+- interline dots to the line below (moves Page CER only, since TextEdit drops anusvara);
+- blank end margins (within noise);
+- extra CRAFT nodes along continuous ink (the agent tested it: worse grouping).
+
+Harness finding (cross-stage agent): the perfect-GNN arm is biased on circular. It builds each
+line from a minimum spanning tree, so its rings open at their largest gap, and the human cut
+only sets the reading direction. Circular's perfect-GNN score, GNN gap and node gap are
+therefore inflated. The decision cell is unaffected. Fixing it is a harness change, not made
+here.
+
+**Round 5 pre-registration** (2026-11-18 01:34). This is the juxtaposition step, written after every
+round-3 and round-4 screen and launched before its parents' confirms finish, so the GPU budget
+(about 12:00) can hold it. Screen results against `ink_rot`:
+- `rot_topo` −0.0022 / −0.0021 (confirm running, top queue priority);
+- `rot_clip` −0.0001 / −0.00004 (confirm queued);
+- rejected: `rot_end`, `rot_p75`, `rot_scale`, `rot_decbal`.
+
+- **`rot_topoclip`** (combination of the two screen passes).
+  - *Change:* `expc_craft_rot` with the crop overrides of both (`ink_completion_px` 10,
+    `ink_completion_clip`, `baseline_single_pass`, `ring_close_min_turns` 0.875,
+    `ring_check_closed`).
+  - *Why:* both are crop-stage changes acting on different lines, so their effects should add.
+    The topology repairs act on predicted baselines (circular rings and re-walked lines, a few
+    moderate and dvadasha closed walks). The clip acts on ink joined to the neighbouring line,
+    mostly on dvadasha and mahavakyartha.
+  - *Expected Δ vs `ink_rot`:* about the sum: pooled about −0.0023 / −0.0021; circular from the
+    topology repairs, dvadasha from the clip. C − A about 0 (the topology repairs leave
+    training unchanged; the clip changes training and test crops alike).
+  - *How it is judged:* like any candidate against `ink_rot`. Its screen runs at the lowest
+    queue priority (cap 9, behind `rot_topo`'s confirm at 11 and `rot_clip`'s at 10), so the
+    budget may allow only its screen. The final report states whether its parents were
+    confirmed.
+
+**Round 1 run record** (operational; none of it reads a result).
+
+| When (2026-11-16) | What |
+| --- | --- |
+| 14:41-15:00 | Read-only harness audit by an independent agent. Fixed before any run: the queue could reach GPU 0 (now `allowed_gpus`, plus `max_jobs_by_gpu`, `free_window_by_gpu`, a cross-queue 90 s start stagger per GPU, and a foreign-process refresh after each start); crop overrides did not reach the unwrap of predicted and perfect-GNN test crops (9 unwrap-level keys; `runners._prepare_generated_layout_page` now passes them, `None` when empty); recipe validation refuses unknown CRAFT recipe fields and geometry-aware fusion; the recipe identity includes the CRAFT recipe's resolved settings; `expc_checks.py` prints HARD control failures against the incumbent (CRAFT_0 always; CRAFT_k checkpoints when training is unchanged; node, sync and perfect-GNN statistics when nodes are unchanged); `expc_compare.py` withholds verdicts on partial data. 37 harness tests pass |
+| 15:05 | Three smokes and four CPU-free diagnostics started at once on GPU 2: OOM (48 GB) in 3 of them. Discarded (`*_smoke_oom_1505/`) and rerun one at a time. Lesson: always launch through the queue (allocator setting, stagger) |
+| 15:05-15:15 | Diagnostic (detections only): the `craft_recipe_2` CRAFT ladder on GPU 2 reproduces revision 2's node edits on circular and dense fold 1 exactly |
+| 15:18-16:46 | Screens launched as smokes passed: `craft_rot` 15:18, `craft_union` 15:30, `crop_notrim` 15:32, `craft_inkcov` and `crop_curvepad` 15:54, `crop_ink` 16:45. GPU 1 joined at 15:48 (free since at least 14:55; cap 4 of our jobs there) |
+| 16:10 | GPU 2's cap raised from 8 to 11 of our jobs, start guard 28 GB (it ran at 3-25% utilisation with 8 jobs: the folds are mostly CPU-bound). Concurrency does not change what is computed (the HARD controls would catch numeric drift); the first finished fold reproduced CRAFT_0 and every untuned cell exactly |
+| 16:56 | `expC_search/auto_stage.sh` per candidate: when a screen finishes with no failed job and no HARD failure, aggregate, compare, and confirm if `screen_pass` (runbook steps 4-5, mechanically) |
+| 17:15-17:50 | GPU 1's cap raised to 8, then 11 (same 28 GB start guard as GPU 2): it had no foreign process since at least 14:55 |
+| ~18:30 | **User decision (runbook amendment):** later rounds take inspiration from round 1's winners and the insights gained from them ("juxtapose and be creative"), and may also include entirely new creative candidates, without cheating or data leakage. Same pre-registration and winner rules. The user also proposed a new crop idea, confirmed in two exchanges: a **per-column envelope** (expand to the line's own ink and trim a neighbour's ink column by column, with horizontal cuts only, in the unwrapped frame whose columns are orthogonal to the local baseline edge; touching ink of two lines handled with line statistics; fast). It becomes the round-2 candidate `crop_column` |
+| ~19:00 | `crop_column` built (research key `column_envelope`, absent from production configs; default re-cuts reproduce revision 2's files byte for byte). Design steps, each checked on fold-1 training pages only (human baselines, no transcription): (1) per-column runs through bridged ink brought in neighbours' matra tips and made crops 40% taller on dvadasha; (2) ink ownership by whole 2D component (touches the core, or its centre is nearer this baseline: one exact distance transform per page) removed them; (3) the per-column extent capped at 0.6 × the line's median CRAFT core height (Devanagari matras and below-base signs reach about half a body height), which keeps crop heights near today's (the unwrap makes a crop as tall as its tallest column, and the OCR input is 50 px high); (4) the user pointed out that diacritics are often separate ink bodies and a matra can look separate within a column: each column now reaches the farthest own-ink pixel within the cap, gaps or not (ownership decides, not contiguity); (5) components cut off by the canvas edge count only when they touch the core. 41 line-segmentation tests pass |
+| ~19:10 | User asked for common-sense checks and diagnostic statistics. Ink proxy on the fold-1 training pages (dark-in-every-channel ink owned by its nearest human baseline within 0.75 × the page's line spacing; a diagnostic, not gold, nothing fitted to it), `app/tests/logs/expC_search/diag_crop/crop_proxy_results.json`. Own-ink recall default → column envelope: circular 0.961 → 0.966, dense 0.998 → 0.996, moderate 0.997 → 0.996, mahavakyartha 0.978 → 0.982, dvadasha 0.984 → 0.981; neighbour-ink share 0.010 → 0.007, 0.005 → 0.007, 0.006 → 0.018, 0.006 → 0.009, 0.027 → 0.040; crop height p90 lower everywhere (circular 108 → 93, dense 138 → 120). For the round-1 crop candidates: `crop_notrim` raises dvadasha's neighbour share to 0.156; `crop_curvepad` has the best circular recall (0.974) and 0.030 neighbour share; `crop_ink` 0.970 / 0.011. No line is lost or emptied by any variant (388 lines). Recall headroom by this proxy is small except on circular (~4% of own ink outside the polygon) and mahavakyartha (~2%) |
+| 2026-11-17 07:01-07:31 | `ink_rot`'s confirm queue waited out GPU 1's 30-minute free window before using it (GPU 1 had no foreign process since 16:12 the day before). Waiving the window on a running queue was not done: the window protects a shared card, and a waiver needs a hand check before a launch (`KNOWN_FREE`) |
+| 2026-11-17 08:20-09:15 | Round 3 built: research keys `ink_end_pitch` and `ink_completion_clip` (absent from production configs), registry entry `expc_craft_rot_p75`. Tests: 7 research opt-in tests, 63 line-segmentation and fusion tests, 37 harness tests pass. Default and `ink_completion_px` 10 re-cuts of all five manuscripts' fold-1 training pages are byte-identical to the round-2 code snapshot (1660 / 1660 files; only the output-folder path differs inside the metadata). Diagnostics (no transcription read): see the round-3 pre-registration |
+| 2026-11-17 08:52-08:56 | Round-3 smokes launched (health checks only). They started before the pre-registration was written down (09:17); no smoke result enters a decision |
+| 2026-11-17 09:20-09:27 | Round-3 screens launched as their smokes passed (no HARD failure, no flag; CRAFT_k checkpoints of `rot_end` and `rot_clip` equal `ink_rot`'s smoke; each new key's counter is present in every cut path: training crops, human, predicted and perfect-GNN layouts), with `auto_stage_r3.sh` (confirms only if `ink_rot` wins) |
+| 2026-11-17 09:31 | Another user's process (`climatology.py`, 5.4 GB) arrived on GPU 1. The queues start nothing more there while it stays (AGENTS.md); `ink_rot`'s jobs already on GPU 1 run on. Round 3 runs on GPU 2 meanwhile. Queue quirk noted: `EXPC_KNOWN_FREE_GPUS` waives only the default 10-minute window, not a longer per-GPU window (GPU 1: 30 minutes), so a waived GPU 1 still waits 20 minutes after a launch (errs on the safe side; not changed) |
+| 2026-11-17 10:10 | **User request:** another user needs GPU 1, so no more runs are queued there. Every live queue's `config.json` (`ink_rot`'s confirm and the three round-3 screens) and `launch.sh` (later confirms) now allow GPU 2 only; the queues logged the change at 10:10-10:11. The one job of ours left on GPU 1 (`ink_rot` dvadasha seed 3333 fold 5, 2.3 GB, started 08:52) runs to its end. The rest of the search runs on GPU 2 alone |
+| 2026-11-17 10:17 | **User request:** stop that last GPU-1 job and rerun it on GPU 2 without risking OOM. Stopped (SIGTERM; the main queue records it as failed, exit −15). A one-job queue (`expC_ink_rot/_queue_rerun/`, a byte-identical copy of the same code snapshot, tree `74502cd2`, same flags, GPU 2 only) reruns the fold, which always restarts from an empty folder; it starts only under the usual guards (our cap of 11 jobs on the card, at most 28 GB in use, 90 s start stagger). The round-3 screens' cap was lowered to 10 until the rerun starts, so it gets the next slot (`restore_caps_after_rerun.sh`). `auto_stage_r2_rerun.sh` replaces `ink_rot`'s automation: it accepts exactly this one failure in the main queue, requires the rerun's DONE.json, then checks, aggregates and compares as before |
+| 2026-11-17 ~11:55 | **User decision (runbook amendment):** about 24 hours of GPU 2 remain (to about 12:00 on 2026-11-18) and are to be used fully: keep iterating (ideate, screen, juxtapose, repeat) until that budget is spent. A round without a winner no longer ends the search early: the next round proposes new ideas against the unchanged incumbent (screen and winner rules unchanged). Ideation goes to dedicated subagents whose context is not anchored on earlier candidates (earlier results serve only as inspiration). Clean up disk safely by deleting fine-tuned models of failed and old candidates; keep experiment hygiene and common-sense checks |
+| 2026-11-17 12:10 | Disk cleanup (runbook step 7; user request): the six screen-rejected roots (`craft_union`, `craft_inkcov`, `crop_notrim`, `crop_curvepad`, `ink_gate`, `ink_colfix`; fine-tuned models deleted earlier) lost their per-fold `layouts/` folders (manuscript copies, heatmaps and crops of the 24 layout variants, about 1 GB per fold). Kept: every fold's summary, records, checks, manifest and predictions, `_aggregate_s1111/`, the comparisons and `_queue/` logs (about 3.4 GB per root). Free space 937 → 1172 GB. Full roots hold only about 5 GB of model files each (the harness keeps the last step's checkpoints of a few folds) |
+| 2026-11-17 12:00-13:00 | Round-4 ideation by three independent agents (crop/unwrap, CRAFT, cross-stage; earlier results only as inspiration). Their checks read no transcription. Selected: `rot_topo` (cross-stage) and `rot_scale` (crop); `rot_decbal` (CRAFT) designed and held for budget. Code: geometry research topology kwargs (`research_topology_kwargs`, applied by the strategy and all unwrap call sites), unwrap `_research_native_scale`; 75 line-segmentation, baseline-normalisation and fusion tests and 37 harness tests pass; default and `ink_completion_px` 10 re-cuts byte-identical (1660 / 1660) |
+| 2026-11-17 13:03 | Round 4 pre-registered |
+| 2026-11-17 13:16 / 13:33 | `rot_topo` and `rot_scale` screens launched after clean smokes (no HARD failure, no flag): `rot_topo`'s rules fired only on predicted layouts (19 actions; none on human, perfect-GNN or training crops); `rot_scale`'s framing applied in every cut path (training, human, perfect-GNN, predicted crops). Both smokes got the next GPU-2 slots by lowering the round-3 screens' cap to 10 until they started (`priority_until_started.sh`). Automation: `auto_stage.sh <candidate> expC_ink_rot` (auto_r4.log) |
+| 2026-11-17 21:02 | Queue priorities for the remaining GPU-2 budget (about 150 fold jobs to 12:00, against about 130 queued): `rot_topo`'s confirm and the `rot_scale` and `rot_decbal` screens keep the cap of 11; `rot_clip`'s confirm (a screen pass by −0.0001 / −0.00004) gets 9, so it starts jobs only while fewer than 9 of ours run, and runs mostly after the others drain. Order only; every confirm still runs |
+| 2026-11-18 01:34-01:55 | Round 5 (`rot_topoclip`) pre-registered, smoked (no HARD failure, no flag; both changes fire: 928 clipped components, ring closures and spines) and screened at the lowest queue priority: `rot_topo`'s confirm 11, `rot_clip`'s confirm 10, `rot_topoclip` 9 |
+| 2026-11-18 03:28 | `rot_topoclip`'s cap raised from 9 to 10, equal to `rot_clip`'s confirm (`rot_topo`'s confirm keeps 11): with strict order the round-5 screen would start only after `rot_clip`'s 41 remaining confirm jobs and end past the budget (about 12:00); sharing lets both end around 11:00-12:00 |
+| 2026-11-18 05:30 | `rot_topo`'s confirm finished; `rot_clip`'s confirm and `rot_topoclip`'s screen both back to the cap of 11 (equal priority, all 11 GPU-2 slots) |
+| 2026-11-18 07:30 | `rot_topoclip`'s automation stopped before its screen ended: a confirm launched at about 09:00 could not finish within the budget (about 12:00) and would delay `rot_clip`'s confirm. Its screen is checked, aggregated and compared by hand (against `ink_rot`, as pre-registered, and against the new incumbent `rot_topo`); a screen pass is reported as such, without a confirm |
+| 2026-11-17 18:57 | `rot_decbal` built as pre-registered: `RecipeConfig.edit_norm` ("pixel" default; "decision": unit labels per batch, one for each edit region and each kept basin outside edits, warped with the masks; the mean of the units' own mean errors replaces the edit and kept-peak terms; the distillation term is unchanged), registry entry `expc_craft_rot_decbal`. Same crops and augmentation draws as `expc_craft_rot` (unit-tested), production defaults unchanged (all CRAFT suites pass: fusion and training 22, anchored detection 10, active learning 26, just-in-time detection 25). Harness fix: `expc_checks._craft_settings` reads a training-config field missing from an older manifest as its default, so "same training" still matches across code versions and the CRAFT_k checkpoint control is not silently skipped |
+
+**Round reports.**
+
+*Round 1* (screens 2026-11-16 15:18-23:29; confirms to 2026-11-17 05:03; 150 screen and 100
+confirm fold jobs, 0 failed, no HARD control failure in any fold).
+
+- **Winners:** `crop_ink` (best winner: −0.0032 / −0.0014, established on both metrics) and
+  `craft_rot` (−0.0010 / −0.0010, not established). **New incumbent: `crop_ink`**
+  (`app/tests/logs/expC_crop_ink/`). Rejected at the screen: `craft_union`, `craft_inkcov`,
+  `crop_notrim`, `crop_curvepad`.
+- **Table a (Δ CGO vs revision 2, 3 seeds, Page CER / TextEdit):**
+
+  | Candidate | d1 | d2 | d3 |
+  | --- | --- | --- | --- |
+  | `crop_ink` | −0.0036* / −0.0013* | −0.0034* / −0.0015* | −0.0032* / −0.0014* |
+  | `craft_rot` | +0.0002 / −0.0001 | −0.0005 / −0.0004 | −0.0010 / −0.0010 |
+
+  \* = established (page interval excludes 0 and all seeds agree).
+- **Table b (each part's own contrasts, depth 3, candidate / revision 2):**
+  - `crop_ink` (cropping): human-layout base OCR (human:none) pooled 0.1641 / 0.1552 against
+    0.1691 / 0.1574, dense 0.2269 against 0.2371; human:O pooled 0.0970 / 0.0933 against 0.1010
+    / 0.0949; circular crop side (CGO_indep − CGO_indep_basecut) +0.0007 / +0.0014 against
+    +0.0032 / +0.0021 (ink completion removes most of the CRAFT_k-heatmap crop penalty); CGO −
+    GO pooled −0.0009 / −0.0010 against −0.0015 / −0.0014; GNN gap (CGO − perfect GNN CO)
+    +0.0192 / +0.0250 against +0.0179 / +0.0241.
+  - `craft_rot` (CRAFT): C − none (CRAFT alone; deterministic, no OCR training) circular −0.0250
+    / −0.0355 against −0.0056 / −0.0162; CO − O circular −0.0355 / −0.0494 against −0.0124 /
+    −0.0219; CGO − GO circular −0.0244 / −0.0246 against −0.0097 / −0.0138, dense +0.0021 /
+    +0.0046 against −0.0045 / −0.0013; node gap (perfect GNN CO − human CO) about unchanged.
+    Rotation augmentation makes the editor detect circular's rotated characters better
+    (strays elsewhere cost dense a little once the GNN is on).
+- **Table c (compounding, depth 3; C − A = CGO − CGO_indep, Page CER / TextEdit {seed range}):**
+
+  | | circular | dense | pooled |
+  | --- | --- | --- | --- |
+  | revision 2 | +0.0034 / +0.0013 | −0.0014 / +0.0007 | −0.0004 / +0.0000 |
+  | `craft_rot` | −0.0012 / −0.0023 {−0.0091, +0.0094} | +0.0027 / +0.0025 | +0.0000 / +0.0003 |
+  | `crop_ink` | −0.0010 / −0.0002 {−0.0075, +0.0077} | +0.0010 / +0.0010 | −0.0002 / +0.0003 |
+
+  **No compounding spotted**: on circular both winners move C − A below 0 (towards
+  compounding) but the seeds disagree. `craft_inkcov`'s strongly negative C − A at its screen
+  (dense −0.034, established) came with a much worse CGO: C's re-cut OCR only adapts to bad
+  crops better than A's, which is not a gain. So far C's training (re-cut, sync) and A's tie
+  under every confirmed recipe.
+- **Production changes:** none was needed to run; every candidate is opt-in research code
+  (registry names, research crop keys). Adopting `crop_ink` in the GUI would mean setting
+  `ink_completion_px` in the production strategy's runtime config (and the GUI's training and
+  recognition crops share that strategy); adopting `craft_rot` would mean switching
+  `RUNTIME_CRAFT_RECIPE`. Both need the user's go-ahead (and the held-out check of open
+  decision 2).
+- **Lessons for round 2:** whole own-ink components beat raw recall; crop height costs at the
+  50 px OCR input; neighbour ink hurts the base OCR and is only partly learned away; a learned
+  coverage heatmap generalises badly; rotation augmentation pays on rotated text.
+
+*Round 2* (screens 2026-11-17 00:01-07:47; `ink_rot`'s confirm 07:01-12:22; 75 screen and 50
+confirm fold jobs, none failed except one confirm fold stopped on purpose and rerun, no HARD
+control failure).
+
+- **Winner:** `ink_rot` (−0.0015 / −0.0012; Page CER established). **New incumbent: `ink_rot`**
+  (`app/tests/logs/expC_ink_rot/`; score 0.1214 against `crop_ink`'s 0.1227). Rejected at the
+  screen: `ink_gate`, `ink_colfix`.
+- **Table a (Δ CGO vs `crop_ink`, 3 seeds, Page CER / TextEdit):**
+
+  | Candidate | d1 | d2 | d3 |
+  | --- | --- | --- | --- |
+  | `ink_rot` | −0.0002 / −0.0004 | −0.0009 / −0.0009 | −0.0015* / −0.0012 |
+
+  \* = established.
+- **Table b (`ink_rot`'s CRAFT contrasts, depth 3, candidate / `crop_ink`, Page CER / TextEdit):**
+  - CRAFT fine-tuning alone (C − none):
+    - pooled −0.0013 / −0.0034 against −0.0002 / −0.0015;
+    - circular −0.0223 / −0.0351 against −0.0043 / −0.0155;
+    - dense −0.0016 / −0.0035 against −0.0031 / −0.0025.
+  - With everything fine-tuned (CGO − GO):
+    - pooled −0.0026 / −0.0023 against −0.0009 / −0.0010;
+    - circular −0.0274 / −0.0258 against −0.0110 / −0.0164;
+    - dense −0.0041 / −0.0008 against −0.0010 / +0.0008.
+  - Node gap (perfect-GNN CO − human CO): pooled +0.0056 against +0.0052, circular +0.0385
+    against +0.0351, dense +0.0119 against +0.0104. Rotation does not find more true
+    characters: its deletions of real ones on upright dense text show here. Its gain is in
+    how the GNN groups the nodes.
+  - Crop side (CGO_indep − CGO_indep_basecut): about 0 everywhere, as for `crop_ink`.
+- **Table c (C − A, depth 3, Page CER / TextEdit {Page CER seed range}):**
+
+  | | circular | dense | pooled |
+  | --- | --- | --- | --- |
+  | `crop_ink` | −0.0010 / −0.0002 {−0.0075, +0.0077} | +0.0010 / +0.0010 | −0.0002 / +0.0003 |
+  | `ink_rot` | −0.0039 / −0.0026 {−0.0223, +0.0062} | −0.0064 / −0.0031 {−0.0173, +0.0001} | −0.0014 / −0.0002 |
+
+  **No compounding spotted.** On dense, two seeds are clearly below 0 and the third is at
+  +0.0001, so the all-seeds rule misses by a hair. Dense also carries GNN noise (next point).
+- **Harness finding: GNN fine-tuning does not repeat on dense and circular.**
+  - The G cell (base CRAFT, fine-tuned GNN, base OCR) has identical inputs in any two roots
+    with the same crops. Yet at depth 3 it moved between `ink_rot` and `crop_ink`: dense
+    −0.0035 / −0.0054, circular +0.0026 / +0.0046. It also moved between `craft_rot` and r2:
+    dense −0.0029 / −0.0052, and 0.56 → 0.49 Page CER on one circular fold.
+  - It repeats exactly on mahavakyartha and dvadasha, and at depth 1 everywhere: the drift
+    builds up over continued training steps.
+  - So G is not an exact control on dense and circular, and every cell with G carries this
+    noise there. A G move there is GNN rerun noise, not a bug and not a disqualification.
+- **Production changes:** none was needed to run. Adopting `ink_rot` in the GUI means
+  `ink_completion_px` 10 in the production strategy's runtime config plus `RUNTIME_CRAFT_RECIPE
+  = "expc_craft_rot"` (renamed for production). Both need the user's go-ahead and the held-out
+  check of open decision 2.
+- **Lessons for round 3:** see the round-3 pre-registration. Crop-style changes lose through the
+  pretrained OCR's prior. `ink_colfix`'s TextEdit gain shows the per-column idea reads
+  consonants better, but its marks need an OCR used to its crops.
+
+*Round 3* (screens 2026-11-17 09:20-19:25; against `ink_rot`).
+
+- **No winner yet.**
+  - `rot_end` was rejected at the screen (−0.0004 / +0.0002), and so was `rot_p75` (+0.0006 /
+    +0.0003).
+  - `rot_clip` passed by a hair (−0.0001 / −0.00004) and lost its confirm (+0.0003 / −0.0003).
+    It is a **compounding carrier**: compounding was spotted and established on circular (C − A
+    −0.0103 / −0.0052, all seeds below 0), the only one in the search.
+- **Lessons:**
+  - Ink appended past line ends is as often noise (marginal marks, frame strokes) as a missed
+    character.
+  - Rotating three quarters of each batch overshoots; half is nearer the optimum (`rot_p75`'s
+    CRAFT-only cell was worse on circular and dense).
+  - The clip helps dvadasha and mahavakyartha, where vowel signs sit on this line's side of
+    ink joined to the next line. Its nearest-baseline ownership hurts moderate (deterministic
+    base-OCR cell +0.0018 / +0.0018).
+
+*Round 4* (screens 2026-11-17 13:16 to 2026-11-18 01:33; `rot_topo`'s confirm 21:01-04:56;
+candidates from three independent ideation agents; against `ink_rot`).
+
+- **Winner:** `rot_topo` (−0.0004 / −0.0013; score 0.1206 against `ink_rot`'s 0.1214).
+  **New incumbent: `rot_topo`** (`app/tests/logs/expC_rot_topo/`). Rejected at the screen:
+  `rot_scale` (+0.0024 / +0.0019) and `rot_decbal` (+0.0023 / +0.0029).
+- **Table a (Δ CGO vs `ink_rot`, 3 seeds):**
+
+  | Candidate | d1 | d2 | d3 |
+  | --- | --- | --- | --- |
+  | `rot_topo` | −0.0013* / −0.0024 | −0.0014* / −0.0021* | −0.0004 / −0.0013 |
+
+- **Table b (crop contrasts, depth 3, candidate / `ink_rot`):**
+  - Human-layout cells are unchanged (human:none identical; human:O 0.0971 / 0.0934 against
+    0.0973 / 0.0934, OCR noise).
+  - GNN gap (CGO − perfect-GNN CO): pooled +0.0172 / +0.0226 against +0.0176 / +0.0241;
+    circular +0.0774 / +0.0524 against +0.0821 / +0.0655. The crop stage now absorbs part of
+    the fixed GNN's ring errors.
+  - CRAFT gain (CGO − GO): circular −0.0184 / −0.0179 against −0.0274 / −0.0258. Rotation and
+    the topology repairs both fix ring traversal, so they partly overlap.
+  - Crop side: about 0.
+- **Table c (C − A, depth 3):** circular +0.0002 / +0.0001 {−0.0135, +0.0118}; dense −0.0004 /
+  +0.0021; pooled −0.0003 / +0.0005. No compounding, as designed: training is unchanged.
+- **Lineage so far, `rot_topo` vs revision 2 (3 seeds, depth 3):**
+  - pooled −0.0050 / −0.0038 (0.1250 → 0.1200 and 0.1250 → 0.1212), established on both
+    metrics at every depth (d1 −0.0050 / −0.0041, d2 −0.0057 / −0.0045);
+  - circular −0.0249 / −0.0240, established;
+  - dvadasha −0.0037 / −0.0015, established;
+  - mahavakyartha −0.0059 / −0.0025 (Page CER established);
+  - dense −0.0038 / +0.0001; moderate −0.0023 / −0.0018.
+- **Lessons:**
+  - The largest crop-stage lever this round was not ink but the reading path: how the crop
+    stage turns a predicted graph (a backtracking walk, an open ring) into a strip.
+  - An OCR-confidence proxy (entropy) can point the wrong way (`rot_scale`). The deterministic
+    base-OCR cells are the reliable no-training check.
+  - Re-weighting the editor's loss toward decisions cost circular its CRAFT gain
+    (`rot_decbal`).
+- **Production:** adopting `rot_topo` means the three topology keys in the production
+  strategy's runtime config (the single-pass walk is close to a bug fix of the export's
+  backtracking trace), plus `ink_rot`'s two changes. Needs the user's go-ahead.
+
+*Round 5* (screen 2026-11-18 01:55-09:13; no confirm within the budget).
+
+- `rot_topoclip` (the best winner `rot_topo` with the compounding carrier `rot_clip`, the
+  runbook's combination step): screen pass against `ink_rot` (−0.0008 / −0.0006), but worse
+  than `rot_topo` alone at seed 1111 (+0.0014 / +0.0015).
+- The parts add per manuscript: the clip's gains on mahavakyartha and dvadasha and its cost on
+  moderate.
+- Circular's comparison is dominated by `rot_topo`'s unusually good seed 1111 there.
+- No compounding at its single seed (circular C − A +0.0039 / +0.0159). One seed cannot settle
+  it, since `rot_clip`'s compounding needed all three.
+
+**Final report (2026-11-18 about 11:00; the search stopped at the end of its GPU budget, with
+nothing able to finish in the last hour).**
+
+- **Lineage** (pooled CGO, depth 3, three seeds, Page CER / TextEdit):
+
+  | Round | Incumbent after it | Δ against the previous incumbent | Pooled CGO |
+  | --- | --- | --- | --- |
+  | 0 | revision 2 | — | 0.1250 / 0.1250 |
+  | 1 | `crop_ink` (ink completion) | −0.0032 / −0.0014 (established on both) | 0.1218 / 0.1237 |
+  | 2 | `ink_rot` (+ rotation-equivariant CRAFT training) | −0.0015 / −0.0012 | 0.1203 / 0.1225 |
+  | 3 | unchanged (no winner; `rot_clip` a compounding carrier) | — | — |
+  | 4 | **`rot_topo`** (+ crop-stage baseline topology repairs) | −0.0004 / −0.0013 | **0.1200 / 0.1212** |
+  | 5 | unchanged (`rot_topoclip` screened only) | — | — |
+
+  - `rot_topo` against revision 2 directly: **−0.0050 / −0.0038, established on both metrics at
+    depths 1, 2 and 3**.
+  - By manuscript: circular −0.0249 / −0.0240 (established), dvadasha −0.0037 / −0.0015
+    (established), mahavakyartha −0.0059 / −0.0025, dense −0.0038 / +0.0001, moderate −0.0023 /
+    −0.0018.
+- **Scale of the search:** 17 candidates in 5 rounds; 4 winners (`crop_ink`, `craft_rot`,
+  `ink_rot`, `rot_topo`); 1 compounding carrier (`rot_clip`); 11 rejected or screened only.
+  Rounds 4-5 came from three independent ideation agents (crop/unwrap, CRAFT, cross-stage).
+- **Compounding (C − A, circular and dense):**
+  - Spotted once, established: `rot_clip` on circular (−0.0103 / −0.0052, all seeds below 0).
+    With the clip, C's coupled training (OCR re-cut on CRAFT_k's heatmap crops, GNN sync)
+    gains −0.0333 Page CER on circular from CRAFT fine-tuning, against −0.0230 for A's
+    independent training. The clip changes how much ink a crop takes from joined strokes, and
+    the re-cut lets C's OCR learn on exactly those crops.
+  - `ink_rot` came close on dense (−0.0064 / −0.0031, one seed at +0.0001).
+  - Every other confirmed recipe left C − A at 0, as designed for changes that touch only test
+    crops.
+  - As the runbook notes, a C − A gain reaches the GUI only if it re-derives history pages
+    (decision 1, a production change).
+- **What was learned:**
+  - Add a line's own ink in the crop style the pretrained OCR knows (ink completion); changes to
+    the crop's look lose (no-trim, padding, per-column envelope, native-scale framing).
+  - Rotation-equivariant CRAFT training pays on circular through better GNN ring grouping, and
+    half the batch rotated is near the optimum.
+  - The biggest crop-stage lever in later rounds was the reading path (`rot_topo`): the export
+    traces a line with a backtracking walk, and open rings start at the GNN's break.
+  - GNN fine-tuning does not repeat on dense and circular (the G control moves about 0.003).
+  - Page CER orders lines by polygon centroid, so polygon-reshaping candidates also reorder
+    lines (TextEdit is immune).
+  - The perfect-GNN arm is biased on circular (its rings open at the largest gap).
+  - OCR-confidence proxies can mislead (`rot_scale`). The deterministic base-OCR cells are the
+    reliable check without training noise.
+- **Caveats:**
+  - Winners were picked on the same 25 folds, with no held-out set (open decision 2).
+  - OCR training is not repeatable (decision 4), and GNN training is not repeatable on dense
+    and circular.
+  - Single winners sit at the noise floor (only `crop_ink` and the lineage as a whole are
+    established).
+  - `rot_topo`'s three-seed gain is a fifth of its screen gain on Page CER.
+- **Proposed production adoption (needs the user's go-ahead; nothing was changed in
+  production):**
+  - In the production line-segmentation strategy's runtime config: `ink_completion_px` 10,
+    `baseline_single_pass` true, `ring_close_min_turns` 0.875, `ring_check_closed` true. The
+    GUI's training and recognition crops share this strategy, and lines with a reading
+    annotation are untouched.
+  - `RUNTIME_CRAFT_RECIPE` → the rotation recipe (`expc_craft_rot`, renamed for production).
+  - The single-pass repair could instead be fixed at its source, the export's
+    `trace_component_with_backtracking`.
+  - Before adoption: the held-out check (open decision 2) and the 24-page re-check, both
+    needing the go-ahead.
+- **Next steps the search did not reach:**
+  - confirm `rot_topoclip`;
+  - a clip with tighter ownership (it costs moderate);
+  - trim-only strip framing (moderate improved where strips were trimmed);
+  - harness fixes: the perfect-GNN ring cut, and characterising the G noise.
+- **Budget and housekeeping:**
+  - GPU 2 from 2026-11-16 15:05 to 2026-11-18 about 10:50; GPU 1 from 2026-11-16 15:48 until
+    the user's request on 2026-11-17 10:10.
+  - About 650 fold jobs plus 16 smokes; no OOM after the first-hour incident.
+  - Fine-tuned models of every non-winner deleted, plus the per-fold layouts of round 1-2
+    rejects. 786 GB free.
+  - All new code is opt-in research paths with byte-identical defaults (1660 / 1660 files;
+    every test suite passes).
 
 ### Prompting a session
 

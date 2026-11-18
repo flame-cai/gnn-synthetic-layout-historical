@@ -454,6 +454,60 @@ class RecipeSwitchTest(unittest.TestCase):
                 runners.select_crop_overrides(None)
             self.assertEqual(runners.active_crop_overrides(), {})
 
+    def test_crop_overrides_reach_the_test_crop_unwrap(self):
+        """Harness audit 2026-11-16: test crops cut from PAGE-XML Coords unwrap with the
+        overrides too (keys such as minimum_half_width_px or closed_path_tolerance_px act at
+        unwrap time); with no overrides the call is exactly today's (crop_config None)."""
+        from unittest import mock
+
+        from experiments.downstream_ocr import runners
+
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "layout_analysis_output" / "page-xml-format").mkdir(parents=True)
+            (root / "images_resized").mkdir()
+            (root / "images_resized" / "p1.jpg").write_bytes(b"")
+            fake_dataset = mock.MagicMock(side_effect=lambda *a, **k: calls.append(k) or {"ok": True})
+            with mock.patch("recognition.pagexml_line_dataset.prepare_page_line_dataset", fake_dataset), \
+                    mock.patch.object(runners, "_write_placeholder_text_pagexml", lambda *a, **k: None):
+                for overrides, expected in (({}, None), ({"closed_path_tolerance_px": 40.0}, {"closed_path_tolerance_px": 40.0})):
+                    runners.select_crop_overrides(overrides)
+                    try:
+                        runners._prepare_generated_layout_page(manuscript_root=root, page_id="p1", source_xml_dir=root,
+                                                               prepared_root=root / "prepared")
+                    finally:
+                        runners.select_crop_overrides(None)
+                    self.assertEqual(calls[-1]["crop_config"], expected)
+                    self.assertEqual(calls[-1]["geometry_source"], "pagexml_coords")
+
+    def test_validation_refuses_silent_recipe_settings(self):
+        import sys
+        sys.path.insert(0, str(REPO / "src"))
+        from craft_finetuning import recipes as R
+
+        with self.assertRaises(ValueError):  # a value the runtime config would drop or force
+            C.load_crop_overrides('{"include_empty_text_lines": false}')
+        with self.assertRaises(ValueError):
+            C.load_crop_overrides('{"BINARIZE_THRESHOLD": null}')
+        R.CRAFT_RECIPE_REVISIONS["zz_test_typo"] = {**R.CRAFT_RECIPE_REVISIONS["craft_recipe_2"], "aug_prb": 0.5}
+        R.CRAFT_RECIPE_FUSION["zz_test_typo"] = dict(R.CRAFT_RECIPE_FUSION["craft_recipe_2"])
+        R.CRAFT_RECIPE_REVISIONS["zz_test_geo"] = dict(R.CRAFT_RECIPE_REVISIONS["craft_recipe_2"])
+        R.CRAFT_RECIPE_FUSION["zz_test_geo"] = {**R.CRAFT_RECIPE_FUSION["craft_recipe_2"], "geometry": True}
+        try:
+            with self.assertRaises(ValueError):  # a typo would otherwise be ignored by setattr
+                C.validate_recipes(C.Recipes.build(craft="zz_test_typo"))
+            with self.assertRaises(ValueError):  # Experiment C fuses without layout geometry
+                C.validate_recipes(C.Recipes.build(craft="zz_test_geo"))
+            # the identity resolves the recipe's settings, so a redefined name is a new recipe
+            before = C.Recipes.build(craft="zz_test_geo").identity()
+            R.CRAFT_RECIPE_REVISIONS["zz_test_geo"] = {**R.CRAFT_RECIPE_REVISIONS["zz_test_geo"], "steps": 7}
+            self.assertNotEqual(before, C.Recipes.build(craft="zz_test_geo").identity())
+        finally:
+            for name in ("zz_test_typo", "zz_test_geo"):
+                R.CRAFT_RECIPE_REVISIONS.pop(name, None)
+                R.CRAFT_RECIPE_FUSION.pop(name, None)
+
     def test_seeded_gnn_config_follows_the_candidate(self):
         import yaml
 
@@ -562,6 +616,38 @@ class CompareTest(unittest.TestCase):
             self.assertFalse(m["compounding_spotted"]["circular_layout"])
             worse = self._root(tmp, "worse", lambda ms, seed, cell: 10.5 if cell == "CGO" else 10.0)
             self.assertFalse(self._compare(worse, inc, tmp / "out_w")["winner"])
+
+
+class GpuQueueTest(unittest.TestCase):
+    """The queue's GPU allowlist (2026-11-16): a GPU outside the list is never tried."""
+
+    def test_gpu_order(self):
+        import sys
+        sys.path.insert(0, str(REPO / "experiments" / "downstream_ocr" / "scripts"))
+        import expc_gpu_queue as Q
+
+        self.assertEqual(Q.gpu_order({0: {}, 1: {}, 2: {}}, []), [0, 1, 2])  # no list: every GPU
+        self.assertEqual(Q.gpu_order({0: {}, 1: {}, 2: {}}, [2, 1]), [2, 1])  # preference order, never 0
+        self.assertEqual(Q.gpu_order({0: {}, 1: {}}, [2, 1]), [1])  # a listed GPU that does not exist
+        self.assertEqual(Q.gpu_order({0: {}, 1: {}, 2: {}}, [2]), [2])
+
+    def test_start_gap_is_shared_across_queues(self):
+        import sys
+        import time
+        sys.path.insert(0, str(REPO / "experiments" / "downstream_ocr" / "scripts"))
+        import expc_gpu_queue as Q
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Q.SHARED_DIR
+            Q.SHARED_DIR = Path(tmp)
+            try:
+                now = time.time()
+                self.assertTrue(Q.claim_start(2, now))
+                self.assertFalse(Q.claim_start(2, now + Q.START_GAP_SECONDS - 1))  # any queue, same GPU
+                self.assertTrue(Q.claim_start(1, now + 1))  # another GPU is independent
+                self.assertTrue(Q.claim_start(2, now + Q.START_GAP_SECONDS + 1))
+            finally:
+                Q.SHARED_DIR = old
 
 
 if __name__ == "__main__":

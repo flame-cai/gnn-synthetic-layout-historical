@@ -85,6 +85,30 @@ CRAFT_RECIPE_FUSION: dict[str, dict] = {
     },
 }
 
+# Provisional research candidates of the autonomous Experiment C recipe search
+# (2026-11-16; experiments/downstream_ocr/EXPERIMENT_C.md, decision log). Opt-in by
+# name only (``experiment_c.py --craft-recipe NAME``); RUNTIME_CRAFT_RECIPE below is
+# unchanged. Each is craft_recipe_2 plus one change; a candidate that is not kept is
+# removed again (its definition stays frozen in its run's code snapshot).
+# Rejected and removed (2026-11-18; definitions frozen in each run's code snapshot under
+# app/tests/logs/expC_<candidate>/_queue/code, results in the decision log): expc_craft_union
+# (fusion map_mode "union"), expc_craft_inkcov (targets cover_mode "ink" + union),
+# expc_craft_rot_p75 (aug_prob 0.75) and expc_craft_rot_decbal (train edit_norm "decision").
+# Their opt-in code paths stay, off by default.
+# - expc_craft_rot (kept; round-1 winner, part of the incumbent): equivariance augmentation
+#   over the full circle (half of each batch rotated by up to +-180 degrees and shifted by up
+#   to +-8 px; the student must output the equally transformed target of the un-augmented
+#   crop), detection as craft_recipe_2. Iteration 6 tried +-15 degrees (c6_equiv,
+#   fuse_move_equiv: within noise) in Experiment A; this tests the full rotation range
+#   circular text needs, inside Experiment C.
+CRAFT_RECIPE_REVISIONS["expc_craft_rot"] = {
+    **CRAFT_RECIPE_REVISIONS["craft_recipe_2"],
+    "aug_prob": 0.5,
+    "aug_rot_deg": 180.0,
+    "aug_shift_px": 8.0,
+}
+CRAFT_RECIPE_FUSION["expc_craft_rot"] = dict(CRAFT_RECIPE_FUSION["craft_recipe_2"])
+
 # The recipe the GUI's CRAFT active learning runs (override with the
 # CRAFT_RUNTIME_RECIPE_REVISION environment variable). craft_recipe_2 since
 # 2026-11-14 (user decision); craft_recipe_1 before.

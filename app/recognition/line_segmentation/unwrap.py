@@ -6,7 +6,7 @@ import math
 import cv2
 import numpy as np
 
-from .geometry import nearest_point_on_polyline, normalize_baseline_topology, polyline_length, sample_polyline
+from .geometry import nearest_point_on_polyline, normalize_baseline_topology, polyline_length, research_topology_kwargs, sample_polyline
 
 
 DEFAULT_UNWRAP_CONFIG = {
@@ -514,6 +514,7 @@ def unwrap_horizontal_straight_fit_line_crop_for_ocr(
         circular_direction=config["circular_direction"],
         reading_direction=config.get("reading_direction"),
         reading_cut_point=config.get("reading_cut_point"),
+        **research_topology_kwargs(config),
     )
     if topology.line_kind != "horizontal_straight" or topology.is_closed:
         return _horizontal_fit_fallback(
@@ -627,6 +628,54 @@ def unwrap_horizontal_straight_fit_line_crop_for_ocr(
     return UnwrappedLineCrop(image=unwrapped, metadata=metadata)
 
 
+
+def _research_native_scale(image: np.ndarray, mask: np.ndarray, fill: int, ratio: float, *,
+                           min_aspect: float = 3.0, min_ink: int = 200):
+    """Research opt-in ``native_scale_ink_core_ratio`` (Experiment C round 4, 2026-11-17): frame the
+    strip so that its height is ``ratio`` x its ink-core band (the rows between the 20th and 80th
+    percentiles of the in-mask ink, Otsu), i.e. the crop/band ratio of the OCR's pretraining crops
+    (3.79 on vadakautuhala), so glyphs reach the 50 px input at the scale the OCR was pretrained on.
+    Shorter strips get page-median rows above and below; taller ones lose ink-free rows only.
+    Lines narrower than ``min_aspect`` x their height, or with little ink, are left as they are."""
+    height, width = image.shape[:2]
+    meta = {"native_scale_ink_core_ratio": float(ratio), "native_scale_action": "skip_shape",
+            "native_scale_input_height_px": int(height)}
+    inside = mask >= 128
+    if width < min_aspect * height or int(inside.sum()) < 4 * min_ink:
+        return image, mask, meta
+    gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    threshold, _ = cv2.threshold(gray[inside].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    ink = (gray <= threshold) & inside  # cv2 convention: values at or below the Otsu threshold are dark
+    profile = ink.sum(axis=1).astype(np.float64)
+    if profile.sum() < min_ink:
+        meta["native_scale_action"] = "skip_ink"
+        return image, mask, meta
+    cdf = np.cumsum(profile) / profile.sum()
+    band = int(np.searchsorted(cdf, 0.8) - np.searchsorted(cdf, 0.2)) + 1
+    target = int(round(float(ratio) * band))
+    meta.update({"native_scale_band_px": band, "native_scale_target_height_px": target})
+    if height < target:
+        top = (target - height) // 2
+        bottom = target - height - top
+        value = int(fill) if image.ndim == 2 else (int(fill),) * image.shape[2]
+        image = cv2.copyMakeBorder(image, top, bottom, 0, 0, cv2.BORDER_CONSTANT, value=value)
+        mask = cv2.copyMakeBorder(mask, top, bottom, 0, 0, cv2.BORDER_CONSTANT, value=0)
+        meta["native_scale_action"] = "pad"
+    else:
+        rows = np.flatnonzero(profile > 0)
+        free_top, free_bottom = int(rows[0]), int(height - 1 - rows[-1])
+        excess = height - target
+        if excess <= 0 or free_top + free_bottom <= 2:
+            meta["native_scale_action"] = "keep"
+        else:
+            cut_top = min(max(0, free_top - 1), excess * free_top // max(1, free_top + free_bottom))
+            cut_bottom = min(max(0, free_bottom - 1), excess - cut_top)
+            image = image[cut_top:height - cut_bottom]
+            mask = mask[cut_top:height - cut_bottom]
+            meta["native_scale_action"] = "trim"
+    meta["native_scale_output_height_px"] = int(image.shape[0])
+    return image, mask, meta
+
 def unwrap_stable_line_crop_for_ocr(
     processing_image: np.ndarray,
     polygon_points: list[list[int]],
@@ -648,6 +697,7 @@ def unwrap_stable_line_crop_for_ocr(
         circular_direction=config["circular_direction"],
         reading_direction=config.get("reading_direction"),
         reading_cut_point=config.get("reading_cut_point"),
+        **research_topology_kwargs(config),
     )
     normalized_points = topology.normalized_points
     baseline_length = topology.baseline_length
@@ -740,12 +790,17 @@ def unwrap_stable_line_crop_for_ocr(
         )
     unwrapped[unwrapped_mask < 128] = page_median_color
     unwrapped, unwrapped_mask = _trim_to_mask(unwrapped, unwrapped_mask, page_median_color)
+    native_scale_metadata = {}
+    if config.get("native_scale_ink_core_ratio"):  # research opt-in (Experiment C round 4), absent by default
+        unwrapped, unwrapped_mask, native_scale_metadata = _research_native_scale(
+            unwrapped, unwrapped_mask, page_median_color, float(config["native_scale_ink_core_ratio"]))
     background_pixel_count = int(np.count_nonzero(unwrapped_mask < 128))
     total_pixel_count = int(unwrapped_mask.size)
 
     orientation_selection_mode = "supervised_text_equiv_baseline_order" if text else "geometry_only_baseline_order"
     metadata = {
         "unwrap_strategy": "stable_arclength_tangent",
+        **native_scale_metadata,
         "topology": topology.to_metadata(),
         "baseline_length_px": baseline_length,
         "station_min_px": station_min,
@@ -799,6 +854,7 @@ def unwrap_line_crop_for_ocr(
         circular_direction=config["circular_direction"],
         reading_direction=config.get("reading_direction"),
         reading_cut_point=config.get("reading_cut_point"),
+        **research_topology_kwargs(config),
     )
     normalized_points = topology.normalized_points
     baseline_length = topology.baseline_length

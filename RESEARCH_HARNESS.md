@@ -1018,6 +1018,38 @@ $env:CONDA_NO_PLUGINS='true'
 conda run -n gnn_layout python -m unittest app.tests.test_circular_recognition_finetuning_precommit_e2e -v
 ```
 
+#### Experiment C recipe search: crop candidates (2026-11-16/17)
+
+The autonomous Experiment C search (`experiments/downstream_ocr/EXPERIMENT_C.md`, decision log
+and round reports) tested crop and unwrap changes through the full CRAFT → GNN → crops → OCR
+cascade. Each is a research key of `local_polygons_stable_unwrap.py` (`RESEARCH_OPT_IN_KEYS`),
+absent from every production config (unit-tested; default re-cuts byte-identical).
+- **`ink_completion_px` 10:** round-1 winner, −0.0032 / −0.0014 pooled Page CER / TextEdit,
+  established. It adds a line's own whole dark-ink components that touch its mask.
+- **Rejected:** no edge trim (`CC_SIZE_THRESHOLD_RATIO` 0); a 10 px pad on curved lines;
+  `cleanup_ownership_gate`; `column_envelope` (per-column envelope: TextEdit better but Page CER
+  worse, because the pretrained OCR reads the new crop style much worse).
+- **`baseline_single_pass`, `ring_close_min_turns` 0.875, `ring_check_closed`** (`rot_topo`):
+  round-4 winner over `ink_rot`, −0.0004 / −0.0013, and the incumbent at the end of the
+  search. These are baseline topology repairs (`geometry.normalize_baseline_topology`,
+  applied identically by the strategy and the unwrap):
+  - the GNN export's backtracking walk of a line with a spur is replaced by its longest
+    simple path;
+  - near-complete open rings are closed and cut at the top;
+  - closed walks that are not ring-like are read as open lines.
+
+  Against revision 2, the whole lineage gives −0.0050 / −0.0038 pooled, established on both
+  metrics at every depth.
+- **Also rejected:** `ink_end_pitch` (ink past line ends: as often noise as a missed
+  character) and `native_scale_ink_core_ratio` (strip framing to the pretraining band ratio:
+  the untuned OCR reads padded dvadasha and mahavakyartha crops much worse).
+- **`ink_completion_clip`** (this line's side of ink joined to the neighbour) passed its
+  screen by a hair; see the decision log for its confirm. It helps dvadasha and
+  mahavakyartha and costs moderate.
+
+Lesson: add the line's own ink in the familiar crop style; changes to the crop's look lose
+through the pretrained OCR's prior. Production adoption needs the user's go-ahead.
+
 ## Adapting The Harness To Another Pipeline Stage
 
 ### Required Stage Contract

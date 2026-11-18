@@ -29,7 +29,10 @@ The region score handed to the polygon code (``map_mode="orig"``) is the base
 map, with each deleted peak's watershed basin replaced by min(base, editor) and
 each added peak's editor basin by max(base, editor), so no polygon shrinks
 except where a blob is deleted. ``map_mode="k"`` hands over the editor's own map
-instead (the nodes are fused either way).
+instead (the nodes are fused either way). ``map_mode="union"`` (research, opt-in by
+recipe name; Experiment C recipe search 2026-11-16) hands over max(base, editor)
+everywhere: the fine-tuned model can add coverage to the crop map but never remove
+any, not even in a deleted peak's basin.
 
 Fusing a map with itself returns it unchanged, with the same peaks.
 """
@@ -45,7 +48,7 @@ from skimage.segmentation import watershed
 
 from .detection import MIN_PEAK_VALUE, peaks_from_score
 
-MAP_MODES = ("orig", "k")
+MAP_MODES = ("orig", "k", "union")
 BASIN_FLOOR = 0.05
 
 
@@ -158,6 +161,8 @@ def fuse_scores(
 
     if map_mode == "k":
         fused = sk.astype(np.float32).copy()
+    elif map_mode == "union":
+        fused = np.maximum(s0, sk).astype(np.float32)
     else:
         fused = s0.astype(np.float32).copy()
         if delete.any():
