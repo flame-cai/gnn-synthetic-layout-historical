@@ -23,15 +23,25 @@ The app supports manuscript digitization with human correction in the loop:
   the local OCR model, the layout GNN, and (for manuscripts uploaded with
   just-in-time character detection) the CRAFT character detector
 
-Production fine-tuning recipes (2026-11-18):
+Production fine-tuning recipes (2026-11-19):
 
 | Model | Recipe | Defined in | Override |
 | --- | --- | --- | --- |
 | OCR | `improved_recipe_6` | `OCR_RECIPE_REVISIONS` | `OCR_RUNTIME_RECIPE_REVISION` |
 | Layout GNN | `gnn_active_learning.yaml` | `app/pretrained_gnn/` | — |
-| CRAFT | `craft_recipe_3` | `src/craft_finetuning/recipes.py` | `CRAFT_RUNTIME_RECIPE_REVISION` |
+| CRAFT | `craft_recipe_4` | `src/craft_finetuning/recipes.py` | `CRAFT_RUNTIME_RECIPE_REVISION` |
 
-`craft_recipe_3` (since 2026-11-18, user decision) is `craft_recipe_2` plus the
+`craft_recipe_4` (since 2026-11-19, user decision) is `craft_recipe_3`'s training with
+the boxes drawn in Layout Mode as gold labels, and **no fusion**. Once CRAFT has been
+fine-tuned, the fine-tuned checkpoint detects each new page alone, its nodes and its
+heatmap. See "`craft_recipe_4`" under "CRAFT Active-Learning Runtime".
+
+**Pending (user, 2026-11-19).** It is validated only on the box-annotated toy manuscript
+`craft_toy_data` (`experiments/downstream_ocr/EXPERIMENT_D.md`). The real manuscripts must be
+re-annotated with drawn CRAFT boxes (no point additions), and the recipe tested on them,
+before it can be considered validated on real pages.
+
+`craft_recipe_3` (2026-11-18 to 2026-11-19, user decision) is `craft_recipe_2` plus the
 rotation-equivariant training of the Experiment C recipe search and box-aware moves
 (see "`craft_recipe_3`" under "CRAFT Active-Learning Runtime"). The same adoption
 moved the GUI's crops to `local_polygons_stable_unwrap_v2` ("Production Text-Line
@@ -1149,9 +1159,9 @@ names it after the manuscript, and keys its stored region score
 `"<manuscript>/<page>"`; then runs `craft_finetuning.train.finetune` with
 `init_checkpoint = teacher_checkpoint = parent` (None for the base) and the
 recipe `recipes.RUNTIME_CRAFT_RECIPE` in `src/craft_finetuning/recipes.py`
-(`craft_recipe_3` since 2026-11-18; `craft_recipe_2` from 2026-11-14; `craft_recipe_1`
-before). Training is `craft_recipe_1`'s, plus moves, rotation training and box-aware
-moves (below).
+(`craft_recipe_4` since 2026-11-19; `craft_recipe_3` from 2026-11-18; `craft_recipe_2`
+from 2026-11-14; `craft_recipe_1` before). Training is `craft_recipe_1`'s, plus moves,
+rotation training and drawn boxes as gold labels (below).
 - `craft_recipe_1` uses the full model, Adam 1e-4 with backbone 1e-5, 150 steps,
   frozen BatchNorm, active-pixel distillation to the parent checkpoint, a kept-node
   anchor and peak-window-aware additions.
@@ -1185,16 +1195,54 @@ detection how to use the checkpoint.
   false`, and detection is unchanged. Checkpoints trained before the sidecar
   existed have none and also detect as before.
 
-**`craft_recipe_3`: the runtime recipe since 2026-11-18 (user decision).**
-`CRAFT_RUNTIME_RECIPE_REVISION=craft_recipe_2` runs the previous recipe. Existing
-lineages continue from their active checkpoint; no page is re-detected.
+**`craft_recipe_4`: the runtime recipe since 2026-11-19 (user decision).**
+`CRAFT_RUNTIME_RECIPE_REVISION=craft_recipe_3` runs the previous recipe. Existing lineages
+continue from their active checkpoint; no page is re-detected. Each checkpoint's sidecar
+decides how it detects, so a checkpoint trained before the switch keeps anchored detection
+until the next fine-tune replaces it.
+
+- **Why (Experiment D, `experiments/downstream_ocr/EXPERIMENT_D.md`).** On the toy
+  manuscript, `craft_recipe_3` did not carry page 1's box corrections to the identical
+  page 2. There were two causes:
+  - its targets kept the base peaks: the box next to a deleted node was capped below it, and
+    a pasted box lost its peak window to CRAFT's own second blob of the glyph;
+  - anchored detection refuses a new node within 20 px of a base node, or where the base
+    map is above 0.4.
+- **Training: drawn boxes are gold labels.** This is `target.box_mode="replace"` with
+  `target.box_deleted="ignore"`; `box_moves` is superseded.
+  - A box always trains, is never capped, and inside its rectangle the target is the box's
+    Gaussian (σ = side / 4).
+  - A deleted node the user re-boxed contributes nothing: inside a box, or a move within the
+    move radius, however small.
+  - Clicked additions and other deletions keep `craft_recipe_3`'s rules. On a page without
+    drawn boxes, the targets equal `craft_recipe_3`'s (unit-tested).
+  - The training gate counts the box as an edit, so a move onto a drawn box trains.
+- **Detection: no fusion.** The sidecar says `fusion.enabled: false`, so JIT detection uses
+  the fine-tuned checkpoint alone, as with `craft_recipe_1`: its peaks (20 px window, as
+  always) and its region score (heatmap and polygons). Before the first fine-tune, the base
+  CRAFT detects, as always.
+- **Validation.**
+  - Toy, 3 seeds: page 2 reads ककक against कक for `craft_recipe_3`.
+  - The GUI health check (`experiments/craft_recipe_iterations/jit_e2e/`) covers the no-fusion
+    path.
+  - Not yet validated on real manuscripts. Their ground truth has click additions only, so
+    on them this recipe trains like `craft_recipe_3` but detects without anchoring, which hurt
+    dense_layout when recipe 1 did it.
+  - **Pending:** re-annotate the real manuscripts with drawn boxes and test there (user,
+    2026-11-19).
+
+**`craft_recipe_3`: the runtime recipe from 2026-11-18 to 2026-11-19 (user decision).**
+`CRAFT_RUNTIME_RECIPE_REVISION=craft_recipe_2` runs the recipe before it.
 
 - Training: `craft_recipe_2` plus rotation-equivariant augmentation (`aug_prob` 0.5,
   `aug_rot_deg` 180, `aug_shift_px` 8; Experiment C's `expc_craft_rot`) and box-aware
   moves (`target.box_moves`). Detection: as `craft_recipe_2`.
-- **From a gesture to a Gaussian.** In Layout Mode a click adds a node. A
-  click-hold-drag-release draws a box around a character and adds a node at its
-  centre. The layout save writes the box to `<page>_node_boxes.json` in heatmap px
+- **From a gesture to a Gaussian.** In Layout Mode a click-hold-drag-release draws a
+  box around a character and adds a node at its centre. Since 2026-11-19 (user
+  decision) a plain click no longer adds a node: it shows the hint "Drag a box around
+  the character to add a point" (`ManuscriptViewer.vue`, `showPointAddHint`). Pages
+  saved earlier may still hold clicked nodes (radius 0, no box), and fine-tuning keeps
+  the click rules below for them. The layout save writes the box to `<page>_node_boxes.json` in heatmap px
   (GUI image px × 0.5). An added node's training Gaussian is centred on the node. A
   click takes the median blob shape of the kept nodes on its line; a box takes its own
   shape, σ = max(1.5 px, side / 4) per axis. Both take the line's median peak. Inside a

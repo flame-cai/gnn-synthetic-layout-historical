@@ -1,3 +1,36 @@
+CRAFT annotation:
+far off node delete - used for negative training
+node or multiple nodes deleted and box or multiple boxes drawn close to it or around it - boxes always used for positive training, deleted nodes(s) not used for negative training
+box drawn in far off place - used for positive training.
+
+when the base CRAFT heatmap is weak, the use manually adds bounding boxes around characters. In this case to crop text-line images, CRAFT annotated bouding boxes should be considered while cropping which would be better than the heuristics we do not
+
+
+______________________________
+Please investigate an issue with the CRAFT finetuning of the production app not working as expected described below. 
+
+To investigate this let us not use the full experiment harness for this. Instead please use a smaller simpler faster specific harness using the toy dataset app/input_manuscripts/craft_toy_data to verify improvements. This toy dataset has ground truth gold transcriptions, and also has been annotated using CRAFT bounding boxes (to finetune CRAFT).
+So first benchmark the current production app strategy (which is different than the winning recipe in experiment C harness in terms of the positive and negative data preparation of CRAFT finetuning - so please study this difference too, as this might matter for this task)
+
+Right now, while annotation the toy dataset, we observed the following issue:
+- both pages of the dataset are identical
+- on first page, CRAFT got 1 character right, 1 character needed to be _moved_(delete a node, and draw a box), and one character needed to be added (draw a box)
+- then all three nodes were connected to form a text-line in graph format for page 1
+- then in read mode, the pretrained OCR model was able to correctly identify the text in page 1 "ककक" from the text-line image crop (so the crop was actually not bad despite - perhaps the heuristics worked) 
+- here is what failed importantly: for page 2, despite craft being finetuned, and page 2 being identical to page 1, the CRAFT predictions were wrong again, making the same mistakes. So it seems like craft has not learnt at all. So with this incorrect predictions, after getting predictions by GNN and OCR model, the final downstream prediction would have been "कक" instead of "ककक". Ofcourse, given that CRAFT failed again by not really learning anything, i had to reannotate page 2 CRAFT using boxes (one node _moved, one added).
+
+So I want you please investigate the cause of this CRAFT failing to learn issue we observed while annotating the toy dataset.
+
+The dataset has just 2 pages. Use page 1 for finetuning modes, and use page 2 for evaluation and verification (TextEdit and Page CER).
+Call this simple and fast harness experiment D.
+
+Once the investigation is complete, I would also like you to try out a new text-line image cropping strategy described below using the same fast harness:
+Right now, In the production app in this repo, I assume that if CRAFT misses a character we add nodes in the layout mode GNN. Then while cropping the text-line to form text-line image and transcription pairs, we use heuristics to do the cropping? I want to know exactly what heursitics are we using in such cases? And regarding this, here is the idea I have in mind:
+Now, instead of adding a point node, the user can draw a box around the missed character (and the centroid of the box becomes the node). A gaussian is drawn using the box as the CRAFT strong supervision label? if the user just adds a point node, a gaussian is drawn around that point using statistical hueristics as the label for strong supervision of CRAFT. In any case we do have a gaussian. So I was wondering if we can use this CRAFT label gaussian to do the downstream text-line image cropping? will this make things better than what heuristics we do at the moment (if we do them at the moment?)? 
+We would also want to depriciate allowing users to add a node as just a point (the user must draw a bounding box)
+
+
+________________________
 keep in mind that later on we might implement a strategy which does old pages re-cut, an OCR retrain from the base on all re-cut pages. 
 
 PAGE 1 (0 - CGO)
@@ -8,11 +41,12 @@ OCR model - bad text-line images due to bad CRAFT (and it's trained on it)
 PAGE 2 (1 - CGO)
 PAGE 3 (2 - CGO)
 
-Right now, In the production app in this repo, I assume that if CRAFT misses a character we add nodes in the layout mode GNN. Then while cropping the text-line to form text-line image and transcription pairs, we use heuristics to do the cropping? I want to know exactly what heursitics are we using in such cases? And regarding this, here is the idea I have in mind:
-Now, instead of adding a point node, the user can draw a box around the missed character (and the centroid of the box becomes the node). A gaussian is drawn using the box as the CRAFT strong supervision label? if the user just adds a point node, a gaussian is drawn around that point using statistical hueristics as the label for strong supervision of CRAFT. In any case we do have a gaussian. So I was wondering if we can use this CRAFT label gaussian to do the downstream text-line image cropping? will this make things better than what heuristics we do at the moment (if we do them at the moment?)? 
 
-so the production app right now is closer to experiment A, with no re-cut and re-sync
 
+so the production app right now is closer to experiment A, with no re-cut and re-sync.
+
+please train GNN if the nodes is less than 10
+________________________________________
 TOOL IMPROVEMENTS NOTES
 - Gemini prompt - don't add spaces!
 - Workflow

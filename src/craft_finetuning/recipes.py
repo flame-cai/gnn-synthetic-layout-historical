@@ -119,11 +119,87 @@ CRAFT_RECIPE_FUSION["expc_craft_rot"] = dict(CRAFT_RECIPE_FUSION["craft_recipe_2
 CRAFT_RECIPE_REVISIONS["craft_recipe_3"] = {**CRAFT_RECIPE_REVISIONS["expc_craft_rot"], "target.box_moves": True}
 CRAFT_RECIPE_FUSION["craft_recipe_3"] = dict(CRAFT_RECIPE_FUSION["craft_recipe_2"])
 
+# Experiment D (2026-11-19; experiments/downstream_ocr/EXPERIMENT_D.md): provisional research
+# candidates, opt-in by name (RUNTIME_CRAFT_RECIPE below is unchanged). Each is expc_craft_rot's
+# training with drawn boxes as gold labels (target.box_mode "replace"; a no-op on click-only pages)
+# plus a detection rule that lets the fine-tuned model's learned peaks through near base peaks, which
+# the anchored rules refuse (an addition needs a full window from every base peak and a base score
+# <= 0.4):
+# - expd_box_zone: local replacement (fusion zone_tau 0.2): where the model's map changed, its peaks
+#   and map replace the base's;
+# - expd_box_add: additions at half the peak window (10 px at min_distance 20), base-score veto lifted;
+# - expd_box_kept_zone: expd_box_zone plus target.kept_mode "box" (every character of a line with a
+#   drawn box is taught as one box-shaped blob).
+CRAFT_RECIPE_REVISIONS["expd_box_zone"] = {**CRAFT_RECIPE_REVISIONS["expc_craft_rot"], "target.box_mode": "replace"}
+CRAFT_RECIPE_FUSION["expd_box_zone"] = {**CRAFT_RECIPE_FUSION["expc_craft_rot"], "zone_tau": 0.2}
+CRAFT_RECIPE_REVISIONS["expd_box_add"] = {**CRAFT_RECIPE_REVISIONS["expc_craft_rot"], "target.box_mode": "replace"}
+CRAFT_RECIPE_FUSION["expd_box_add"] = {**CRAFT_RECIPE_FUSION["expc_craft_rot"], "add_min_frac": 0.5, "add_base_max": 1.0}
+CRAFT_RECIPE_REVISIONS["expd_box_kept_zone"] = {**CRAFT_RECIPE_REVISIONS["expd_box_zone"], "target.kept_mode": "box"}
+CRAFT_RECIPE_FUSION["expd_box_kept_zone"] = dict(CRAFT_RECIPE_FUSION["expd_box_zone"])
+# Round 2 (2026-11-19 16:30), after the dense screen showed the round-1 rules letting a click-trained
+# model's drift through on dense (zones at 0.2 replaced ~12% of the base peaks): stricter thresholds,
+# chosen from a node-level diagnostic (dense fold 1 against the toy's box-trained correction).
+# - expd_box_zone50 / expd_box_kept_zone50: zones only where the map changed by more than 0.5;
+# - expd_box_addv: half-window additions only where the model's map dips to <= 0.3 x the lower peak
+#   between the new peak and its nearest base peak (two separate blobs, not one blob's shoulder).
+CRAFT_RECIPE_REVISIONS["expd_box_zone50"] = dict(CRAFT_RECIPE_REVISIONS["expd_box_zone"])
+CRAFT_RECIPE_FUSION["expd_box_zone50"] = {**CRAFT_RECIPE_FUSION["expd_box_zone"], "zone_tau": 0.5}
+CRAFT_RECIPE_REVISIONS["expd_box_kept_zone50"] = dict(CRAFT_RECIPE_REVISIONS["expd_box_kept_zone"])
+CRAFT_RECIPE_FUSION["expd_box_kept_zone50"] = {**CRAFT_RECIPE_FUSION["expd_box_kept_zone"], "zone_tau": 0.5}
+CRAFT_RECIPE_REVISIONS["expd_box_addv"] = dict(CRAFT_RECIPE_REVISIONS["expd_box_add"])
+CRAFT_RECIPE_FUSION["expd_box_addv"] = {**CRAFT_RECIPE_FUSION["expd_box_add"], "add_valley_max": 0.3}
+# The user's rule (2026-11-19 ~16:00): keep the 20 px threshold; a drawn box always trains; a deleted node
+# the user re-boxed (even a small move) contributes nothing (target.box_deleted "ignore"). Training is the
+# same in all four; they differ only in how detection uses the fine-tuned model:
+# - expd_gold_anchored: production's anchored rules (additions >= 20 px from every base peak);
+# - expd_gold_zone50 / expd_gold_kept_zone50: zones at 0.5 (with one blob per character for the latter);
+# - expd_gold_nofuse: no fusion, the fine-tuned model detects alone (still at min_distance 20).
+_GOLD = {**CRAFT_RECIPE_REVISIONS["expc_craft_rot"], "target.box_mode": "replace", "target.box_deleted": "ignore"}
+CRAFT_RECIPE_REVISIONS["expd_gold_anchored"] = dict(_GOLD)
+CRAFT_RECIPE_FUSION["expd_gold_anchored"] = dict(CRAFT_RECIPE_FUSION["expc_craft_rot"])
+CRAFT_RECIPE_REVISIONS["expd_gold_zone50"] = dict(_GOLD)
+CRAFT_RECIPE_FUSION["expd_gold_zone50"] = {**CRAFT_RECIPE_FUSION["expc_craft_rot"], "zone_tau": 0.5}
+CRAFT_RECIPE_REVISIONS["expd_gold_kept_zone50"] = {**_GOLD, "target.kept_mode": "box"}
+CRAFT_RECIPE_FUSION["expd_gold_kept_zone50"] = {**CRAFT_RECIPE_FUSION["expc_craft_rot"], "zone_tau": 0.5}
+CRAFT_RECIPE_REVISIONS["expd_gold_nofuse"] = dict(_GOLD)  # no fusion entry: the checkpoint replaces the base
+
+# Fresh round (user, 2026-11-19 ~16:10): deviate as little as possible from production (craft_recipe_3),
+# keep the 20 px threshold, respect the gold-box rule; box-annotated manuscripts should improve and
+# point-annotated ones stay unchanged. Training = craft_recipe_3 with drawn boxes as gold labels (a box
+# always trains, uncapped; a re-boxed deleted node contributes nothing); on pages without boxes the
+# targets equal craft_recipe_3's. Detection = craft_recipe_3's anchored rules, plus zones at 0.5 only for a
+# checkpoint trained with drawn boxes (FusionConfig.zone_needs_boxes, resolved by fusion.gated).
+CRAFT_RECIPE_REVISIONS["expd_gold_min"] = {**CRAFT_RECIPE_REVISIONS["craft_recipe_3"], "target.box_mode": "replace",
+                                           "target.box_deleted": "ignore"}
+CRAFT_RECIPE_FUSION["expd_gold_min"] = {**CRAFT_RECIPE_FUSION["craft_recipe_3"], "zone_tau": 0.5, "zone_needs_boxes": True}
+CRAFT_RECIPE_REVISIONS["expd_gold_min_kept"] = {**CRAFT_RECIPE_REVISIONS["expd_gold_min"], "target.kept_mode": "box"}
+CRAFT_RECIPE_FUSION["expd_gold_min_kept"] = dict(CRAFT_RECIPE_FUSION["expd_gold_min"])
+# The user's question (2026-11-19 ~17:00): "zones at threshold 0" = trust the fine-tuned model everywhere,
+# i.e. no fusion: a box-trained checkpoint detects alone (its nodes and map). Training as expd_gold_min(_kept).
+CRAFT_RECIPE_REVISIONS["expd_gold_min_nofuse"] = dict(CRAFT_RECIPE_REVISIONS["expd_gold_min"])
+CRAFT_RECIPE_REVISIONS["expd_gold_min_kept_nofuse"] = dict(CRAFT_RECIPE_REVISIONS["expd_gold_min_kept"])
+
+# craft_recipe_4 (the GUI's recipe since 2026-11-19, user decision; experiments/downstream_ocr/EXPERIMENT_D.md):
+# - training: craft_recipe_3 with drawn boxes as gold labels (target.box_mode "replace"; box_moves is then
+#   unused): a drawn box always trains, never capped, and inside its box it replaces the teacher; a deleted
+#   node the user re-boxed (a move, however small) contributes nothing (target.box_deleted "ignore"). On pages
+#   without drawn boxes the targets equal craft_recipe_3's.
+# - detection: no fusion entry, so once CRAFT is fine-tuned the fine-tuned checkpoint detects each new page
+#   alone (its nodes and its region score), as craft_recipe_1 did; the 20 px peak window is unchanged.
+# Validated only on the box-annotated toy manuscript (app/input_manuscripts/craft_toy_data: page 2 reads
+# correctly after fine-tuning on page 1). PENDING (user, 2026-11-19): validate on the real manuscripts once
+# they are re-annotated with drawn CRAFT boxes (their ground truth has click additions only; on them this
+# recipe trains like craft_recipe_3 but detects without anchoring).
+CRAFT_RECIPE_REVISIONS["craft_recipe_4"] = {**CRAFT_RECIPE_REVISIONS["craft_recipe_3"], "target.box_mode": "replace",
+                                            "target.box_deleted": "ignore"}
+
 # The recipe the GUI's CRAFT active learning runs (override with the
-# CRAFT_RUNTIME_RECIPE_REVISION environment variable). craft_recipe_3 since
-# 2026-11-18 (user decision); craft_recipe_2 from 2026-11-14; craft_recipe_1 before.
-# Existing lineages continue from their active checkpoint with the new recipe.
-RUNTIME_CRAFT_RECIPE = "craft_recipe_3"
+# CRAFT_RUNTIME_RECIPE_REVISION environment variable). craft_recipe_4 since 2026-11-19
+# (user decision); craft_recipe_3 from 2026-11-18; craft_recipe_2 from 2026-11-14;
+# craft_recipe_1 before. Existing lineages continue from their active checkpoint with the
+# new recipe; a checkpoint's own sidecar decides how it detects, so checkpoints trained
+# before the switch keep their recipe's detection until the next fine-tune replaces them.
+RUNTIME_CRAFT_RECIPE = "craft_recipe_4"
 
 
 def recipe_config(name: str) -> RecipeConfig:

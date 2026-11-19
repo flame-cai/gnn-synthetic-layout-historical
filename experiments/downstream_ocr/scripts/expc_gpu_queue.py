@@ -30,7 +30,11 @@ retuned without a restart) may set ``max_jobs_per_gpu``, ``second_job_max_used_m
 absent = every GPU), ``max_jobs_by_gpu`` (a per-GPU cap below the global one, e.g.
 ``{"1": 4}`` on a card another user returns to) and ``free_window_by_gpu`` (seconds a GPU
 must have been free of foreign processes before a job starts there, per GPU, e.g.
-``{"1": 1800}``; default ``FREE_WINDOW``); each change is logged. It overrides the
+``{"1": 1800}``; default ``FREE_WINDOW``) and ``shared_ok_gpus`` (GPUs the user has cleared for
+sharing with other users' jobs, e.g. ``[1, 2]`` (user, 2026-11-19: "please use the GPUs if
+needed..we have a lot of VRAM free"): no free window and no idle check there, but every job,
+the first included, starts only while the card's memory use is under
+``second_job_max_used_mb``); each change is logged. It overrides the
 environment variables (``EXPC_ALLOWED_GPUS="2,1"`` for the GPU list). A GPU outside the
 list is never used, whatever its state.
 
@@ -173,7 +177,7 @@ def main() -> None:
         os.replace(tmp, status_path)
 
     limits = {"max_jobs_per_gpu": MAX_JOBS_PER_GPU, "second_job_max_used_mb": SECOND_JOB_MAX_USED_MB}
-    allowed = {"gpus": list(ALLOWED_GPUS)}
+    allowed = {"gpus": list(ALLOWED_GPUS), "shared_ok": set()}
     per_gpu = {"max_jobs_by_gpu": {}, "free_window_by_gpu": {}}
 
     def reload_limits() -> None:
@@ -200,6 +204,10 @@ def main() -> None:
             if gpus_wanted != allowed["gpus"]:
                 log(f"config.json: allowed_gpus {allowed['gpus']} -> {gpus_wanted}")
                 allowed["gpus"] = gpus_wanted
+        shared_wanted = {int(x) for x in (wanted.get("shared_ok_gpus") or [])}
+        if shared_wanted != allowed["shared_ok"]:
+            log(f"config.json: shared_ok_gpus {sorted(allowed['shared_ok'])} -> {sorted(shared_wanted)}")
+            allowed["shared_ok"] = shared_wanted
 
     def sync_jobs(startup: bool) -> None:
         """jobs.txt is the source of truth for what runs, re-read every poll: new lines are
@@ -287,11 +295,14 @@ def main() -> None:
             ours_here = max(sum(1 for e in status.values() if e.get("state") == "running" and e.get("gpu") == index),
                             sum(1 for p in gpu["procs"] if p["ours"]))
             cap = min(limits["max_jobs_per_gpu"], per_gpu["max_jobs_by_gpu"].get(index, limits["max_jobs_per_gpu"]))
-            if free_for < per_gpu["free_window_by_gpu"].get(index, FREE_WINDOW) or ours_here >= cap:
+            shared_ok = index in allowed["shared_ok"]  # cleared by the user for sharing (config shared_ok_gpus)
+            if ours_here >= cap:
                 continue
-            if ours_here == 0 and gpu["util"] > 10:
+            if not shared_ok and free_for < per_gpu["free_window_by_gpu"].get(index, FREE_WINDOW):
+                continue
+            if not shared_ok and ours_here == 0 and gpu["util"] > 10:
                 continue  # busy with something nvidia-smi did not list
-            if ours_here >= 1 and gpu["used_mb"] > limits["second_job_max_used_mb"]:
+            if (ours_here >= 1 or shared_ok) and gpu["used_mb"] > limits["second_job_max_used_mb"]:
                 continue
             if not claim_start(index, time.time()):
                 continue  # another of our queues started a job on this GPU moments ago

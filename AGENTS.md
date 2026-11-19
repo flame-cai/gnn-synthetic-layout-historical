@@ -95,12 +95,29 @@ OCR active learning in the GUI runs the OCR recipe revision `improved_recipe_6`
 `OCR_RUNTIME_RECIPE_REVISION`); the experiment harness applies its own
 `--ocr-recipe` to the base recipe `_base_runtime_recipe()` instead, so the GUI's
 choice never changes the experiments.
-CRAFT active learning in the GUI runs `craft_recipe_3`
+CRAFT active learning in the GUI runs `craft_recipe_4`
 (`src/craft_finetuning/recipes.py::RUNTIME_CRAFT_RECIPE`, overridable with
-`CRAFT_RUNTIME_RECIPE_REVISION`; user decision 2026-11-18). It is `craft_recipe_2`
-plus the Experiment C search's rotation-equivariant training and box-aware moves (a
-deleted node next to a drawn box; the rule awaits a dataset with drawn-box
-annotations). `craft_recipe_2` (2026-11-14) is `craft_recipe_1` training plus
+`CRAFT_RUNTIME_RECIPE_REVISION`; user decision 2026-11-19).
+- **Training:** `craft_recipe_3`'s, with the boxes drawn in Layout Mode as gold labels. A box
+  always trains and no rule overrides it; a deleted node the user re-boxed contributes
+  nothing.
+- **Detection: no fusion.** Once CRAFT is fine-tuned, the fine-tuned checkpoint alone detects
+  each new page, its nodes and its heatmap; the peak window stays 20 px.
+- **Why:** Experiment D (`experiments/downstream_ocr/EXPERIMENT_D.md`). On the toy
+  manuscript `craft_toy_data`, `craft_recipe_3` did not carry page-1 box corrections to the
+  identical page 2; `craft_recipe_4` does (3 seeds).
+- Layout Mode no longer adds a node on a plain click: the user must drag a box (2026-11-19).
+- **PENDING (user, 2026-11-19):**
+  - `craft_recipe_4` is validated only on that toy;
+  - the real manuscripts have click (point) additions only;
+  - they are to be re-annotated with drawn CRAFT boxes (no point additions) and the recipe
+    tested on them, against `craft_recipe_3`, on TextEdit and Page CER.
+
+  Until then, do not treat it as validated on real pages.
+
+`craft_recipe_3` (2026-11-18 to 2026-11-19) is `craft_recipe_2` plus the Experiment C
+search's rotation-equivariant training and box-aware moves (a deleted node next to a drawn
+box). `craft_recipe_2` (2026-11-14) is `craft_recipe_1` training plus
 "moves", with anchored detection: the base CRAFT detects every page, and the
 fine-tuned model only deletes and adds nodes. It removes `craft_recipe_1`'s
 dense_layout regression and ties elsewhere; it missed its pre-registered acceptance
@@ -140,6 +157,7 @@ Read these before changing behavior:
 - `METRICS.md`: the committed PAGE-XML vs PAGE-XML evaluation code in `experiments/downstream_ocr/` — TextEdit, Devanagari-relaxed TextEdit, Page CER and object/pixel layout metrics; committed together with the rest of the downstream-OCR harness, its scripts, documents (`experiments/downstream_ocr/OCTOBER_2026_RUN.md`), rendered paper figures and tables, and frozen results bundles (`experiments/downstream_ocr/results/oct2026*/`); `experiments/ocr_recipe_iterations/` (the LLM + verifier OCR recipe iterations) is committed too, and the rest of `experiments/` is not (see `.gitignore`)
 - `experiments/downstream_ocr/OCTOBER_2026_RUN.md`: the October 2026 downstream-OCR experiments (five manuscripts, 3- and 24-page fine-tuning, VLM baselines) — specification, decisions, run record, and how the paper's figures and tables are collected and rendered
 - `experiments/downstream_ocr/EXPERIMENT_C.md`: Experiment C, CRAFT, GNN and OCR fine-tuned in step as in the JIT GUI, and the verifier for future pipeline recipe iterations. It holds the per-iteration runbook, the current baseline (revision 2) and the open decisions
+- `experiments/downstream_ocr/EXPERIMENT_D.md`: Experiment D (2026-11-19), a fast CRAFT fine-tuning verifier on the 2-page toy manuscript `craft_toy_data` (fine-tune on page 1, read page 2, TextEdit and Page CER): why the GUI's CRAFT did not learn there (its targets keep the base peaks; anchored fusion refuses additions near base peaks), the opt-in fixes, and the label-map cropping test
 - `experiments/ocr_recipe_iterations/README.md`: the LLM + verifier OCR fine-tuning recipe iterations behind Figure 3 — protocol, history of accepted recipes (`OCR_RECIPE_REVISIONS`), and the runbook for the next iteration
 - `experiments/craft_recipe_iterations/README.md`: CRAFT fine-tuning recipe search (protocol, decision log, the accepted `craft_recipe_1`, Experiment A ablation, the dense_layout trade-off, rejected ideas not to revisit); `MORNING_SUMMARY.md` there is the short status
 - `experiments/ocr_recipe_iterations/RECIPES.md`: what each improved OCR recipe (`improved_recipe_1` to `_7`) changed, why, what it costs and what it gained, in plain words; the GUI runs `improved_recipe_6`

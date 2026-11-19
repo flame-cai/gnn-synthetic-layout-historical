@@ -147,7 +147,8 @@ def _deferred_start_timestamp() -> str | None:
 
 def runtime_recipe_name() -> str:
     """`CRAFT_RUNTIME_RECIPE_REVISION`, else `recipes.RUNTIME_CRAFT_RECIPE`
-    (``craft_recipe_3`` since 2026-11-18: rotation training and box-aware moves;
+    (``craft_recipe_4`` since 2026-11-19: drawn boxes as gold labels, and the
+    fine-tuned checkpoint detects alone; ``craft_recipe_3`` from 2026-11-18;
     ``craft_recipe_2`` from 2026-11-14; ``craft_recipe_1`` before)."""
     explicit = (os.environ.get(_RECIPE_ENV) or "").strip()
     if explicit:

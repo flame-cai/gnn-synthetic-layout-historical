@@ -72,6 +72,28 @@ class TargetConfig:
     # when the box marks ink the base missed, and a capped positive with the deleted peak ignored when
     # it re-centres the same blob (resolve_box_moves); without a box it stays a move.
     box_moves: bool = False
+    # Experiment D (2026-11-19, research; "" keeps every earlier target): "replace" makes a drawn box
+    # a gold label (user, 2026-11-19: "a box drawn by user in the UI is a golden label. Craft must be
+    # finetuned on it and no rule should override that training"). A boxed added node is always a
+    # positive at the box centre: never a move, a split, or capped, and always trained (even with
+    # use_additions off). Inside its box the teacher is replaced by the box Gaussian, kept peaks'
+    # blobs included, so no sub-character lobe can out-compete the node in the peak window; a kept
+    # peak that shares the box centre's peak window from outside the box is outranked. A deleted raw
+    # peak inside a box is a negative outside every box. Clicked (unboxed) additions and the other
+    # deletions keep the rules above; box_moves is then unused.
+    box_mode: str = ""
+    # Experiment D (research; "" off): "box" renders each kept detection on a line that has a drawn
+    # box as one Gaussian shaped like the line's median drawn box (sigma = side / box_sigma_divisor,
+    # the teacher's own peak height), replacing the teacher inside that virtual box (real boxes win),
+    # so every character of a corrected line is taught as one blob, not CRAFT's sub-character lobes.
+    kept_mode: str = ""
+    # box_mode "replace": what a deleted raw peak the user re-boxed (inside a drawn box, or a move: paired
+    # with a boxed node within the move radius) teaches. "residual" (default): the part of its basin
+    # outside every box that is nearer to it than to any corrected node is a negative. "ignore" (user,
+    # 2026-11-19: "even for a small node move, the deleted node will not contribute to the training, but
+    # the added node (via the box drawn by user) will be used"): nothing, neither negative nor kept; only
+    # the box trains.
+    box_deleted: str = "residual"
     use_split: bool = True  # False: an added node inside a kept blob is no edit (the blob stays the teacher's)
     use_paste: bool = True  # False: an added node with no teacher blob is no edit
     # Geometry-aware edit selection: scales from the page's own corrected graph
@@ -156,11 +178,39 @@ def _render_gaussian(shape, center_xy, cov, peak, truncate) -> tuple[slice, slic
     return slice(y0, y1), slice(x0, x1), g.astype(np.float32)
 
 
-def _move_pairs(page: PageAnnotation, radius: float) -> list[tuple[int, int]]:
+def _boxed_nodes(page: PageAnnotation) -> np.ndarray:
+    """(M,) bool: corrected nodes with a drawn box (``<page>_node_boxes.json``)."""
+    n = len(page.nodes_xy)
+    if page.node_box is None:
+        return np.zeros(n, dtype=bool)
+    box = np.asarray(page.node_box, dtype=float).reshape(-1, 4)[:n]
+    out = np.zeros(n, dtype=bool)
+    out[: len(box)] = ~np.isnan(box).any(axis=1)
+    return out
+
+
+def pages_have_boxes(pages) -> bool:
+    """True when any added node of ``pages`` carries a drawn box (gold supervision); the box
+    gate of ``fusion.gated`` keys on it."""
+    return any(bool((_boxed_nodes(page) & np.asarray(page.node_added, dtype=bool)).any()) for page in pages)
+
+
+def _box_rect_mask(shape: tuple[int, int], box: np.ndarray) -> np.ndarray:
+    """Pixels whose centre lies inside the box (x0, y0, x1, y1; heatmap px)."""
+    x0, y0, x1, y1 = (float(v) for v in box)
+    mask = np.zeros(shape, dtype=bool)
+    c0, c1 = max(0, int(np.ceil(x0))), min(shape[1] - 1, int(np.floor(x1)))
+    r0, r1 = max(0, int(np.ceil(y0))), min(shape[0] - 1, int(np.floor(y1)))
+    if c1 >= c0 and r1 >= r0:
+        mask[r0 : r1 + 1, c0 : c1 + 1] = True
+    return mask
+
+
+def _move_pairs(page: PageAnnotation, radius: float, adds_mask: np.ndarray | None = None) -> list[tuple[int, int]]:
     """(deleted raw peak, added node) pairs closer than ``radius``: greedy, nearest first,
-    one-to-one."""
+    one-to-one. ``adds_mask`` (M,) restricts the added nodes that may pair."""
     dels = np.flatnonzero(page.raw_deleted)
-    adds = np.flatnonzero(page.node_added)
+    adds = np.flatnonzero(page.node_added if adds_mask is None else page.node_added & adds_mask)
     if radius <= 0 or not len(dels) or not len(adds):
         return []
     dist = np.linalg.norm(page.raw_xy[dels][:, None, :] - page.nodes_xy[adds][None, :, :], axis=2)
@@ -187,11 +237,12 @@ def _keep_pairs(page: PageAnnotation, pairs: list[tuple[int, int]]) -> PageAnnot
     )
 
 
-def resolve_moves(page: PageAnnotation, radius: float) -> tuple[PageAnnotation, int]:
+def resolve_moves(page: PageAnnotation, radius: float, adds_mask: np.ndarray | None = None) -> tuple[PageAnnotation, int]:
     """Pair deleted raw peaks with added nodes closer than ``radius`` (greedy,
     nearest first, one-to-one) and treat each pair as one kept detection at the
-    raw peak. Returns a new page (the input is not modified) and the pair count."""
-    pairs = _move_pairs(page, radius)
+    raw peak. Returns a new page (the input is not modified) and the pair count.
+    ``adds_mask`` restricts the added nodes that may pair (``box_mode``: unboxed only)."""
+    pairs = _move_pairs(page, radius, adds_mask)
     return (_keep_pairs(page, pairs), len(pairs)) if pairs else (page, 0)
 
 
@@ -283,6 +334,17 @@ def build_page_target(
         raise ValueError(f"unknown cover_mode {cfg.cover_mode!r}")
     if cfg.cover_mode and image is None:
         raise ValueError("cover_mode needs the page image")
+    if cfg.box_mode not in ("", "replace"):
+        raise ValueError(f"unknown box_mode {cfg.box_mode!r}")
+    if cfg.kept_mode not in ("", "box"):
+        raise ValueError(f"unknown kept_mode {cfg.kept_mode!r}")
+    if cfg.kept_mode and cfg.box_mode != "replace":
+        raise ValueError("kept_mode needs box_mode='replace'")
+    if cfg.box_deleted not in ("residual", "ignore"):
+        raise ValueError(f"unknown box_deleted {cfg.box_deleted!r}")
+    if cfg.box_deleted != "residual" and cfg.box_mode != "replace":
+        raise ValueError("box_deleted needs box_mode='replace'")
+    box_auth = cfg.box_mode == "replace"
     shape = teacher.shape
     teacher = np.clip(teacher.astype(np.float32), 0.0, 1.0)
     target = teacher.copy()
@@ -291,7 +353,9 @@ def build_page_target(
     ignored_raw = np.zeros(len(page.raw_xy), dtype=bool)  # box_moves: re-centred peaks, not trained on
     force_paste: set[int] = set()
     if cfg.move_radius_frac > 0:
-        if cfg.box_moves:
+        if box_auth:  # only clicked (unboxed) additions can be moves
+            page, counts["moved"] = resolve_moves(page, cfg.move_radius_frac * page.min_distance, ~_boxed_nodes(page))
+        elif cfg.box_moves:
             page, move_counts, ignored_raw, force_paste = resolve_box_moves(
                 page, cfg.move_radius_frac * page.min_distance, teacher
             )
@@ -351,10 +415,44 @@ def build_page_target(
         covs = np.stack([kept_cov[r] for r in raws])
         return np.median(covs, axis=0), float(np.median(raw_peak[raws]))
 
+    # box_mode "replace": the drawn boxes of added nodes, rendered after every other edit.
+    boxed_added = np.flatnonzero(page.node_added & _boxed_nodes(page)) if box_auth else np.zeros(0, int)  # gold: always
+    box_rects = {int(a): _box_rect_mask(shape, page.node_box[a]) for a in boxed_added}
+    box_union = np.zeros(shape, dtype=bool)
+    for rect in box_rects.values():
+        box_union |= rect
+
     # --- Deletions -------------------------------------------------------
     negative = np.zeros(shape, dtype=bool)  # suppressed basins and merge unions (cover never raises them)
     merge_groups: dict[int, list[int]] = {}
+    reboxed = {int(d) for d in np.flatnonzero(page.raw_deleted) if box_auth and box_union[raw_rows[d], raw_cols[d]]}
+    if box_auth and cfg.box_deleted == "ignore" and cfg.move_radius_frac > 0:
+        # a move onto a drawn box: the deleted peak just outside the box counts as re-boxed too
+        reboxed |= {d for d, _ in _move_pairs(page, cfg.move_radius_frac * page.min_distance, _boxed_nodes(page))}
     for d in np.flatnonzero(page.raw_deleted):
+        if int(d) in reboxed and cfg.box_deleted == "ignore":
+            counts["box_redetected"] = counts.get("box_redetected", 0) + 1
+            counts["box_deleted_ignored"] = counts.get("box_deleted_ignored", 0) + 1
+            continue  # the user's rule: only the box trains
+        if box_auth and box_union[raw_rows[d], raw_cols[d]]:
+            # The box re-detects this character. The rest of the deleted peak's basin (outside every
+            # box, nearer to this peak than to any corrected node) is a negative, so no residual lobe
+            # of the old detection survives as a peak; ink nearer to another node is left alone.
+            region = (basins == d + 1) & ~box_union
+            rr, cc = np.nonzero(region)
+            if len(rr):
+                from scipy.spatial import cKDTree
+
+                seeds = np.concatenate([page.raw_xy[d : d + 1], page.nodes_xy], axis=0)
+                own = cKDTree(seeds).query(np.column_stack([cc, rr]).astype(float))[1] == 0
+                region = np.zeros(shape, dtype=bool)
+                region[rr[own], cc[own]] = True
+            target[region] = 0.0
+            edit |= region
+            negative |= region
+            counts["suppressed"] += 1
+            counts["box_redetected"] = counts.get("box_redetected", 0) + 1
+            continue
         partner = -1
         if raw_blob[d] > 0:
             same_blob = [k for k in kept_raw if raw_blob[k] == raw_blob[d]]
@@ -391,6 +489,8 @@ def build_page_target(
 
     # --- Additions -------------------------------------------------------
     added = np.flatnonzero(page.node_added) if cfg.use_additions else np.zeros(0, dtype=int)
+    if len(boxed_added):
+        added = np.array([a for a in added if int(a) not in box_rects], dtype=int)  # boxes: rendered below
     split_groups: dict[int, list[int]] = {}
     pasted = []
     if len(added):
@@ -458,6 +558,66 @@ def build_page_target(
         target[ys, xs] = np.maximum(target[ys, xs], g)
         edit[ys, xs] |= g > cfg.basin_floor
         counts["pasted"] += 1
+
+    def paste_layers(layer: np.ndarray, replace: np.ndarray) -> None:
+        """Inside ``replace`` the target IS ``layer``; elsewhere ``layer`` only raises it."""
+        target[replace] = layer[replace]
+        tails = ~replace & (layer > 0)
+        target[tails] = np.maximum(target[tails], layer[tails])
+
+    if cfg.kept_mode == "box" and len(boxed_added):
+        # Kept detections on a line with drawn boxes: one box-shaped Gaussian each (virtual box =
+        # the line's median drawn box, centred on the kept node; real boxes win inside their own).
+        sizes: dict[int, list] = {}
+        for a in boxed_added:
+            x0, y0, x1, y1 = page.node_box[a]
+            sizes.setdefault(int(page.node_line[a]), []).append((x1 - x0, y1 - y0))
+        layer = np.zeros(shape, np.float32)
+        replace = np.zeros(shape, dtype=bool)
+        for r in kept_raw:
+            node = int(page.raw_to_node[r])
+            line = int(page.node_line[node]) if node >= 0 else None
+            if line not in sizes:
+                continue
+            w, h = np.median(np.asarray(sizes[line], dtype=float), axis=0)
+            x, y = page.raw_xy[r]
+            sx = max(cfg.min_sigma_px, w / cfg.box_sigma_divisor)
+            sy = max(cfg.min_sigma_px, h / cfg.box_sigma_divisor)
+            ys, xs, g = _render_gaussian(shape, page.raw_xy[r], np.diag([sx * sx, sy * sy]), float(raw_peak[r]),
+                                         cfg.gaussian_truncate)
+            if g.size:
+                layer[ys, xs] = np.maximum(layer[ys, xs], g)
+                edit[ys, xs] |= g > cfg.basin_floor
+            rect = _box_rect_mask(shape, np.array([x - w / 2, y - h / 2, x + w / 2, y + h / 2])) & ~box_union
+            replace |= rect
+            edit |= rect
+            counts["kept_boxed"] = counts.get("kept_boxed", 0) + 1
+        paste_layers(layer, replace)
+
+    if len(boxed_added):
+        # box_mode "replace": a drawn box is a gold label. Inside it the target IS the box
+        # Gaussian (the max over overlapping boxes), whatever was there; the box is never capped,
+        # and a kept peak sharing the box centre's peak window from outside the box is outranked.
+        layer = np.zeros(shape, np.float32)
+        replace = np.zeros(shape, dtype=bool)
+        for a in boxed_added:
+            _, peak = line_reference(int(page.node_line[a]))
+            rivals = [float(raw_peak[r]) for r in kept_raw
+                      if max(abs(page.raw_xy[r][0] - page.nodes_xy[a][0]), abs(page.raw_xy[r][1] - page.nodes_xy[a][1]))
+                      < half_window and not box_rects[int(a)][raw_rows[r], raw_cols[r]]]
+            if rivals and max(rivals) >= peak:
+                peak = min(1.0, max(rivals) + 0.02)
+                counts["box_window_conflicts"] = counts.get("box_window_conflicts", 0) + 1
+            winners.append((page.nodes_xy[a], peak))
+            ys, xs, g = _render_gaussian(shape, page.nodes_xy[a], drawn_box_cov(a), peak, cfg.gaussian_truncate)
+            if g.size:
+                layer[ys, xs] = np.maximum(layer[ys, xs], g)
+                edit[ys, xs] |= g > cfg.basin_floor
+            replace |= box_rects[int(a)]
+            edit |= box_rects[int(a)]
+            counts["pasted"] += 1
+            counts["box_replaced"] = counts.get("box_replaced", 0) + 1
+        paste_layers(layer, replace)
 
     keep = np.isin(basins, kept_raw + 1) & (teacher > cfg.keep_floor) & ~edit if len(kept_raw) else np.zeros(shape, bool)
     if not cfg.cover_mode:

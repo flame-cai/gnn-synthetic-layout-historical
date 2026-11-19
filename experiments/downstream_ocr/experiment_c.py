@@ -131,13 +131,17 @@ class Recipes:
     gnn_config: str = str(CANONICAL_GNN_CONFIG)
     ocr: str = OCR_RECIPE
     crop_overrides: tuple = ()
+    # CRAFT peak window (``min_distance``, heatmap px) for every detection of the fold (CRAFT_0
+    # and CRAFT_k) and for the training pages' target rules; 0 = the manuscript's own setting
+    # (Experiment D follow-up, 2026-11-19; the user asked to revisit the 20 px window).
+    min_distance: int = 0
 
     @classmethod
-    def build(cls, *, craft=None, gnn_config=None, ocr=None, crop_overrides=None) -> "Recipes":
+    def build(cls, *, craft=None, gnn_config=None, ocr=None, crop_overrides=None, min_distance=None) -> "Recipes":
         crop = tuple(sorted((str(k), json.dumps(v, sort_keys=True)) for k, v in dict(crop_overrides or {}).items()))
         return cls(craft=craft or CRAFT_RECIPE,
                    gnn_config=str(Path(gnn_config).resolve()) if gnn_config else str(CANONICAL_GNN_CONFIG),
-                   ocr=ocr or OCR_RECIPE, crop_overrides=crop)
+                   ocr=ocr or OCR_RECIPE, crop_overrides=crop, min_distance=int(min_distance or 0))
 
     @property
     def gnn_config_path(self) -> Path:
@@ -157,7 +161,8 @@ class Recipes:
         return {"craft": self.craft, "craft_config": dataclasses.asdict(recipe_config(self.craft)),
                 "craft_fusion": fusion_config(self.craft).to_dict(),
                 "gnn_config_sha256": gnn_config_sha256(self.gnn_config_path), "ocr": self.ocr,
-                "crop_overrides": self.crop_dict()}
+                "crop_overrides": self.crop_dict(),
+                **({"min_distance": self.min_distance} if self.min_distance else {})}
 
     def is_default(self) -> bool:
         return self.identity() == DEFAULT_RECIPES.identity()
@@ -545,7 +550,8 @@ def craft_training_plan(edit_counts: list[int]) -> list[list[int] | None]:
 
 
 def run_incremental_craft_ladder(*, paths: ManuscriptPaths, fold: Fold, depth: int, seed: int, out_dir: Path,
-                                 device, smoke: bool = False, craft_recipe: str = CRAFT_RECIPE) -> dict[int, dict]:
+                                 device, smoke: bool = False, craft_recipe: str = CRAFT_RECIPE,
+                                 min_distance_override: int = 0) -> dict[int, dict]:
     """CRAFT_0 (the base detector) and CRAFT_1..CRAFT_depth, each continuing the previous
     one, with their anchored detections of every test page and of training pages 1..k
     (all training pages for CRAFT_0) in ``step_<k>/``. One base pass per page serves
@@ -568,7 +574,7 @@ def run_incremental_craft_ladder(*, paths: ManuscriptPaths, fold: Fold, depth: i
     fusion = fusion_config(craft_recipe)
     if not fusion.enabled:
         raise AssertionError(f"{craft_recipe} is expected to detect anchored")
-    min_distance = manuscript_min_distance(paths.root)
+    min_distance = int(min_distance_override) or manuscript_min_distance(paths.root)
     image_dir = paths.root / "images_resized"
     base = load_craft(None, device)
     train_ids = tuple(fold.train_page_ids[:depth])
@@ -577,7 +583,9 @@ def run_incremental_craft_ladder(*, paths: ManuscriptPaths, fold: Fold, depth: i
     for page_id in all_ids:
         score, _, _, dims_text = compute_page_artifacts(base, image_dir / f"{page_id}.jpg", min_distance, device)
         base_cache[page_id] = (score, dims_text)
-    pages = [load_page(paths.root, page_id) for page_id in train_ids]
+    # The target rules' window follows the override (the raw nodes stay the stored ones the
+    # human corrected).
+    pages = [dataclasses.replace(load_page(paths.root, page_id), min_distance=min_distance) for page_id in train_ids]
     edit_counts = [int(p.n_added + p.n_deleted) for p in pages]  # the GUI's node_edit_count
     plan = craft_training_plan(edit_counts)
     # Edit targets come from the detection each page was corrected against: the base one.
@@ -591,6 +599,10 @@ def run_incremental_craft_ladder(*, paths: ManuscriptPaths, fold: Fold, depth: i
                 "stored_vs_fresh": stored_vs_fresh(paths, step0, all_ids)}
     _write_json(step0 / "craft_manifest.json", steps[0])
     previous, model = None, None  # the current CRAFT_k checkpoint and editor (None: the base detector)
+    from craft_finetuning.fusion import gated
+    from craft_finetuning.targets import pages_have_boxes
+
+    trained_with_boxes = False  # the lineage's box gate (fusion.gated): any drawn box in a page trained so far
     for k in range(1, depth + 1):
         step_dir = out_dir / f"step_{k:02d}"
         shutil.rmtree(step_dir, ignore_errors=True)
@@ -599,6 +611,7 @@ def run_incremental_craft_ladder(*, paths: ManuscriptPaths, fold: Fold, depth: i
         positions = plan[k - 1]
         report = None
         if positions is not None:
+            trained_with_boxes = trained_with_boxes or pages_have_boxes([pages[i] for i in positions])
             state, report, new_model = finetune(
                 [pages[i] for i in positions], cfg, device, init_checkpoint=previous, teacher_checkpoint=previous,
                 detection_maps=maps, log=None,
@@ -609,8 +622,9 @@ def run_incremental_craft_ladder(*, paths: ManuscriptPaths, fold: Fold, depth: i
             model, previous = new_model, str(checkpoint)
             report.pop("history", None)
         detect_ids = list(fold.test_page_ids) + list(train_ids[:k])
-        written = write_anchored_detections(base_cache=base_cache, editor_model=model, fusion=fusion, page_ids=detect_ids,
-                                            step_dir=step_dir, min_distance=min_distance, device=device, image_dir=image_dir)
+        written = write_anchored_detections(base_cache=base_cache, editor_model=model, fusion=gated(fusion, trained_with_boxes),
+                                            page_ids=detect_ids, step_dir=step_dir, min_distance=min_distance, device=device,
+                                            image_dir=image_dir)
         if getattr(device, "type", str(device)) == "cuda":
             torch.cuda.empty_cache()
         steps[k] = {
@@ -1091,7 +1105,7 @@ def run_fold(*, paths: ManuscriptPaths, fold: Fold, seed: int, fold_dir: Path, d
     # 1. CRAFT_k and its detections
     craft = timed("craft_ladder", lambda: run_incremental_craft_ladder(
         paths=paths, fold=fold, depth=depth, seed=settings["craft_seed"], out_dir=fold_dir / "craft", device=device, smoke=smoke,
-        craft_recipe=recipes.craft))
+        craft_recipe=recipes.craft, min_distance_override=recipes.min_distance))
     craft_dir = {k: Path(v["step_dir"]) for k, v in craft.items()}  # 0: the base detector (CRAFT off)
     checks["craft_fusion"] = {k: [{"page_id": w["page_id"], "nodes": w["nodes"], **w["fusion"]} for w in v["written"]]
                               for k, v in craft.items()}
@@ -1338,7 +1352,8 @@ def root_recipes_guard(output_root: Path, recipes: Recipes, smoke: bool) -> None
 
 def recipes_from_args(args) -> Recipes:
     recipes = Recipes.build(craft=args.craft_recipe, gnn_config=args.gnn_config, ocr=args.ocr_recipe,
-                            crop_overrides=load_crop_overrides(args.crop_overrides))
+                            crop_overrides=load_crop_overrides(args.crop_overrides),
+                            min_distance=getattr(args, "min_distance", None))
     validate_recipes(recipes)
     return recipes
 
@@ -1365,6 +1380,8 @@ def main(argv=None) -> None:
     parser.add_argument("--crop-overrides", help="JSON object or a JSON file: production line-segmentation strategy "
                                                  "config keys applied on top of each manuscript's line_segmentation_args "
                                                  "(default: none)")
+    parser.add_argument("--min-distance", type=int, help="CRAFT peak window for every detection and the target rules "
+                                                         "(default: the manuscript's processing_settings.json)")
     args = parser.parse_args(argv)
     recipes = recipes_from_args(args)
     if args.coupling_2x2 and args.design not in (None, "coupling_2x2"):

@@ -413,6 +413,14 @@
                 :height="scaleY(boxDragPreview[3] - boxDragPreview[1])"
               />
 
+              <text
+                v-if="layoutModeActive && pointAddHint && !boxDragPreview"
+                class="point-add-hint"
+                role="status"
+                :x="pointAddHint.x + 12"
+                :y="pointAddHint.y - 12"
+              >Drag a box around the character to add a point</text>
+
               <g
                 v-if="showReadingDirectionOverlay"
                 class="reading-direction-overlay"
@@ -664,7 +672,6 @@
               </div>
               <div class="card-text">
                 <h4>Points</h4>
-                <p><span class="key-badge">L-Click</span> Add point</p>
                 <p><span class="key-badge">L-Drag</span> Box a character to add its point</p>
                 <p><span class="key-badge">R-Click</span> Delete point</p>
               </div>
@@ -3199,15 +3206,22 @@ const pushNodeModification = (type, undo) => {
 
 const sameNode = (a, b) => toRaw(a) === toRaw(b)
 
-const addNode = (clientX, clientY) => {
-    if (!svgOverlayRef.value) return;
-    const rect = svgOverlayRef.value.getBoundingClientRect();
-    const x = (clientX - rect.left) / scaleFactor;
-    const y = (clientY - rect.top) / scaleFactor;
-    const node = { x: x, y: y, s: 0 };
-    workingGraph.nodes.push(node);
-    pushNodeModification('node_add', { node });
-    recordInstantLayoutEffortEdit('left_click_add_node')
+// A plain click no longer adds a point (deprecated 2026-11-19): every added point must come
+// with a box drawn around its character (`addNodeWithBox`), because the box is the character's
+// exact extent for CRAFT fine-tuning. A click on the page background shows this hint instead.
+const POINT_ADD_HINT_MS = 2200
+const pointAddHint = ref(null)
+let pointAddHintTimeoutId = null
+
+const showPointAddHint = (clientX, clientY) => {
+    if (!svgOverlayRef.value) return
+    const rect = svgOverlayRef.value.getBoundingClientRect()
+    pointAddHint.value = { x: clientX - rect.left, y: clientY - rect.top }
+    if (pointAddHintTimeoutId !== null) window.clearTimeout(pointAddHintTimeoutId)
+    pointAddHintTimeoutId = window.setTimeout(() => {
+        pointAddHint.value = null
+        pointAddHintTimeoutId = null
+    }, POINT_ADD_HINT_MS)
 }
 
 // Remove a node with its edges, its textline label and its place in reading-direction
@@ -4146,7 +4160,7 @@ const onBackgroundClick = (event) => {
     if (isOKeyPressed.value) return
     
     if (layoutModeActive.value && !isAKeyPressed.value && !isDKeyPressed.value && !isEKeyPressed.value && !isOKeyPressed.value) {
-        addNode(event.clientX, event.clientY);
+        showPointAddHint(event.clientX, event.clientY);
         return;
     }
     
@@ -4937,6 +4951,10 @@ onBeforeUnmount(() => {
   window.removeEventListener('keyup', handleGlobalKeyUp)
   window.removeEventListener('blur', handleWindowBlur)
   cancelBoxDrag()
+  if (pointAddHintTimeoutId !== null) {
+    window.clearTimeout(pointAddHintTimeoutId)
+    pointAddHintTimeoutId = null
+  }
   if(autoSaveInterval.value) clearInterval(autoSaveInterval.value);
   if (readerSwitchNoticeTimeoutId !== null) {
     window.clearTimeout(readerSwitchNoticeTimeoutId)
@@ -5552,6 +5570,15 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   stroke: #ff9500;
   stroke-width: 1.5;
   stroke-dasharray: 5 4;
+}
+.point-add-hint {
+  pointer-events: none;
+  font-size: 13px;
+  font-weight: 600;
+  fill: #ffffff;
+  stroke: rgba(0, 0, 0, 0.85);
+  stroke-width: 3px;
+  paint-order: stroke;
 }
 .reading-direction-arrow {
   pointer-events: none;

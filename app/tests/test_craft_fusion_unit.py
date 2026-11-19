@@ -386,13 +386,22 @@ class MovesTests(unittest.TestCase):
 
 
 class RecipeTests(unittest.TestCase):
-    def test_runtime_recipe_is_craft_recipe_3_with_anchored_detection(self):
-        # user decisions: craft_recipe_2 from 2026-11-14, craft_recipe_3 since 2026-11-18
-        self.assertEqual(recipes.RUNTIME_CRAFT_RECIPE, "craft_recipe_3")
-        self.assertTrue(recipes.fusion_config(recipes.RUNTIME_CRAFT_RECIPE).enabled)
-        # craft_recipe_1 checkpoints still replace the base detector, as before
+    def test_runtime_recipe_is_craft_recipe_4_which_detects_alone(self):
+        # user decisions: craft_recipe_2 from 2026-11-14, craft_recipe_3 from 2026-11-18, craft_recipe_4
+        # since 2026-11-19 (gold boxes; once fine-tuned, the checkpoint detects each new page alone)
+        self.assertEqual(recipes.RUNTIME_CRAFT_RECIPE, "craft_recipe_4")
+        self.assertFalse(recipes.fusion_config(recipes.RUNTIME_CRAFT_RECIPE).enabled)
+        self.assertEqual(recipes.fusion_config("craft_recipe_4"), FusionConfig())
+        # earlier recipes keep their own detection: craft_recipe_3 anchored, craft_recipe_1 alone
+        self.assertTrue(recipes.fusion_config("craft_recipe_3").enabled)
         self.assertFalse(recipes.fusion_config("craft_recipe_1").enabled)
         self.assertEqual(recipes.fusion_config("craft_recipe_1"), FusionConfig())
+
+    def test_craft_recipe_4_is_craft_recipe_3_with_gold_boxes(self):
+        r3, r4 = dataclasses.asdict(recipes.recipe_config("craft_recipe_3")), dataclasses.asdict(recipes.recipe_config("craft_recipe_4"))
+        self.assertEqual((r4["target"].pop("box_mode"), r4["target"].pop("box_deleted")), ("replace", "ignore"))
+        r3["target"].pop("box_mode"), r3["target"].pop("box_deleted")
+        self.assertEqual(r3, r4)  # otherwise exactly craft_recipe_3's training
 
     def test_craft_recipe_2_is_craft_recipe_1_plus_moves_with_anchored_detection(self):
         self.assertIn("craft_recipe_2", recipes.CRAFT_RECIPE_REVISIONS)
@@ -460,7 +469,8 @@ class BoxMovesTests(unittest.TestCase):
             self.assertEqual(out.counts["moved"], 1)
             self.assertFalse(out.edit_mask.any())
 
-    def test_box_moves_is_only_in_craft_recipe_3_the_runtime_recipe(self):
+    def test_box_moves_is_only_in_craft_recipe_3(self):
+        # (craft_recipe_4 inherits the flag, where box_mode "replace" supersedes it)
         self.assertFalse(TargetConfig().box_moves)
         for name in ("craft_recipe_2", "expc_craft_rot"):
             self.assertFalse(recipes.recipe_config(name).target.box_moves, name)

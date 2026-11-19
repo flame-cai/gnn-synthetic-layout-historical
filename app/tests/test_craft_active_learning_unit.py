@@ -173,11 +173,13 @@ class CraftSaveHookTests(_Base):
     def test_a_box_drawn_on_missed_ink_next_to_a_deleted_node_trains(self):
         orchestrator = _StubOrchestrator()
         self.enable(orchestrator)
-        # the same pair, but the user boxes ink 7 px below, where the base score is 0
+        # the same pair, but the user boxes ink 7 px below, where the base score is 0. The runtime
+        # recipe (craft_recipe_4, 2026-11-19) treats the box as a gold label and the re-boxed deleted
+        # node as contributing nothing: one edit, and training is queued.
         nodes = self.corrected_page("p1", delete_raw=(0,), add_nodes=((40.0, 47.0),),
                                     boxes={"3": [36.0, 43.0, 44.0, 51.0]})
         result = self.save("p1", nodes, orchestrator)
-        self.assertEqual(result["revision"]["effective_edit_count"], 2)  # a negative and a positive
+        self.assertEqual(result["revision"]["effective_edit_count"], 1)  # the box
         self.assertTrue(result["entered_active_learning"])
         self.assertEqual(len(orchestrator.jobs), 1)
 
