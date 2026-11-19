@@ -624,7 +624,8 @@ The checked-in role config currently stores:
 
 - research benchmark: `local_polygons_stable_unwrap_v1`
 - research proposed: `null`
-- production app: `local_polygons_stable_unwrap_v1`
+- production app: `local_polygons_stable_unwrap_v2` (2026-11-18: v1's code with ink
+  completion and baseline-topology repairs; see `PRODUCTION.md`)
 
 `get_strategy_role_config()` validates the config on read.
 
@@ -650,6 +651,7 @@ Registered text-line strategies include:
 - `legacy_axis_bound_v1`
 - `local_polygons_v1`
 - `local_polygons_stable_unwrap_v1`
+- `local_polygons_stable_unwrap_v2`
 - `local_tangent_band_v1`
 - `local_polygons_hstraight_smooth_unwrap_v1`
 
@@ -658,6 +660,7 @@ Currently role-independent strategies:
 - `legacy_axis_bound_v1`
 - `local_polygons_v1`
 - `local_polygons_stable_unwrap_v1`
+- `local_polygons_stable_unwrap_v2`
 
 Currently registered but rejected for benchmark/proposed/production role pins:
 
@@ -666,7 +669,8 @@ Currently registered but rejected for benchmark/proposed/production role pins:
 
 `local_polygons_stable_unwrap_v1` owns stable local-polygon unwrap behavior,
 baseline endpoint anchors, and ambiguous joined-heatmap component splitting. It
-is the current research benchmark and current production app strategy.
+is the current research benchmark; the production app runs the same code as
+`local_polygons_stable_unwrap_v2` with four adopted keys in its runtime config.
 
 Its stable unwrap crop path is intentionally more specific than "use local
 polygons." The strategy requests `crop_model="local_polygon_stable_unwrap"` in

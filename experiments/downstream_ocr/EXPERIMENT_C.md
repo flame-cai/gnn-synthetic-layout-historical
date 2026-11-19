@@ -2,7 +2,8 @@
 
 **Status (2026-11-16).** Revision 2 is finished (75/75 folds) and is the **incumbent baseline**
 for recipe iterations: CRAFT `craft_recipe_2`, the canonical GNN recipe, OCR
-`improved_recipe_6` and production cropping (`app/tests/logs/expC_r2/`). Experiment C is to
+`improved_recipe_6` and production cropping, `local_polygons_stable_unwrap_v1`, which the
+harness keeps (`app/tests/logs/expC_r2/`). Experiment C is to
 become the verifier of the LLM + verifier harness (`RESEARCH_HARNESS.md`).
 The [autonomous recipe search](#autonomous-recipe-search) runs rounds of candidates on its
 own. It picks winners by fixed rules, combines them, and its tools are built.
@@ -91,7 +92,9 @@ reruns alone move pooled CGO by up to about 0.001.
 
 | Tool | What it does |
 | --- | --- |
-| **Recipe switches** (`experiment_c.py`) | `--craft-recipe NAME` (a `craft_finetuning.recipes` name; it must detect anchored), `--gnn-config YAML` (shaped like `configs/gnn_finetuning_no_deleted_nodes.yaml`, with relative paths resolved against the repository; deleted-node supervision must stay off), `--ocr-recipe NAME` (an `OCR_RECIPE_REVISIONS` name), and `--crop-overrides JSON-or-file` (keys of the production line-segmentation strategy's runtime config, such as `BINARIZE_THRESHOLD`, `final_mask_normal_pad_px` or `minimum_half_width_px`; unknown keys are refused). The overrides apply wherever the harness cuts lines: training crops and the predicted, perfect-GNN and human layouts. Every switch left out is revision 2. Each fold's `manifest.json` records `recipes`, with the content hash of the GNN config. A root holds one recipe set (`_recipes.json`): `expC_r2` and the fixed roots take only the defaults |
+| **Recipe switches** (`experiment_c.py`) | `--craft-recipe NAME` (a `craft_finetuning.recipes` name; it must detect anchored), `--gnn-config YAML` (shaped like `configs/gnn_finetuning_no_deleted_nodes.yaml`, with relative paths resolved against the repository; deleted-node supervision must stay off), `--ocr-recipe NAME` (an `OCR_RECIPE_REVISIONS` name), and `--crop-overrides JSON-or-file` (keys of the harness's line-segmentation strategy's runtime config, pinned to
+`local_polygons_stable_unwrap_v1` by `runners.HARNESS_TEXT_LINE_STRATEGY` while the app runs v2
+since 2026-11-18, and its research opt-in keys, such as `BINARIZE_THRESHOLD`, `final_mask_normal_pad_px` or `minimum_half_width_px`; unknown keys are refused). The overrides apply wherever the harness cuts lines: training crops and the predicted, perfect-GNN and human layouts. Every switch left out is revision 2. Each fold's `manifest.json` records `recipes`, with the content hash of the GNN config. A root holds one recipe set (`_recipes.json`): `expC_r2` and the fixed roots take only the defaults |
 | **Comparison** (`scripts/expc_compare.py <candidate root> <incumbent root> [--seeds 1111]`) | Pairs the two roots slot by slot (manuscript, fold, page, seed). It writes, under `<candidate>/_compare_vs_<incumbent>[_s1111]/`: `report.md`; `compare.json` with the verdicts (`screen_pass`, `winner`, `best_winner_score`, `compounding_spotted` per manuscript, `compounding_carrier`, the controls' largest untuned Δ); `decision.csv` (table a); `compounding.csv` (table c for both roots and its change); `delta_cells.csv` (every cell's Δ, where the controls are read). It takes 5 s. It was checked on `expC_r2` against itself: every Δ is 0, and C − A matches the aggregate exactly |
 | **Search contrasts** (`expc_aggregate.py`, full design only) | G − none, O − none, GO − G and human O − human none (each against the same-depth untuned cell) |
 | **Checks** (`expc_checks.py`) | Prints a candidate's recipes. When the crop overrides differ between the two roots, it does not flag untuned differences |
@@ -909,6 +912,13 @@ nothing able to finish in the last hour).**
     `trace_component_with_backtracking`.
   - Before adoption: the held-out check (open decision 2) and the 24-page re-check, both
     needing the go-ahead.
+  - **Adopted on 2026-11-18 (user go-ahead), without those two checks.** The crop keys are
+    the app's strategy `local_polygons_stable_unwrap_v2`, with the repairs carried per line to
+    every crop; the rotation recipe is `craft_recipe_3`, plus a box-aware move rule that
+    awaits box-annotated data (`PRODUCTION.md`). This harness stays on v1 and
+    `craft_recipe_2` (`runners.HARNESS_TEXT_LINE_STRATEGY`, `CRAFT_RECIPE`): revision 2 and
+    every result above reproduce, and a candidate on top of `rot_topo` passes its keys as
+    before.
 - **Next steps the search did not reach:**
   - confirm `rot_topoclip`;
   - a clip with tighter ownership (it costs moderate);

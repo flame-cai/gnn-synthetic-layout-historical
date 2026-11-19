@@ -161,6 +161,14 @@ def _initial_payload(manuscript_root: Path) -> dict:
     }
 
 
+def training_edit_count(revision: dict) -> int:
+    """Node edits a revision brings to CRAFT training: the edits its targets keep under the runtime
+    recipe (moves resolved; ``effective_edit_count``, recorded since 2026-11-18), else the raw count
+    of added plus deleted nodes for revisions recorded before."""
+    value = revision.get("effective_edit_count")
+    return int(value if value is not None else (revision.get("node_edit_count") or 0))
+
+
 class ManuscriptCraftRegistry:
     def __init__(self, manuscript_root: str | Path, data: dict):
         self.manuscript_root = Path(manuscript_root)
@@ -357,7 +365,7 @@ class ManuscriptCraftRegistry:
             latest = self.latest_usable_revision(page_id)
             if latest is None:
                 continue
-            if int(latest.get("node_edit_count") or 0) < 1:
+            if training_edit_count(latest) < 1:
                 continue
             selected.append(copy.deepcopy(latest))
         selected.sort(key=lambda revision: str(revision.get("created_at") or ""), reverse=True)

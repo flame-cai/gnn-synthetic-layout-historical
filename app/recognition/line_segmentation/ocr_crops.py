@@ -175,6 +175,10 @@ def crop_line_record_for_ocr(
                 for key in ("local_s_min", "local_s_max", "local_n_min", "local_n_max"):
                     if key in line_metadata:
                         unwrap_config.setdefault(key, line_metadata[key])
+                # The baseline-topology repairs the strategy applied to this line (v2): the unwrap
+                # must walk the same repaired baseline the polygon and stations were built on.
+                for key, value in dict(line_metadata.get("baseline_topology_repairs") or {}).items():
+                    unwrap_config.setdefault(key, value)
             reading_annotation = line_metadata.get("reading_direction_annotation")
             if isinstance(reading_annotation, dict):
                 if reading_annotation.get("reading_direction") is not None:

@@ -1,3 +1,18 @@
+keep in mind that later on we might implement a strategy which does old pages re-cut, an OCR retrain from the base on all re-cut pages. 
+
+PAGE 1 (0 - CGO)
+Very bad CRAFT - manually added nodes
+GNN - manually added edges
+OCR model - bad text-line images due to bad CRAFT (and it's trained on it) 
+
+PAGE 2 (1 - CGO)
+PAGE 3 (2 - CGO)
+
+Right now, In the production app in this repo, I assume that if CRAFT misses a character we add nodes in the layout mode GNN. Then while cropping the text-line to form text-line image and transcription pairs, we use heuristics to do the cropping? I want to know exactly what heursitics are we using in such cases? And regarding this, here is the idea I have in mind:
+Now, instead of adding a point node, the user can draw a box around the missed character (and the centroid of the box becomes the node). A gaussian is drawn using the box as the CRAFT strong supervision label? if the user just adds a point node, a gaussian is drawn around that point using statistical hueristics as the label for strong supervision of CRAFT. In any case we do have a gaussian. So I was wondering if we can use this CRAFT label gaussian to do the downstream text-line image cropping? will this make things better than what heuristics we do at the moment (if we do them at the moment?)? 
+
+so the production app right now is closer to experiment A, with no re-cut and re-sync
+
 TOOL IMPROVEMENTS NOTES
 - Gemini prompt - don't add spaces!
 - Workflow

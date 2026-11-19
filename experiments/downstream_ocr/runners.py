@@ -319,7 +319,6 @@ def _prepare_gt_layout_pages(
         load_reading_direction_annotations_by_line_id,
     )
     from recognition.line_segmentation.runtime_config import get_strategy_runtime_config
-    from recognition.line_segmentation.strategy_config import get_production_strategy_name
     from recognition.pagexml_line_dataset import prepare_page_line_dataset
 
     if paths.heatmaps_dir is None or not paths.heatmaps_dir.exists():
@@ -327,7 +326,7 @@ def _prepare_gt_layout_pages(
             f"Production-style baseline-to-Coords preparation requires heatmaps: {paths.heatmaps_dir}"
         )
 
-    strategy_name = get_production_strategy_name()
+    strategy_name = HARNESS_TEXT_LINE_STRATEGY
     manuscript_overrides = _load_manuscript_line_segmentation_args(paths.root)
     prepared = {}
     for page_id in page_ids:
@@ -403,6 +402,13 @@ def _copy_raw_manuscript_for_auto_layout(paths: ManuscriptPaths, target_root: Pa
     if settings_path.exists():
         shutil.copy2(settings_path, target_root / settings_path.name)
     return target_root
+
+
+# The text-line strategy every cut in these experiments uses: pinned to the one their frozen results
+# (October 2026 run, Experiment C revision 2 and the recipe search) were produced with, so adopting a
+# new production strategy in the app (local_polygons_stable_unwrap_v2, 2026-11-18) changes no
+# experiment's baseline. A candidate tests a crop change with --crop-overrides on top of it.
+HARNESS_TEXT_LINE_STRATEGY = "local_polygons_stable_unwrap_v1"
 
 
 # Research-only crop / unwrap overrides (Experiment C recipe search, --crop-overrides): keys of
@@ -540,6 +546,7 @@ def _prepare_annotation_tool_predicted_layout_pages(
             nodes=graph.get("nodes", []),
             text_content={},
             reading_direction_annotations=[],
+            strategy_name=HARNESS_TEXT_LINE_STRATEGY,
         )
 
     prepared_pages = {}

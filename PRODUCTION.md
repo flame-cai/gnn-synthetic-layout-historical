@@ -23,15 +23,21 @@ The app supports manuscript digitization with human correction in the loop:
   the local OCR model, the layout GNN, and (for manuscripts uploaded with
   just-in-time character detection) the CRAFT character detector
 
-Production fine-tuning recipes (2026-11-14):
+Production fine-tuning recipes (2026-11-18):
 
 | Model | Recipe | Defined in | Override |
 | --- | --- | --- | --- |
 | OCR | `improved_recipe_6` | `OCR_RECIPE_REVISIONS` | `OCR_RUNTIME_RECIPE_REVISION` |
 | Layout GNN | `gnn_active_learning.yaml` | `app/pretrained_gnn/` | — |
-| CRAFT | `craft_recipe_2` | `src/craft_finetuning/recipes.py` | `CRAFT_RUNTIME_RECIPE_REVISION` |
+| CRAFT | `craft_recipe_3` | `src/craft_finetuning/recipes.py` | `CRAFT_RUNTIME_RECIPE_REVISION` |
 
-`craft_recipe_2` (since 2026-11-14, user decision; `craft_recipe_1` before) is
+`craft_recipe_3` (since 2026-11-18, user decision) is `craft_recipe_2` plus the
+rotation-equivariant training of the Experiment C recipe search and box-aware moves
+(see "`craft_recipe_3`" under "CRAFT Active-Learning Runtime"). The same adoption
+moved the GUI's crops to `local_polygons_stable_unwrap_v2` ("Production Text-Line
+Strategy").
+
+`craft_recipe_2` (2026-11-14 to 2026-11-18, user decision; `craft_recipe_1` before) is
 `craft_recipe_1` training plus "moves", with anchored detection: the base CRAFT
 still detects every page, and the fine-tuned model only deletes and adds nodes.
 - **Why it replaced `craft_recipe_1`.** `craft_recipe_1` clearly helps circular_layout
@@ -260,13 +266,35 @@ The current checked-in role pins are:
 
 - research benchmark: `local_polygons_stable_unwrap_v1`
 - research proposed: unset
-- production app: `local_polygons_stable_unwrap_v1`
+- production app: `local_polygons_stable_unwrap_v2` (since 2026-11-18, user decision;
+  `local_polygons_stable_unwrap_v1` before)
 
-The production app and the current research benchmark currently name the same
-registered strategy implementation: `local_polygons_stable_unwrap_v1`
-(`LocalPolygonsStableUnwrapStrategy` in
-`app/recognition/line_segmentation/local_polygons_stable_unwrap.py`). There is
-not a separate production-only strategy class.
+`local_polygons_stable_unwrap_v2` (`LocalPolygonsStableUnwrapV2Strategy`) is
+`local_polygons_stable_unwrap_v1`'s code (`LocalPolygonsStableUnwrapStrategy` in
+`app/recognition/line_segmentation/local_polygons_stable_unwrap.py`) under its own
+name, run with v1's production runtime config plus `STABLE_UNWRAP_V2_CONFIG`: the crop
+part of the Experiment C round-4 incumbent `rot_topo`, which with `craft_recipe_3`'s
+rotation training is −0.0050 Page CER / −0.0038 TextEdit against revision 2
+(`experiments/downstream_ocr/EXPERIMENT_C.md`, final report).
+
+- `ink_completion_px` 10: a dark-ink component that touches a line's mask and ends
+  within 10 px of it is added to the mask whole (matras, vowel signs, anusvara).
+- `baseline_single_pass`, `ring_close_min_turns` 0.875, `ring_check_closed`: baseline
+  topology repairs. The GNN export's backtracking walk of a line with a spur is read as
+  its longest simple path; an open near-complete ring is closed, so the ring code cuts
+  it at the top; a closed walk that is not ring-like is read as an open line. Lines with
+  a reading-direction annotation are never touched.
+
+A Layout Mode save's export takes up to about 3 s longer with v2 than with v1 (CPU, seven
+pages of the five Experiment C manuscripts; 11.0 s against 8.2 s on a dense_layout page).
+
+The repairs change the baseline every unwrap walks, so the strategy records them per
+line (`baseline_topology_repairs` in the line-segmentation metadata) and the crop layer
+hands them to the unwrap ("Production OCR Crop Boundary"). The name tells which crops a
+page has. Pages last saved before 2026-11-18 keep their v1 polygons, metadata and crops
+until their next Layout Mode save; nothing is re-cropped. The research benchmark and the
+experiment harnesses stay on v1 (`experiments/downstream_ocr/runners.py`,
+`HARNESS_TEXT_LINE_STRATEGY`), so their frozen results reproduce.
 
 They do not necessarily run with identical runtime knobs. The research harness
 gets role configs from `app/tests/precommit_gate_config.py`; the checked-in
@@ -307,11 +335,12 @@ Registered strategies currently include:
 - `legacy_axis_bound_v1`
 - `local_polygons_v1`
 - `local_polygons_stable_unwrap_v1`
+- `local_polygons_stable_unwrap_v2`
 - `local_tangent_band_v1`
 - `local_polygons_hstraight_smooth_unwrap_v1`
 
-Only `legacy_axis_bound_v1`, `local_polygons_v1`, and
-`local_polygons_stable_unwrap_v1` are currently marked independent enough for
+Only `legacy_axis_bound_v1`, `local_polygons_v1`, `local_polygons_stable_unwrap_v1`
+and `local_polygons_stable_unwrap_v2` are currently marked independent enough for
 research or production role pins. `local_tangent_band_v1` and
 `local_polygons_hstraight_smooth_unwrap_v1` remain registered for historical or
 experimental use but are rejected for production adoption.
@@ -450,7 +479,14 @@ Line-segmentation metadata is saved beside PAGE XML as:
 ```
 
 If strategy metadata is valid and requests a supported unwrap crop model, the
-crop layer unwraps the line. If metadata is missing, malformed, unsupported,
+crop layer unwraps the line. The unwrap takes the line's station and normal extents
+(`local_s_min`/`max`, `local_n_min`/`max`) and, for v2 lines, its baseline-topology
+repairs (`baseline_topology_repairs`) from that metadata, so a crop cut without the
+strategy config (OCR inference, OCR training) follows the polygon the strategy built.
+A key the caller's `crop_config` sets is never overridden. (Known and unchanged:
+app line-image export passes the strategy config, whose `minimum_half_width_px` is 12;
+OCR inference and training crops pass only the page median, so their unwrap uses 8.)
+If metadata is missing, malformed, unsupported,
 non-unwrapped for an unwrap strategy, or unwrap guards fail, OCR crop
 preparation falls back to the historical masked PAGE `Coords` crop.
 
@@ -1088,8 +1124,12 @@ selects) or a running or queued job references it (`in_flight_revision_refs`,
 pending jobs); deletion never leaves `active_learning/craft/revisions/`.
 
 **Training gate.** A job is queued only if the toggle is on, the detection is
-`supervision_usable`, and the page has at least one added or deleted node. A
-save with no node edits records a revision and queues nothing. Queued CRAFT
+`supervision_usable`, and the page has at least one effective node edit: an edit
+its training target keeps under the runtime recipe (`effective_edit_count`, from
+`craft_finetuning.targets.build_page_target` on the snapshot; about 0.4 s on CPU for a
+dense page). A move is not one, since anchored detection cannot move a node. A save
+without one records a revision and queues nothing. Revisions recorded before
+2026-11-18 count their raw added plus deleted nodes (`node_edit_count`). Queued CRAFT
 jobs of the same manuscript that have not started are cancelled first, because
 each step replays every page. Enabling the toggle while there are unlearned
 edited pages queues one job; turning it off cancels the manuscript's queued
@@ -1103,14 +1143,15 @@ and before the layout hook, so its job is queued ahead of the GNN job.
 `BACKGROUND_TRAINING`, `not_before` head start
 `CRAFT_RUNTIME_TRAINING_START_DELAY_SECONDS`, default 25): resolves the parent
 (the active checkpoint) when it starts; takes the latest usable revision of
-each page with at least one node edit, the 24 most recent pages
+each page with at least one effective node edit, the 24 most recent pages
 (`CRAFT_RUNTIME_MAX_TRAINING_PAGES`); loads each snapshot with `load_page`,
 names it after the manuscript, and keys its stored region score
 `"<manuscript>/<page>"`; then runs `craft_finetuning.train.finetune` with
 `init_checkpoint = teacher_checkpoint = parent` (None for the base) and the
 recipe `recipes.RUNTIME_CRAFT_RECIPE` in `src/craft_finetuning/recipes.py`
-(`craft_recipe_2` since 2026-11-14; `craft_recipe_1` before). Training is
-`craft_recipe_1`'s, plus moves (below).
+(`craft_recipe_3` since 2026-11-18; `craft_recipe_2` from 2026-11-14; `craft_recipe_1`
+before). Training is `craft_recipe_1`'s, plus moves, rotation training and box-aware
+moves (below).
 - `craft_recipe_1` uses the full model, Adam 1e-4 with backbone 1e-5, 150 steps,
   frozen BatchNorm, active-pixel distillation to the parent checkpoint, a kept-node
   anchor and peak-window-aware additions.
@@ -1144,8 +1185,40 @@ detection how to use the checkpoint.
   false`, and detection is unchanged. Checkpoints trained before the sidecar
   existed have none and also detect as before.
 
-**`craft_recipe_2`: the runtime recipe since 2026-11-14 (user decision).**
-`CRAFT_RUNTIME_RECIPE_REVISION=craft_recipe_1` runs the previous recipe.
+**`craft_recipe_3`: the runtime recipe since 2026-11-18 (user decision).**
+`CRAFT_RUNTIME_RECIPE_REVISION=craft_recipe_2` runs the previous recipe. Existing
+lineages continue from their active checkpoint; no page is re-detected.
+
+- Training: `craft_recipe_2` plus rotation-equivariant augmentation (`aug_prob` 0.5,
+  `aug_rot_deg` 180, `aug_shift_px` 8; Experiment C's `expc_craft_rot`) and box-aware
+  moves (`target.box_moves`). Detection: as `craft_recipe_2`.
+- **From a gesture to a Gaussian.** In Layout Mode a click adds a node. A
+  click-hold-drag-release draws a box around a character and adds a node at its
+  centre. The layout save writes the box to `<page>_node_boxes.json` in heatmap px
+  (GUI image px × 0.5). An added node's training Gaussian is centred on the node. A
+  click takes the median blob shape of the kept nodes on its line; a box takes its own
+  shape, σ = max(1.5 px, side / 4) per axis. Both take the line's median peak. Inside a
+  kept node's blob the node splits that blob; elsewhere it is pasted, as the maximum
+  with the teacher. Within min_distance / 2 of a surviving peak, its peak is capped at
+  0.85 × that peak, so the editor never learns a peak the detector's maximum filter
+  would drop.
+- **Box-aware moves.** A deleted raw peak and an added node within the move radius
+  (0.5 × min_distance) are paired, nearest first. A pair without a box is a move, as in
+  `craft_recipe_2`: one kept detection at the raw peak, no edit. A pair with a box is
+  decided by the teacher's score at the box centre, on fusion's min-max scale:
+  - at most `MIN_PEAK_VALUE` (0.4): the box marks ink the detector missed, where
+    anchored detection can add a node. The deleted peak trains as a negative and the
+    box as a positive.
+  - above it: the box re-centres the same blob, which anchored detection cannot do. The
+    deleted peak is ignored (no negative, no kept-node anchor), and the box is a
+    positive capped below that peak, which keeps the node.
+- **Validation.** The rotation training was validated in Experiment C (in `ink_rot`
+  and `rot_topo`). The box rule is not yet tested in a harness: the current ground
+  truth has click additions only. It is to be screened once a dataset with drawn-box
+  annotations exists.
+
+**`craft_recipe_2`: the runtime recipe from 2026-11-14 to 2026-11-18 (user decision).**
+`CRAFT_RUNTIME_RECIPE_REVISION=craft_recipe_1` runs the recipe before it.
 
 - Training: `craft_recipe_1` plus moves (`target.move_radius_frac` 0.5). A
   deleted peak with an added node within half the peak window is one
@@ -1169,8 +1242,8 @@ detection how to use the checkpoint.
   the same anchored detection (`experiments/downstream_ocr/craft_ladder.py`,
   `_write_fused_artifacts`). On dense_layout fold 1 it reproduced the iteration-6
   runs' node counts exactly.
-- Also ported, off by default and used by no recipe: equivariance augmentation
-  (`RecipeConfig.aug_prob`, `aug_rot_deg`, `aug_shift_px`), geometry-aware edit
+- Also ported, off by default: equivariance augmentation (`RecipeConfig.aug_prob`,
+  `aug_rot_deg`, `aug_shift_px`; used by `craft_recipe_3`), geometry-aware edit
   selection (`target.move_radius_pitch`, `del_offtext_pitch`,
   `add_min_pitch`), `target.use_split` / `use_paste`. With their defaults,
   training is unchanged.

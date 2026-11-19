@@ -386,9 +386,9 @@ class MovesTests(unittest.TestCase):
 
 
 class RecipeTests(unittest.TestCase):
-    def test_runtime_recipe_is_craft_recipe_2_with_anchored_detection(self):
-        # user decision 2026-11-14: craft_recipe_2 is the runtime recipe
-        self.assertEqual(recipes.RUNTIME_CRAFT_RECIPE, "craft_recipe_2")
+    def test_runtime_recipe_is_craft_recipe_3_with_anchored_detection(self):
+        # user decisions: craft_recipe_2 from 2026-11-14, craft_recipe_3 since 2026-11-18
+        self.assertEqual(recipes.RUNTIME_CRAFT_RECIPE, "craft_recipe_3")
         self.assertTrue(recipes.fusion_config(recipes.RUNTIME_CRAFT_RECIPE).enabled)
         # craft_recipe_1 checkpoints still replace the base detector, as before
         self.assertFalse(recipes.fusion_config("craft_recipe_1").enabled)
@@ -412,6 +412,63 @@ class RecipeTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # training: the equivariance augmentation is off by default
 # ---------------------------------------------------------------------------
+
+
+class BoxMovesTests(unittest.TestCase):
+    """craft_recipe_3 (2026-11-18): the user deletes a raw node and draws a box within the move
+    radius (0.5 x min_distance = 10 heatmap px)."""
+
+    RAW = [(20.0, 40.0), (40.0, 40.0), (60.0, 40.0), (80.0, 40.0), (100.0, 40.0)]
+
+    def setUp(self):
+        self.teacher = blob_map((80, 160), [(x, y, 0.9) for x, y in self.RAW])
+        self.cfg = recipes.recipe_config("craft_recipe_3").target  # what production trains with
+
+    def _page(self, center, with_box=True):
+        page = make_page(self.RAW, [2], [center], shape=(80, 160))
+        node_box = np.full((len(page.nodes_xy), 4), np.nan)
+        if with_box:
+            node_box[-1] = [center[0] - 4.0, center[1] - 4.0, center[0] + 4.0, center[1] + 4.0]
+        return dataclasses.replace(page, node_box=node_box)
+
+    def test_box_on_ink_the_base_missed_is_a_negative_and_a_positive(self):
+        center = (60.0, 47.0)  # 7 px from the deleted peak, where the base score is low
+        out = build_page_target(self._page(center), self.teacher, self.cfg)
+        self.assertEqual((out.counts["box_new_ink"], out.counts["moved"]), (1, 0))
+        self.assertEqual((out.counts["suppressed"], out.counts["pasted"], out.counts["split"]), (1, 1, 0))
+        self.assertEqual(out.target[40, 60], 0.0)  # the deleted peak is a negative
+        self.assertGreater(out.target[47, 60], self.teacher[47, 60] + 0.3)  # the box is a positive
+
+    def test_box_recentring_the_same_blob_ignores_the_deleted_peak_and_caps_the_box(self):
+        center = (62.0, 41.0)  # inside the deleted peak's own blob
+        out = build_page_target(self._page(center), self.teacher, self.cfg)
+        self.assertEqual((out.counts["box_recentred"], out.counts["moved"]), (1, 0))
+        self.assertEqual((out.counts["suppressed"], out.counts["split"], out.counts["pasted"]), (0, 0, 1))
+        self.assertEqual(out.target[40, 60], self.teacher[40, 60])  # not a negative
+        self.assertFalse(out.keep_mask[40, 60])  # and not reinforced as kept
+        # the box is capped at 0.85 x the kept peak, so the peak stays where detection finds it
+        self.assertAlmostEqual(float(out.target[41, 62]), 0.85 * float(self.teacher[40, 60]), places=5)
+        self.assertGreater(float(out.target[41, 62]), float(self.teacher[41, 62]))
+        window = out.target[30:51, 50:71]
+        self.assertEqual(np.unravel_index(int(np.argmax(window)), window.shape), (10, 10))
+        self.assertEqual(int((window >= window.max() - 1e-6).sum()), 1)
+
+    def test_click_without_a_box_and_the_default_recipe_stay_moves(self):
+        for page, cfg in ((self._page((62.0, 41.0), with_box=False), self.cfg),
+                          (self._page((60.0, 47.0)), recipes.recipe_config("craft_recipe_2").target)):
+            out = build_page_target(page, self.teacher, cfg)
+            self.assertEqual(out.counts["moved"], 1)
+            self.assertFalse(out.edit_mask.any())
+
+    def test_box_moves_is_only_in_craft_recipe_3_the_runtime_recipe(self):
+        self.assertFalse(TargetConfig().box_moves)
+        for name in ("craft_recipe_2", "expc_craft_rot"):
+            self.assertFalse(recipes.recipe_config(name).target.box_moves, name)
+        r3, rot = dataclasses.asdict(recipes.recipe_config("craft_recipe_3")), dataclasses.asdict(recipes.recipe_config("expc_craft_rot"))
+        self.assertTrue(r3["target"].pop("box_moves"))
+        rot["target"].pop("box_moves")
+        self.assertEqual(r3, rot)  # otherwise exactly the Experiment C rotation recipe
+        self.assertEqual(recipes.fusion_config("craft_recipe_3"), recipes.fusion_config("craft_recipe_2"))
 
 
 class TrainingDefaultsTests(unittest.TestCase):

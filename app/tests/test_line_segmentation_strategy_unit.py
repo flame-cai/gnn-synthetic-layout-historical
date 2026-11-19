@@ -204,7 +204,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
         )
 
         self.assertEqual(implicit.line_segmentation_strategy_name, get_production_strategy_name())
-        self.assertEqual(implicit.line_segmentation_strategy_name, "local_polygons_stable_unwrap_v1")
+        self.assertEqual(implicit.line_segmentation_strategy_name, "local_polygons_stable_unwrap_v2")
         self.assertEqual(explicit.line_segmentation_strategy_name, "local_polygons_v1")
         self.assertEqual(len(implicit.records), len(explicit.records))
         self.assertEqual(
@@ -228,12 +228,12 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
         self.assertIn("apply_text_line_segmentation_strategy", source)
         self.assertIn("get_strategy_runtime_config", source)
         self.assertNotIn("graph_nodes_by_line_id", source)
-        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v1")
+        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v2")
 
     def test_production_stable_unwrap_runtime_config_uses_benchmark_threshold(self):
         config = get_strategy_runtime_config(get_production_strategy_name(), include_empty_text_lines=True)
 
-        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v1")
+        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v2")
         self.assertEqual(float(config["BINARIZE_THRESHOLD"]), 0.45)
         self.assertTrue(config["include_empty_text_lines"])
         self.assertEqual(float(config["final_mask_normal_pad_px"]), 0.0)
@@ -1206,9 +1206,11 @@ class StableUnwrapResearchOptInTest(unittest.TestCase):
     are absent from every production config and change nothing unless set."""
 
     def test_research_keys_are_absent_from_production_configs(self):
+        """Only v2 carries research keys: exactly the four adopted on 2026-11-18."""
         from recognition.line_segmentation.local_polygons_stable_unwrap import (
             DEFAULT_LOCAL_POLYGON_CONFIG,
             RESEARCH_OPT_IN_KEYS,
+            STABLE_UNWRAP_V2_CONFIG,
             _normalise_config,
         )
         from recognition.line_segmentation.runtime_config import PRODUCTION_STRATEGY_RUNTIME_CONFIGS
@@ -1216,8 +1218,106 @@ class StableUnwrapResearchOptInTest(unittest.TestCase):
         for key in RESEARCH_OPT_IN_KEYS:
             self.assertNotIn(key, DEFAULT_LOCAL_POLYGON_CONFIG)
             self.assertNotIn(key, _normalise_config({}))
-            for config in PRODUCTION_STRATEGY_RUNTIME_CONFIGS.values():
-                self.assertNotIn(key, config)
+            for name, config in PRODUCTION_STRATEGY_RUNTIME_CONFIGS.items():
+                if name == "local_polygons_stable_unwrap_v2" and key in STABLE_UNWRAP_V2_CONFIG:
+                    self.assertEqual(config[key], STABLE_UNWRAP_V2_CONFIG[key])
+                else:
+                    self.assertNotIn(key, config, name)
+
+    def test_v2_is_v1_with_the_adopted_keys_and_the_app_runs_it(self):
+        from recognition.line_segmentation.local_polygons_stable_unwrap import (
+            STABLE_UNWRAP_V2_CONFIG,
+            LocalPolygonsStableUnwrapV2Strategy,
+        )
+        from recognition.line_segmentation.registry import validate_production_role_strategy
+        from recognition.line_segmentation.runtime_config import PRODUCTION_STRATEGY_RUNTIME_CONFIGS
+        from recognition.line_segmentation.strategy_config import get_production_strategy_name
+        from recognition.line_segmentation.unwrap import should_unwrap_strategy
+
+        configs = PRODUCTION_STRATEGY_RUNTIME_CONFIGS
+        self.assertEqual(configs["local_polygons_stable_unwrap_v2"],
+                         {**configs["local_polygons_stable_unwrap_v1"], **STABLE_UNWRAP_V2_CONFIG})
+        strategy = get_text_line_segmentation_strategy("local_polygons_stable_unwrap_v2")
+        self.assertIsInstance(strategy, LocalPolygonsStableUnwrapV2Strategy)
+        self.assertEqual(strategy.name, "local_polygons_stable_unwrap_v2")
+        validate_production_role_strategy("local_polygons_stable_unwrap_v2")
+        self.assertTrue(should_unwrap_strategy("local_polygons_stable_unwrap_v2"))
+        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v2")
+
+    def test_v2_read_mode_crops_follow_the_repaired_baseline(self):
+        """A curved line the GNN export walked twice (backtracking from a spur): v2 records the
+        topology repairs per line, so a crop cut without the strategy config (Read Mode, OCR
+        training) unwraps the same repaired baseline the polygon and stations were built on."""
+        import math
+
+        from recognition.line_segmentation.ocr_crops import (
+            crop_line_record_for_ocr,
+            load_line_segmentation_metadata_by_numeric_id,
+        )
+        from recognition.line_segmentation.pagexml import load_baseline_records
+
+        import tempfile
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp_root = Path(tmp.name)
+        width, height = 420, 300
+        arc = [(210 + 150 * math.cos(math.radians(a)), 230 + 150 * math.sin(math.radians(a))) for a in range(200, 345, 15)]
+        spur = (arc[5][0], arc[5][1] - 24.0)
+        walk = [spur] + arc[5:] + arc[8:4:-1] + arc[4::-1]
+        image = np.full((height, width), 235, np.uint8)
+        heatmap = np.zeros((height // 2, width // 2), np.uint8)
+        for x, y in arc + [spur]:
+            cv2.circle(image, (int(x), int(y)), 7, 25, -1)
+            cv2.circle(heatmap, (int(x / 2), int(y / 2)), 4, 230, -1)
+        image_path, heatmap_path = tmp_root / "page.jpg", tmp_root / "page_heatmap.jpg"
+        cv2.imwrite(str(image_path), image)
+        cv2.imwrite(str(heatmap_path), heatmap)
+        baseline = " ".join(f"{int(round(x))},{int(round(y))}" for x, y in walk)
+        ns = "http://schema.primaresearch.org/PAGE/gts/pagecontent/2013-07-15"
+        xml_path = tmp_root / "page.xml"
+        xml_path.write_text(
+            f"""<?xml version="1.0" encoding="UTF-8"?>
+<PcGts xmlns="{ns}">
+  <Page imageFilename="page.jpg" imageWidth="{width}" imageHeight="{height}">
+    <TextRegion id="region_0" custom="textbox_label_0">
+      <Coords points="0,0 {width},0 {width},{height} 0,{height}" />
+      <TextLine id="region_0_line_0" custom="structure_line_id_0">
+        <Baseline points="{baseline}" />
+      </TextLine>
+    </TextRegion>
+  </Page>
+</PcGts>
+""",
+            encoding="utf-8",
+        )
+        out_xml, metadata_path = tmp_root / "out" / "page.xml", tmp_root / "out" / "page_meta.json"
+        config = get_strategy_runtime_config("local_polygons_stable_unwrap_v2", include_empty_text_lines=True)
+        apply_text_line_segmentation_strategy(
+            page_image_path=image_path, heatmap_path=heatmap_path, source_pagexml_path=xml_path,
+            output_pagexml_path=out_xml, strategy_name="local_polygons_stable_unwrap_v2",
+            strategy_config=config, metadata_path=metadata_path,
+        )
+        line_meta = load_line_segmentation_metadata_by_numeric_id(metadata_path)[0]
+        self.assertEqual(line_meta["baseline_topology_repairs"],
+                         {"baseline_single_pass": True, "ring_close_min_turns": 0.875, "ring_check_closed": True})
+        self.assertIn("research_single_pass_spine", line_meta["topology"]["normalization_actions"])
+        record = load_baseline_records(out_xml, include_empty_text_lines=True)[0]
+        processing_image = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+
+        def unwrap_topology(metadata):
+            crop = crop_line_record_for_ocr(processing_image, record, strategy_name="local_polygons_stable_unwrap_v2",
+                                            strategy_line_metadata=metadata, crop_config=None)
+            self.assertTrue(crop.metadata.get("used_unwrap"), crop.metadata.get("fallback_reason"))
+            return crop.metadata["topology"]
+
+        read_mode = unwrap_topology(line_meta)
+        for key in ("normalization_actions", "normalized_point_count", "line_kind", "is_closed"):
+            self.assertEqual(read_mode[key], line_meta["topology"][key], key)
+        self.assertAlmostEqual(read_mode["baseline_length"], line_meta["topology"]["baseline_length"], places=3)
+        # without the per-line record the unwrap would walk the line twice, against the polygon
+        stripped = {k: v for k, v in line_meta.items() if k != "baseline_topology_repairs"}
+        self.assertGreater(unwrap_topology(stripped)["baseline_length"], read_mode["baseline_length"] * 1.3)
 
     def test_non_horizontal_final_pad_applies_to_open_non_horizontal_kinds_only(self):
         from types import SimpleNamespace

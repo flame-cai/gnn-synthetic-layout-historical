@@ -784,8 +784,9 @@
 
 <script setup>
   
-import { ref, onMounted, onBeforeUnmount, computed, watch, reactive, nextTick } from 'vue'
+import { ref, onMounted, onBeforeUnmount, computed, watch, reactive, nextTick, toRaw } from 'vue'
 import { generateLayoutGraph } from '../layout-analysis-utils/LayoutGraphGenerator.js'
+import { removeNode, restoreNode } from '../layout-analysis-utils/graphNodeEdits.js'
 import { useRouter } from 'vue-router'
 // Assuming these imports exist in your project structure
 import edgeWebm from '../tutorial/_edge.webm'
@@ -1413,6 +1414,40 @@ const shiftReadingDirectionAnnotationsAfterNodeDelete = (deletedNodeIndex) => {
     })
     if (shiftedAnnotation) shifted[String(shiftedAnnotation.annotation_id || lineId)] = shiftedAnnotation
   })
+  readingDirectionAnnotations.value = shifted
+}
+
+// Which reading-direction annotations hold this node: those that keep other nodes, and those
+// the delete drops because the node was their only one (both needed to undo the delete).
+const readingDirectionMembershipOfNode = (nodeIndex) => {
+  const members = []
+  const dropped = []
+  Object.entries(readingDirectionAnnotations.value).forEach(([lineId, annotation]) => {
+    const normalized = normalizeReadingDirectionAnnotation(annotation)
+    if (!normalized || !normalized.component_node_indices.includes(nodeIndex)) return
+    if (normalized.component_node_indices.length === 1) dropped.push(normalized)
+    else members.push(String(normalized.annotation_id || lineId))
+  })
+  return { members, dropped }
+}
+
+// Inverse of shiftReadingDirectionAnnotationsAfterNodeDelete, for undoing a node delete.
+const shiftReadingDirectionAnnotationsAfterNodeInsert = (insertedNodeIndex, membership) => {
+  const members = new Set(membership?.members || [])
+  const shifted = {}
+  Object.entries(readingDirectionAnnotations.value).forEach(([lineId, annotation]) => {
+    const normalized = normalizeReadingDirectionAnnotation(annotation)
+    if (!normalized) return
+    const key = String(normalized.annotation_id || lineId)
+    const indices = normalized.component_node_indices.map((i) => (i >= insertedNodeIndex ? i + 1 : i))
+    if (members.has(key)) indices.push(insertedNodeIndex)
+    const shiftedAnnotation = normalizeReadingDirectionAnnotation({ ...normalized, component_node_indices: indices })
+    if (shiftedAnnotation) shifted[String(shiftedAnnotation.annotation_id || key)] = shiftedAnnotation
+  })
+  for (const annotation of membership?.dropped || []) {
+    const restored = normalizeReadingDirectionAnnotation({ ...annotation, component_node_indices: [insertedNodeIndex] })
+    if (restored) shifted[String(restored.annotation_id || restored.frontend_line_id)] = restored
+  }
   readingDirectionAnnotations.value = shifted
 }
 
@@ -3154,40 +3189,42 @@ const focusNextLine = (reverse = false) => {
 
 // --- EXISTING GRAPH LOGIC ---
 
+// Node edits keep what their undo needs on the modification itself, in a non-enumerable field
+// so it never reaches the save payload (the backend only counts modification types).
+const pushNodeModification = (type, undo) => {
+    const mod = { type };
+    Object.defineProperty(mod, 'undo', { value: undo, enumerable: false });
+    modifications.value.push(mod);
+}
+
+const sameNode = (a, b) => toRaw(a) === toRaw(b)
+
 const addNode = (clientX, clientY) => {
     if (!svgOverlayRef.value) return;
     const rect = svgOverlayRef.value.getBoundingClientRect();
     const x = (clientX - rect.left) / scaleFactor;
     const y = (clientY - rect.top) / scaleFactor;
-    workingGraph.nodes.push({ x: x, y: y, s: 0 });
-    modifications.value.push({ type: 'node_add' });
+    const node = { x: x, y: y, s: 0 };
+    workingGraph.nodes.push(node);
+    pushNodeModification('node_add', { node });
     recordInstantLayoutEffortEdit('left_click_add_node')
 }
 
-const deleteNode = (nodeIndex) => {
-    if (nodeIndex < 0 || nodeIndex >= workingGraph.nodes.length) return;
-    workingGraph.nodes.splice(nodeIndex, 1);
-    workingGraph.edges = workingGraph.edges.filter(e => e.source !== nodeIndex && e.target !== nodeIndex);
-    workingGraph.edges.forEach(e => {
-        if (e.source > nodeIndex) e.source--;
-        if (e.target > nodeIndex) e.target--;
-    });
-    const newLabels = {};
-    Object.keys(textlineLabels).forEach(key => {
-        const idx = parseInt(key);
-        if (idx < nodeIndex) {
-            newLabels[idx] = textlineLabels[idx];
-        } else if (idx > nodeIndex) {
-            newLabels[idx - 1] = textlineLabels[idx];
-        }
-    });
-    for (const key in textlineLabels) delete textlineLabels[key];
-    Object.assign(textlineLabels, newLabels);
+// Remove a node with its edges, its textline label and its place in reading-direction
+// annotations; returns what is needed to put it back.
+const removeNodeAndReferences = (nodeIndex) => {
+    const readingDirection = readingDirectionMembershipOfNode(nodeIndex);
+    const record = removeNode(workingGraph.nodes, workingGraph.edges, textlineLabels, nodeIndex);
     shiftReadingDirectionAnnotationsAfterNodeDelete(nodeIndex);
     computeTextlines();
     remapReadingDirectionAnnotationsToCurrentTextlines();
     resetSelection();
-    modifications.value.push({ type: 'node_delete' });
+    return { ...record, readingDirection };
+}
+
+const deleteNode = (nodeIndex) => {
+    if (nodeIndex < 0 || nodeIndex >= workingGraph.nodes.length) return;
+    pushNodeModification('node_delete', removeNodeAndReferences(nodeIndex));
 }
 
 // --- Drag-to-box node add ---
@@ -3293,8 +3330,9 @@ const handleBoxDragMouseUp = (event) => {
 
 const addNodeWithBox = (box) => {
   const [x0, y0, x1, y1] = box
-  workingGraph.nodes.push({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, s: 0, box: [x0, y0, x1, y1] })
-  modifications.value.push({ type: 'node_add' })
+  const node = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, s: 0, box: [x0, y0, x1, y1] }
+  workingGraph.nodes.push(node)
+  pushNodeModification('node_add', { node })
   recordInstantLayoutEffortEdit('drag_box_add_node')
 }
 
@@ -4389,9 +4427,18 @@ const undoModification = (index) => {
       modified: true,
     })
   } else if (mod.type === 'node_add') {
-      workingGraph.nodes.pop();
+    // Remove the node this entry added (found by identity: later edits may have moved its
+    // index); nothing to do if it was deleted since.
+    const index = mod.undo ? workingGraph.nodes.findIndex((n) => sameNode(n, mod.undo.node)) : -1
+    if (index >= 0) removeNodeAndReferences(index)
   } else if (mod.type === 'node_delete') {
-      alert("Undo node delete not fully implemented, reload page.")
+    if (mod.undo) {
+      const index = restoreNode(workingGraph.nodes, workingGraph.edges, textlineLabels, mod.undo, sameNode)
+      shiftReadingDirectionAnnotationsAfterNodeInsert(index, mod.undo.readingDirection)
+      computeTextlines()
+      remapReadingDirectionAnnotationsToCurrentTextlines()
+      resetSelection()
+    }
   } else if (mod.type === 'reading_direction') {
     if (mod.previousAnnotation) {
       readingDirectionAnnotations.value = {

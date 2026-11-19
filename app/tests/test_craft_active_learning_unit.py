@@ -158,6 +158,29 @@ class CraftSaveHookTests(_Base):
         self.assertEqual(orchestrator.jobs, [])
         self.assertEqual(len(read_registry(self.root).page_revisions("p1")), 1)
 
+    def test_a_move_alone_is_recorded_but_queues_no_training(self):
+        orchestrator = _StubOrchestrator()
+        self.enable(orchestrator)
+        # delete the raw node at (40, 40) and click 3 px away: the runtime recipe sees one move
+        nodes = self.corrected_page("p1", delete_raw=(0,), add_nodes=((43.0, 40.0),))
+        result = self.save("p1", nodes, orchestrator)
+        self.assertEqual(result["revision"]["node_edit_count"], 2)
+        self.assertEqual(result["revision"]["effective_edit_count"], 0)
+        self.assertEqual(result["reason"], "no_node_edits")
+        self.assertEqual(orchestrator.jobs, [])
+        self.assertEqual(read_registry(self.root).training_revisions(), [])
+
+    def test_a_box_drawn_on_missed_ink_next_to_a_deleted_node_trains(self):
+        orchestrator = _StubOrchestrator()
+        self.enable(orchestrator)
+        # the same pair, but the user boxes ink 7 px below, where the base score is 0
+        nodes = self.corrected_page("p1", delete_raw=(0,), add_nodes=((40.0, 47.0),),
+                                    boxes={"3": [36.0, 43.0, 44.0, 51.0]})
+        result = self.save("p1", nodes, orchestrator)
+        self.assertEqual(result["revision"]["effective_edit_count"], 2)  # a negative and a positive
+        self.assertTrue(result["entered_active_learning"])
+        self.assertEqual(len(orchestrator.jobs), 1)
+
     def test_unusable_detection_is_recorded_but_never_trained(self):
         orchestrator = _StubOrchestrator()
         self.enable(orchestrator)

@@ -225,8 +225,12 @@ def generate_xml_and_images_for_page(
     nodes=None,
     text_content=None,
     reading_direction_annotations=None,
+    strategy_name=None,
 ):
     """
+    ``strategy_name``: the text-line strategy to apply; None (the app) is the production one.
+    Experiment harnesses pin theirs so their baselines stay reproducible.
+
     Saves user corrections and regenerates XML.
     Handles coordinate scaling: Frontend (Image Space) -> Storage (Heatmap Space).
     """
@@ -372,7 +376,7 @@ def generate_xml_and_images_for_page(
             reading_direction_annotations_by_line_id=reading_direction_annotations_by_line_id,
         )
     with timing.chunk("load_production_strategy_config"):
-        strategy_name = get_default_text_line_segmentation_strategy()
+        strategy_name = strategy_name or get_default_text_line_segmentation_strategy()
         strategy_config = get_strategy_runtime_config(
             strategy_name,
             overrides=args_dict or {},
@@ -384,7 +388,7 @@ def generate_xml_and_images_for_page(
             )
         strategy_config["reading_direction_annotations_by_line_id"] = reading_direction_annotations_by_line_id
     LOGGER.info(
-        "Applying production text-line segmentation strategy strategy=%s manuscript=%s page_id=%s",
+        "Applying text-line segmentation strategy strategy=%s manuscript=%s page_id=%s",
         strategy_name,
         base_path.name,
         page_id,

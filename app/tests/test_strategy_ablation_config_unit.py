@@ -136,8 +136,8 @@ class StrategyAblationConfigUnitTest(unittest.TestCase):
 
         self.assertEqual(payload["benchmark_strategy_name"], "local_polygons_stable_unwrap_v1")
         self.assertIsNone(payload["proposed_strategy_name"])
-        self.assertEqual(payload["production_strategy_name"], "local_polygons_stable_unwrap_v1")
-        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v1")
+        self.assertEqual(payload["production_strategy_name"], "local_polygons_stable_unwrap_v2")
+        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v2")
         self.assertEqual(len(payload["research_promotion_history"]), 3)
         self.assertEqual(payload["research_promotion_history"][0]["promoted_strategy_name"], "local_tangent_band_v1")
         self.assertEqual(
@@ -157,7 +157,7 @@ class StrategyAblationConfigUnitTest(unittest.TestCase):
             payload["research_promotion_history"][2]["previous_benchmark_strategy_name"],
             "local_polygons_v1",
         )
-        self.assertEqual(len(payload["production_adoption_history"]), 2)
+        self.assertEqual(len(payload["production_adoption_history"]), 3)
         self.assertEqual(
             payload["production_adoption_history"][0]["adopted_strategy_name"],
             "local_polygons_v1",
@@ -173,6 +173,14 @@ class StrategyAblationConfigUnitTest(unittest.TestCase):
         self.assertEqual(
             payload["production_adoption_history"][1]["previous_production_strategy_name"],
             "local_polygons_v1",
+        )
+        self.assertEqual(
+            payload["production_adoption_history"][2]["adopted_strategy_name"],
+            "local_polygons_stable_unwrap_v2",
+        )
+        self.assertEqual(
+            payload["production_adoption_history"][2]["previous_production_strategy_name"],
+            "local_polygons_stable_unwrap_v1",
         )
 
     def test_strategy_role_config_allows_research_and_production_to_diverge(self):

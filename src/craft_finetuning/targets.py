@@ -68,6 +68,10 @@ class TargetConfig:
     # (delete + add), not a false positive plus a missed character; both are
     # treated as kept (no edit). 0 disables.
     move_radius_frac: float = 0.0
+    # craft_recipe_3: a delete + drawn-box pair within the move radius is a negative and a positive
+    # when the box marks ink the base missed, and a capped positive with the deleted peak ignored when
+    # it re-centres the same blob (resolve_box_moves); without a box it stays a move.
+    box_moves: bool = False
     use_split: bool = True  # False: an added node inside a kept blob is no edit (the blob stays the teacher's)
     use_paste: bool = True  # False: an added node with no teacher blob is no edit
     # Geometry-aware edit selection: scales from the page's own corrected graph
@@ -152,31 +156,90 @@ def _render_gaussian(shape, center_xy, cov, peak, truncate) -> tuple[slice, slic
     return slice(y0, y1), slice(x0, x1), g.astype(np.float32)
 
 
-def resolve_moves(page: PageAnnotation, radius: float) -> tuple[PageAnnotation, int]:
-    """Pair deleted raw peaks with added nodes closer than ``radius`` (greedy,
-    nearest first, one-to-one) and treat each pair as one kept detection at the
-    raw peak. Returns a new page (the input is not modified) and the pair count."""
+def _move_pairs(page: PageAnnotation, radius: float) -> list[tuple[int, int]]:
+    """(deleted raw peak, added node) pairs closer than ``radius``: greedy, nearest first,
+    one-to-one."""
     dels = np.flatnonzero(page.raw_deleted)
     adds = np.flatnonzero(page.node_added)
     if radius <= 0 or not len(dels) or not len(adds):
-        return page, 0
+        return []
     dist = np.linalg.norm(page.raw_xy[dels][:, None, :] - page.nodes_xy[adds][None, :, :], axis=2)
     cand = sorted((dist[i, j], i, j) for i, j in zip(*np.nonzero(dist < radius)))
-    raw_deleted, node_added = page.raw_deleted.copy(), page.node_added.copy()
-    raw_to_node, node_to_raw = page.raw_to_node.copy(), page.node_to_raw.copy()
-    used_d, used_a, n = set(), set(), 0
+    used_d, used_a, pairs = set(), set(), []
     for _, i, j in cand:
         if i in used_d or j in used_a:
             continue
         used_d.add(i)
         used_a.add(j)
-        d, a = int(dels[i]), int(adds[j])
+        pairs.append((int(dels[i]), int(adds[j])))
+    return pairs
+
+
+def _keep_pairs(page: PageAnnotation, pairs: list[tuple[int, int]]) -> PageAnnotation:
+    """Each (deleted raw peak, added node) pair becomes one kept detection at the raw peak."""
+    raw_deleted, node_added = page.raw_deleted.copy(), page.node_added.copy()
+    raw_to_node, node_to_raw = page.raw_to_node.copy(), page.node_to_raw.copy()
+    for d, a in pairs:
         raw_deleted[d], node_added[a] = False, False
         raw_to_node[d], node_to_raw[a] = a, d
-        n += 1
     return dataclasses.replace(
         page, raw_deleted=raw_deleted, node_added=node_added, raw_to_node=raw_to_node, node_to_raw=node_to_raw
-    ), n
+    )
+
+
+def resolve_moves(page: PageAnnotation, radius: float) -> tuple[PageAnnotation, int]:
+    """Pair deleted raw peaks with added nodes closer than ``radius`` (greedy,
+    nearest first, one-to-one) and treat each pair as one kept detection at the
+    raw peak. Returns a new page (the input is not modified) and the pair count."""
+    pairs = _move_pairs(page, radius)
+    return (_keep_pairs(page, pairs), len(pairs)) if pairs else (page, 0)
+
+
+def resolve_box_moves(
+    page: PageAnnotation, radius: float, teacher: np.ndarray
+) -> tuple[PageAnnotation, dict, np.ndarray, set[int]]:
+    """``box_moves``: ``resolve_moves``, except for a pair whose added node carries a drawn box
+    (the user deleted a node and boxed a character next to it). Anchored detection can delete a
+    base peak, or add one where the base score is at most MIN_PEAK_VALUE, but never move one. The
+    teacher's score at the box centre (the base CRAFT map outside edited basins), on the min-max
+    scale of fusion's addition test, decides:
+
+    * at most MIN_PEAK_VALUE, the box marks ink the detector missed: the pair stays a deletion
+      (a negative) and an addition (a positive Gaussian from the box);
+    * above it, the box re-centres the deleted peak's own blob: that peak is ignored (neither
+      suppressed nor reinforced as kept) and the box is pasted as a positive, capped below the
+      peak (``nms_aware``) so the editor keeps the node it cannot move.
+
+    Returns the page, counts, the ignored raw peaks (mask) and the added nodes to paste."""
+    from .detection import MIN_PEAK_VALUE  # here, so importing targets stays free of torch
+
+    pairs = _move_pairs(page, radius)
+    lo, hi = float(teacher.min()), float(teacher.max())
+    plain, ignored, force_paste = [], [], set()
+    counts = {"moved": 0, "box_new_ink": 0, "box_recentred": 0}
+    for d, a in pairs:
+        box = page.node_box[a] if page.node_box is not None and a < len(page.node_box) else None
+        if box is None or np.isnan(box).any():
+            plain.append((d, a))
+            continue
+        rows, cols = _round_xy(page.nodes_xy[a : a + 1], teacher.shape)
+        score = (float(teacher[rows[0], cols[0]]) - lo) / (hi - lo) if hi > lo else 0.0
+        if score <= MIN_PEAK_VALUE:
+            counts["box_new_ink"] += 1
+        else:
+            ignored.append(d)
+            force_paste.add(a)
+            counts["box_recentred"] += 1
+    if plain:
+        page = _keep_pairs(page, plain)
+    counts["moved"] = len(plain)
+    ignored_raw = np.zeros(len(page.raw_xy), dtype=bool)
+    if ignored:
+        ignored_raw[ignored] = True
+        raw_deleted = page.raw_deleted.copy()
+        raw_deleted[ignored] = False
+        page = dataclasses.replace(page, raw_deleted=raw_deleted)
+    return page, counts, ignored_raw, force_paste
 
 
 def _geometry_select(page: PageAnnotation, cfg: TargetConfig) -> tuple[PageAnnotation, dict]:
@@ -225,8 +288,16 @@ def build_page_target(
     target = teacher.copy()
     edit = np.zeros(shape, dtype=bool)
     counts = {"suppressed": 0, "merged": 0, "split": 0, "pasted": 0}
+    ignored_raw = np.zeros(len(page.raw_xy), dtype=bool)  # box_moves: re-centred peaks, not trained on
+    force_paste: set[int] = set()
     if cfg.move_radius_frac > 0:
-        page, counts["moved"] = resolve_moves(page, cfg.move_radius_frac * page.min_distance)
+        if cfg.box_moves:
+            page, move_counts, ignored_raw, force_paste = resolve_box_moves(
+                page, cfg.move_radius_frac * page.min_distance, teacher
+            )
+            counts.update(move_counts)
+        else:
+            page, counts["moved"] = resolve_moves(page, cfg.move_radius_frac * page.min_distance)
     if cfg.move_radius_pitch > 0 or cfg.del_offtext_pitch > 0 or cfg.add_min_pitch > 0:
         page, geo_counts = _geometry_select(page, cfg)
         for key, value in geo_counts.items():
@@ -247,7 +318,7 @@ def build_page_target(
     raw_peak = teacher[raw_rows, raw_cols] if n_raw else np.zeros(0, np.float32)
 
     # Teacher blob shape per kept raw peak (for added-node Gaussians).
-    kept_raw = np.flatnonzero(~page.raw_deleted)
+    kept_raw = np.flatnonzero(~page.raw_deleted & ~ignored_raw)
     slices = ndimage.find_objects(basins)
     kept_cov: dict[int, np.ndarray] = {}
     for r in kept_raw:
@@ -326,7 +397,14 @@ def build_page_target(
         add_rows, add_cols = _round_xy(page.nodes_xy[added], shape)
         for a, row, col in zip(added, add_rows, add_cols):
             host = int(basins[row, col]) - 1
-            if host >= 0 and not page.raw_deleted[host] and raw_blob[host] > 0 and blobs[row, col] == raw_blob[host]:
+            if (
+                int(a) not in force_paste
+                and host >= 0
+                and not page.raw_deleted[host]
+                and not ignored_raw[host]
+                and raw_blob[host] > 0
+                and blobs[row, col] == raw_blob[host]
+            ):
                 if cfg.use_split:
                     split_groups.setdefault(host, []).append(int(a))
             elif cfg.use_paste:
@@ -336,7 +414,8 @@ def build_page_target(
     # both survive the app's maximum filter. Kept nodes win; among added nodes the
     # first one rendered wins. Losers keep their ink coverage but sit below the winner.
     half_window = page.min_distance / 2.0
-    winners = [(page.raw_xy[r], float(raw_peak[r])) for r in kept_raw]
+    # An ignored (re-centred) peak still survives detection, so it caps the boxes pasted next to it.
+    winners = [(page.raw_xy[r], float(raw_peak[r])) for r in [*kept_raw, *np.flatnonzero(ignored_raw)]]
 
     def peak_for(xy: np.ndarray, peak: float) -> tuple[float, bool]:
         if not cfg.nms_aware:

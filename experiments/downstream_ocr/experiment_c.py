@@ -183,13 +183,12 @@ DEFAULT_RECIPES = Recipes()
 
 
 def production_crop_config_keys() -> set[str]:
-    """Keys --crop-overrides may set: the production strategy's runtime config, plus the
-    research-only opt-in keys the strategy module declares (absent from production configs)."""
+    """Keys --crop-overrides may set: the harness strategy's runtime config (pinned to v1,
+    runners.HARNESS_TEXT_LINE_STRATEGY), plus the research opt-in keys the strategy module declares."""
     _ensure_app_import_path()
     from recognition.line_segmentation.runtime_config import PRODUCTION_STRATEGY_RUNTIME_CONFIGS
-    from recognition.line_segmentation.strategy_config import get_production_strategy_name
 
-    name = get_production_strategy_name()
+    name = runners.HARNESS_TEXT_LINE_STRATEGY
     keys = set(PRODUCTION_STRATEGY_RUNTIME_CONFIGS[name])
     if name == "local_polygons_stable_unwrap_v1":
         from recognition.line_segmentation.local_polygons_stable_unwrap import RESEARCH_OPT_IN_KEYS
@@ -906,6 +905,7 @@ def prepare_perfect_gnn_layout_pages(*, paths: ManuscriptPaths, fold: Fold, prep
         generate_xml_and_images_for_page(
             str(manuscript_root), page_id, node_labels, edges, line_segmentation_args,
             textbox_labels=[0] * len(nodes), nodes=nodes, text_content={}, reading_direction_annotations=cuts,
+            strategy_name=runners.HARNESS_TEXT_LINE_STRATEGY,
         )
         stats[page_id] = {**page_stats, **cut_stats, "gt_lines": int(len(set(gt_page.node_line.tolist()))),
                           "perfect_gnn_edges": len(edges)}

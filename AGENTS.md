@@ -95,15 +95,20 @@ OCR active learning in the GUI runs the OCR recipe revision `improved_recipe_6`
 `OCR_RUNTIME_RECIPE_REVISION`); the experiment harness applies its own
 `--ocr-recipe` to the base recipe `_base_runtime_recipe()` instead, so the GUI's
 choice never changes the experiments.
-CRAFT active learning in the GUI runs `craft_recipe_2`
+CRAFT active learning in the GUI runs `craft_recipe_3`
 (`src/craft_finetuning/recipes.py::RUNTIME_CRAFT_RECIPE`, overridable with
-`CRAFT_RUNTIME_RECIPE_REVISION`; user decision 2026-11-14). It is `craft_recipe_1`
-training plus "moves", with anchored detection: the base CRAFT detects every page,
-and the fine-tuned model only deletes and adds nodes. It removes `craft_recipe_1`'s
+`CRAFT_RUNTIME_RECIPE_REVISION`; user decision 2026-11-18). It is `craft_recipe_2`
+plus the Experiment C search's rotation-equivariant training and box-aware moves (a
+deleted node next to a drawn box; the rule awaits a dataset with drawn-box
+annotations). `craft_recipe_2` (2026-11-14) is `craft_recipe_1` training plus
+"moves", with anchored detection: the base CRAFT detects every page, and the
+fine-tuned model only deletes and adds nodes. It removes `craft_recipe_1`'s
 dense_layout regression and ties elsewhere; it missed its pre-registered acceptance
-rule by 0.0002 TextEdit and was adopted by the user. It is also the leading CRAFT
-candidate in the Experiment A harness (`--craft-recipe craft_recipe_2`), which detects
-the same anchored way.
+rule by 0.0002 TextEdit and was adopted by the user. It stays the default of the
+Experiment A and C harnesses (`--craft-recipe`), which detect the same anchored way.
+The GUI's text-line strategy is `local_polygons_stable_unwrap_v2` (2026-11-18): v1
+plus the search's ink completion and baseline-topology repairs. The research
+benchmark and the experiment harnesses stay on v1.
 The overnight separator post-processing of GNN outputs (cutting predicted links over
 coloured rules or blank channels) was dropped as not generalizable. Its cues belong in
 future GNN pre-training and feature engineering (`GNN_PRETRAINING_IMPROVEMENTS.md`).

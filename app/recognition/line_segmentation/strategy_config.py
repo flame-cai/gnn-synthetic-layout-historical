@@ -8,7 +8,7 @@ from typing import Any
 STRATEGY_ROLE_CONFIG_JSON = r"""{
   "benchmark_strategy_name": "local_polygons_stable_unwrap_v1",
   "proposed_strategy_name": null,
-  "production_strategy_name": "local_polygons_stable_unwrap_v1",
+  "production_strategy_name": "local_polygons_stable_unwrap_v2",
   "research_promotion_history": [
     {
       "promoted_strategy_name": "local_tangent_band_v1",
@@ -178,6 +178,13 @@ STRATEGY_ROLE_CONFIG_JSON = r"""{
       "adoption_timestamp_utc": "2026-05-30T09:37:04Z",
       "author_or_tool": "scripts/adopt_text_line_strategy_for_app.py",
       "reason": "Adopt current research benchmark for production after stable unwrap runtime validation."
+    },
+    {
+      "adopted_strategy_name": "local_polygons_stable_unwrap_v2",
+      "previous_production_strategy_name": "local_polygons_stable_unwrap_v1",
+      "adoption_timestamp_utc": "2026-11-18T08:01:15Z",
+      "author_or_tool": "scripts/adopt_text_line_strategy_for_app.py",
+      "reason": "Experiment C recipe search (2026-11-16..18): round-4 incumbent rot_topo's crop keys (ink completion and baseline-topology repairs, carried per line to every crop); with craft_recipe_3's rotation training -0.0050 Page CER / -0.0038 TextEdit against revision 2. User go-ahead 2026-11-18."
     }
   ]
 }

@@ -109,10 +109,21 @@ CRAFT_RECIPE_REVISIONS["expc_craft_rot"] = {
 }
 CRAFT_RECIPE_FUSION["expc_craft_rot"] = dict(CRAFT_RECIPE_FUSION["craft_recipe_2"])
 
+# craft_recipe_3 (the GUI's recipe since 2026-11-18, user decision; production adoption of the
+# Experiment C search): expc_craft_rot's training plus box-aware moves (targets.resolve_box_moves).
+# A deleted node and a box drawn within the move radius train as a negative and a positive when
+# the box marks ink the base CRAFT missed; when the box re-centres the same blob, the deleted node
+# is ignored and the box is a positive capped below its peak. Detection as craft_recipe_2. The
+# rotation training was validated in Experiment C (it is in `ink_rot` and `rot_topo`); the box rule
+# awaits a dataset with drawn-box node annotations.
+CRAFT_RECIPE_REVISIONS["craft_recipe_3"] = {**CRAFT_RECIPE_REVISIONS["expc_craft_rot"], "target.box_moves": True}
+CRAFT_RECIPE_FUSION["craft_recipe_3"] = dict(CRAFT_RECIPE_FUSION["craft_recipe_2"])
+
 # The recipe the GUI's CRAFT active learning runs (override with the
-# CRAFT_RUNTIME_RECIPE_REVISION environment variable). craft_recipe_2 since
-# 2026-11-14 (user decision); craft_recipe_1 before.
-RUNTIME_CRAFT_RECIPE = "craft_recipe_2"
+# CRAFT_RUNTIME_RECIPE_REVISION environment variable). craft_recipe_3 since
+# 2026-11-18 (user decision); craft_recipe_2 from 2026-11-14; craft_recipe_1 before.
+# Existing lineages continue from their active checkpoint with the new recipe.
+RUNTIME_CRAFT_RECIPE = "craft_recipe_3"
 
 
 def recipe_config(name: str) -> RecipeConfig:

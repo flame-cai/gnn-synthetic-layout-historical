@@ -55,6 +55,7 @@ from manuscript_craft_registry import (
     ManuscriptCraftRegistry,
     read_registry,
     replace_atomic_with_retry,
+    training_edit_count,
     update_registry,
     utc_now_iso,
     write_checkpoint_sidecar,
@@ -146,8 +147,8 @@ def _deferred_start_timestamp() -> str | None:
 
 def runtime_recipe_name() -> str:
     """`CRAFT_RUNTIME_RECIPE_REVISION`, else `recipes.RUNTIME_CRAFT_RECIPE`
-    (``craft_recipe_2`` since 2026-11-14: moves plus anchored detection;
-    ``craft_recipe_1`` before)."""
+    (``craft_recipe_3`` since 2026-11-18: rotation training and box-aware moves;
+    ``craft_recipe_2`` from 2026-11-14; ``craft_recipe_1`` before)."""
     explicit = (os.environ.get(_RECIPE_ENV) or "").strip()
     if explicit:
         return explicit
@@ -356,17 +357,41 @@ def _prune_page_snapshots(registry: ManuscriptCraftRegistry, page_id: str, newes
 
 
 def count_node_edits(snapshot_root: Path, page_id: str) -> dict:
-    """Raw CRAFT peaks versus corrected nodes, exactly as fine-tuning sees them."""
+    """Raw CRAFT peaks versus corrected nodes, exactly as fine-tuning sees them, and the edits the
+    runtime recipe's targets keep (``effective_edit_count``: moves resolved), which gate training."""
     from craft_finetuning.pages import load_page
 
     page = load_page(snapshot_root, page_id)
+    raw_edits = int(page.n_added + page.n_deleted)
     return {
         "node_count": int(len(page.nodes_xy)),
         "raw_node_count": int(len(page.raw_xy)),
         "node_added_count": int(page.n_added),
         "node_deleted_count": int(page.n_deleted),
-        "node_edit_count": int(page.n_added + page.n_deleted),
+        "node_edit_count": raw_edits,
+        "effective_edit_count": _effective_edit_count(snapshot_root, page, raw_edits),
     }
+
+
+def _effective_edit_count(snapshot_root: Path, page, raw_edits: int) -> int:
+    """Suppressed, merged, split and pasted edits of the page's target under the runtime recipe
+    (0 when every edit is a move). Falls back to the raw count if the target cannot be built."""
+    if raw_edits < 1:
+        return 0
+    region_score = snapshot_root / craft_detection.REGION_SCORE_FILENAME
+    if not region_score.exists():
+        return raw_edits
+    try:
+        from craft_finetuning.recipes import recipe_config
+        from craft_finetuning.targets import build_page_target
+
+        with np.load(region_score) as npz:
+            teacher = np.asarray(npz["region_score"], dtype=np.float32)
+        counts = build_page_target(page, teacher, recipe_config(runtime_recipe_name()).target).counts
+        return int(sum(int(counts.get(key, 0)) for key in ("suppressed", "merged", "split", "pasted")))
+    except Exception:
+        traceback.print_exc()
+        return raw_edits
 
 
 def _revision_ref(revision: dict) -> dict:
@@ -529,7 +554,7 @@ def handle_post_craft_save(
         and enabled
         and usable
         and bool(revision.get("snapshot_complete"))
-        and int(revision.get("node_edit_count") or 0) >= 1
+        and training_edit_count(revision) >= 1
     )
     if trains:
         queued, canceled = _queue_training(manuscript, root, _revision_ref(revision), orchestrator)
@@ -538,7 +563,7 @@ def handle_post_craft_save(
         result["reason"] = "duplicate_revision"
     elif not usable:
         result["reason"] = "detection_not_usable_for_supervision"
-    elif not trains and int(revision.get("node_edit_count") or 0) < 1:
+    elif not trains and training_edit_count(revision) < 1:
         result["reason"] = "no_node_edits"
     elif not enabled:
         result["reason"] = "craft_learning_disabled"
@@ -551,6 +576,7 @@ def handle_post_craft_save(
             "detection_id",
             "supervision_usable",
             "node_edit_count",
+            "effective_edit_count",
             "node_added_count",
             "node_deleted_count",
             "snapshot_complete",

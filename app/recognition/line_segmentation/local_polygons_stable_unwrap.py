@@ -161,6 +161,20 @@ LOCAL_CLEANUP_MODEL = "legacy_remap_top_bottom_cc"
 #   multiple of its ink-core band (3.79 = the OCR's pretraining crops), padding with page-median
 #   rows or dropping ink-free rows, so glyphs reach the OCR at its pretraining scale
 #   (unwrap._research_native_scale). Polygons are unchanged.
+# Production (2026-11-18): local_polygons_stable_unwrap_v2 is this strategy with these keys in its
+# runtime config (runtime_config.py), adopted from the Experiment C search (round-4 incumbent
+# `rot_topo`; experiments/downstream_ocr/EXPERIMENT_C.md). v1 keeps none of them.
+STABLE_UNWRAP_V2_CONFIG = {
+    "ink_completion_px": 10.0,
+    "baseline_single_pass": True,
+    "ring_close_min_turns": 0.875,
+    "ring_check_closed": True,
+}
+# The topology repairs reshape a line's baseline, so every unwrap of the line must apply them as the
+# strategy did. They are recorded per line ("baseline_topology_repairs" in the line metadata), and
+# ocr_crops hands them to the unwrap: crops cut without the strategy config (Read Mode, OCR training)
+# still match the polygon. A line without the record (v1, older pages) unwraps as before.
+TOPOLOGY_REPAIR_KEYS = ("baseline_single_pass", "ring_close_min_turns", "ring_check_closed")
 RESEARCH_OPT_IN_KEYS = ("non_horizontal_final_mask_normal_pad_px", "cleanup_ownership_gate", "ink_completion_px",
                         "column_envelope", "column_envelope_extent_ratio", "column_envelope_inner_ratio",
                         "column_envelope_min_area_px", "ink_end_pitch", "ink_completion_clip",
@@ -3117,6 +3131,8 @@ class LocalPolygonsStableUnwrapStrategy:
 
         polygons_by_line_numeric_id = {}
         line_details: dict[int, dict] = {}
+        repairs = {key: config[key] for key in TOPOLOGY_REPAIR_KEYS if config.get(key)}
+        topology_repairs_metadata = {"baseline_topology_repairs": repairs} if repairs else {}
         for line_numeric_id, topology in topologies.items():
             components = assignments.get(line_numeric_id, [])
             debug_line_dir = _debug_line_dir(config, line_numeric_id, topology)
@@ -3153,6 +3169,7 @@ class LocalPolygonsStableUnwrapStrategy:
                 "assigned_component_count": len(components),
                 "rejected_component_counts_by_reason": assignment_summary["rejected_box_counts_by_reason"],
                 **polygon_summary,
+                **topology_repairs_metadata,
             }
 
         tree, line_metadata = _write_result_xml(
@@ -3226,4 +3243,12 @@ class LocalPolygonsStableUnwrapStrategy:
         return result
 
 
-__all__ = ["LocalPolygonsStableUnwrapStrategy"]
+class LocalPolygonsStableUnwrapV2Strategy(LocalPolygonsStableUnwrapStrategy):
+    """The production strategy since 2026-11-18: v1's code, run with STABLE_UNWRAP_V2_CONFIG in its
+    runtime config. A name of its own, so a page's metadata says which crops it has, and the
+    research benchmark and the experiment harnesses stay on v1."""
+
+    name = "local_polygons_stable_unwrap_v2"
+
+
+__all__ = ["LocalPolygonsStableUnwrapStrategy", "LocalPolygonsStableUnwrapV2Strategy"]

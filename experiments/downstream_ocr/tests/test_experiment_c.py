@@ -618,6 +618,21 @@ class CompareTest(unittest.TestCase):
             self.assertFalse(self._compare(worse, inc, tmp / "out_w")["winner"])
 
 
+class HarnessStrategyPinTest(unittest.TestCase):
+    def test_harness_cuts_with_v1_whatever_the_app_adopts(self):
+        from experiments.downstream_ocr import experiment_c, runners
+
+        experiment_c._ensure_app_import_path()
+        from recognition.line_segmentation.local_polygons_stable_unwrap import RESEARCH_OPT_IN_KEYS
+        from recognition.line_segmentation.runtime_config import PRODUCTION_STRATEGY_RUNTIME_CONFIGS
+
+        self.assertEqual(runners.HARNESS_TEXT_LINE_STRATEGY, "local_polygons_stable_unwrap_v1")
+        self.assertEqual(
+            experiment_c.production_crop_config_keys(),
+            set(PRODUCTION_STRATEGY_RUNTIME_CONFIGS["local_polygons_stable_unwrap_v1"]) | set(RESEARCH_OPT_IN_KEYS),
+        )
+
+
 class GpuQueueTest(unittest.TestCase):
     """The queue's GPU allowlist (2026-11-16): a GPU outside the list is never tried."""
 
