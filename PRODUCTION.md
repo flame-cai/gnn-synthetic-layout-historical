@@ -781,10 +781,19 @@ only, see "CRAFT Active-Learning Runtime") improves the character detector from
 corrected nodes. They are separate opt-ins with separate lineages, and the GUI
 exposes one toggle each:
 
-- **Improve Future Reading** — OCR. Default on, preserving previous behaviour.
-- **Improve Future Layout** — layout GNN. Default off; it trains a second model.
-- **Improve Future Characters** — CRAFT. Default off, stored server-side, and
-  disabled for legacy manuscripts.
+- **Characters** — CRAFT. Default off, stored server-side, and disabled for
+  legacy manuscripts.
+- **Layout** — layout GNN. Default off; it trains a second model.
+- **Text** — OCR. Default on, preserving previous behaviour.
+
+The three switches sit under "Learn from corrections" in the top bar with fixed
+labels, so the bar never changes size with the status. Each switch's colour
+shows its state: grey off, green on and ready, pulsing blue learning now, amber
+waiting (queued, paused while a page is read, or saved pages not learned yet),
+red with "!" last update failed, striped not available. A dot on the knob means
+a model trained on this manuscript is in use. The tooltip and the collapsible
+Legend (hidden by default) give the full status text, and the Legend holds the
+layout backfill action ("Learn from N corrected pages").
 
 Layout state is manuscript-local and lives beside the OCR state:
 
@@ -1399,6 +1408,13 @@ The preview payload intentionally includes only lines that are non-straight
 according to line-segmentation metadata or have a reading-direction annotation.
 This keeps the Text Review view focused on lines where crop orientation is most
 likely to matter.
+
+`GET /semi-segment/<manuscript>/<page>` also returns `lineRegions`, mapping each
+line id of `polygons` to the id of the PAGE-XML `TextRegion` holding it. Tab in
+Text Review walks the lines of one region top to bottom before moving on to the
+next region (regions in the order of their first line on the page), and
+Shift+Tab goes back. A line outside every region counts as a region of its own,
+so a page without region annotations keeps the plain top-to-bottom order.
 
 The results ZIP route is:
 

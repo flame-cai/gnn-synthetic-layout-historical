@@ -447,6 +447,35 @@ def parse_page_xml_polygons(xml_path):
     return polygons
 
 
+def parse_page_xml_line_regions(xml_path):
+    """Map each text line's id (as keyed by parse_page_xml_polygons) to the id of
+    the TextRegion holding it. Text Review uses it to Tab through a region's lines
+    before moving to the next region. Lines outside any TextRegion are left out."""
+    line_regions = {}
+    if not os.path.exists(xml_path):
+        return line_regions
+
+    try:
+        ns = {'p': 'http://schema.primaresearch.org/PAGE/gts/pagecontent/2013-07-15'}
+        root = ET.parse(xml_path).getroot()
+
+        for region_index, region in enumerate(root.findall(".//p:TextRegion", ns)):
+            region_id = region.get('id') or f"region_{region_index}"
+            for textline in region.findall(".//p:TextLine", ns):
+                custom_attr = textline.get('custom', '')
+                if 'structure_line_id_' not in custom_attr:
+                    continue
+                try:
+                    line_id = str(custom_attr.split('structure_line_id_')[1])
+                except IndexError:
+                    continue
+                line_regions[line_id] = region_id
+    except Exception as e:
+        print(f"Error parsing XML line regions: {e}")
+
+    return line_regions
+
+
 def get_existing_text_content(xml_path):
     text_content = {}
     confidences = {}
@@ -1310,12 +1339,14 @@ def get_page_prediction(manuscript, page):
 
         xml_path = manuscript_path / "layout_analysis_output" / "page-xml-format" / f"{page}.xml"
         polygons = {}
+        line_regions = {}
         existing_data = {"text": {}, "confidences": {}}
         reading_direction_annotations = {"lineAnnotations": [], "staleAnnotations": []}
         line_image_previews = {}
         
         if xml_path.exists():
             polygons = parse_page_xml_polygons(str(xml_path))
+            line_regions = parse_page_xml_line_regions(str(xml_path))
             existing_data = get_existing_text_content(str(xml_path))
             reading_direction_annotations = get_existing_reading_direction_annotations(str(xml_path))
             line_image_previews = get_existing_line_image_previews(manuscript, page, xml_path)
@@ -1336,6 +1367,7 @@ def get_page_prediction(manuscript, page):
             "textline_labels": graph_data.get('textline_labels', []),
             "textbox_labels": graph_data.get('textbox_labels', []),
             "polygons": polygons, 
+            "lineRegions": line_regions,
             "textContent": existing_data["text"],
             "textConfidences": existing_data["confidences"],
             "readingDirectionAnnotations": reading_direction_annotations,

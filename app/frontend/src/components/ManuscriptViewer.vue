@@ -36,110 +36,180 @@
         </div>
       </div>
 
-      <!-- 2) TOP BAR CENTER -->
-      <div class="top-bar-center workflow-panel" style="justify-content: center; align-items: center; padding: 8px;">
-        <div class="workflow-controls" style="justify-content: center; width: 100%; gap: 12px;">
-          
-          <!-- OCR Active Learning Toggle (Always shown) -->
-          <div class="workflow-toggle-group" :title="ocrActiveLearningExplainer">
-            <label class="toggle-switch">
-              <input type="checkbox" v-model="activeLearningEnabled">
-              <span class="slider"></span>
-            </label>
-            <div class="workflow-toggle-copy">
-              <span class="workflow-toggle-label">Improve Future Reading</span>
-              <span class="workflow-toggle-subcopy">{{ activeLearningStatus }}</span>
-              <span class="workflow-toggle-meta">{{ activeReaderStatusLabel }}</span>
-            </div>
+      <!-- 2) TOP BAR CENTER: what learns from the corrections, and which reader reads.
+           Fixed labels only: every state is shown by the switch colour (see the
+           legend) and spelled out in each switch's tooltip, so the bar never
+           changes size with the status. -->
+      <div class="top-bar-center workflow-panel">
+        <div class="learning-block" ref="learningBlockRef">
+          <div class="bar-eyebrow-row">
+            <span id="learning-toggles-heading" class="bar-eyebrow">Learn from corrections</span>
+            <button
+              type="button"
+              class="legend-toggle"
+              :class="{ 'is-open': learningLegendOpen }"
+              :aria-expanded="learningLegendOpen ? 'true' : 'false'"
+              aria-controls="learning-legend"
+              title="What the switch colours mean, and what each model is doing now"
+              @click="learningLegendOpen = !learningLegendOpen"
+            >
+              Legend
+              <span class="legend-chevron" aria-hidden="true"></span>
+            </button>
           </div>
 
-          <!-- Layout (GNN) Active Learning Toggle (Always shown) -->
-          <div class="workflow-toggle-group" :title="layoutActiveLearningExplainer">
-            <label class="toggle-switch">
-              <input type="checkbox" v-model="layoutActiveLearningEnabled">
-              <span class="slider"></span>
-            </label>
-            <div class="workflow-toggle-copy">
-              <span class="workflow-toggle-label">Improve Future Layout</span>
-              <span class="workflow-toggle-subcopy">{{ layoutActiveLearningStatus }}</span>
-              <span class="workflow-toggle-meta">{{ layoutModelStatusLabel }}</span>
-              <button
-                v-if="layoutBackfillAvailable"
-                class="workflow-inline-action"
-                :disabled="layoutBackfillInFlight"
-                :title="layoutBackfillTitle"
-                @click="startLayoutBackfill"
-              >
-                {{ layoutBackfillLabel }}
-              </button>
-            </div>
-          </div>
-
-          <!-- CRAFT (character detector) Active Learning Toggle: server-side state;
-               disabled for manuscripts detected in bulk at upload (legacy). -->
-          <div
-            class="workflow-toggle-group"
-            :class="{ 'is-unavailable': !craftActiveLearningMeta.available }"
-            :title="craftActiveLearningExplainer"
-          >
-            <label class="toggle-switch">
-              <input
-                type="checkbox"
-                :checked="craftActiveLearningMeta.enabled"
-                :disabled="!craftActiveLearningMeta.available || craftToggleInFlight"
-                @change="setCraftActiveLearningEnabled($event.target.checked)"
-              >
-              <span class="slider"></span>
-            </label>
-            <div class="workflow-toggle-copy">
-              <span class="workflow-toggle-label">Improve Future Characters</span>
-              <span class="workflow-toggle-subcopy">{{ craftActiveLearningStatus }}</span>
-              <span class="workflow-toggle-meta">{{ craftDetectorStatusLabel }}</span>
-            </div>
-          </div>
-
-          <!-- Recognition Mode Specific Controls -->
-          <div
-            class="workflow-recognition-controls"
-            :class="{ 'is-inactive': !recognitionModeActive }"
-            :aria-hidden="!recognitionModeActive"
-          >
-            <!-- Moved OCR Engine Dropdown -->
-            <div class="recognition-engine-panel" style="padding: 4px 10px; margin: 0; background: rgba(0,0,0,0.2); border-radius: 8px; gap: 8px;">
-              <span class="recognition-engine-label" style="font-size: 0.65rem;">Read Text With</span>
-              <select
-                v-model="recognitionEngine"
-                class="workflow-select"
-                :disabled="isProcessingSave || recognitionInFlight || textRecoveryInFlight"
-                :title="recognitionEngineSelectTitle"
-                style="padding: 2px 6px; font-size: 0.75rem;"
-              >
-                <option value="local">Built-in Reader</option>
-                <option value="gemini" :disabled="!isRecognitionEngineAvailable('gemini')">Gemini</option>
-              </select>
-              <span v-if="readerSwitchNotice" class="recognition-engine-note">
-                {{ readerSwitchNotice }}
+          <div class="learning-toggles" role="group" aria-labelledby="learning-toggles-heading">
+            <!-- Characters (CRAFT): server-side state; unavailable for manuscripts
+                 detected in bulk at upload (legacy). -->
+            <label
+              class="learning-toggle"
+              :class="[`tone-${characterLearningTone}`, { 'is-unavailable': !craftActiveLearningMeta.available, 'has-own-model': characterHasOwnModel }]"
+              :title="characterLearningTooltip"
+            >
+              <span class="toggle-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  :checked="craftActiveLearningMeta.enabled"
+                  :disabled="!craftActiveLearningMeta.available || craftToggleInFlight"
+                  @change="setCraftActiveLearningEnabled($event.target.checked)"
+                >
+                <span class="slider"></span>
               </span>
-              <span v-else-if="recognitionEngine === 'gemini' && !isRecognitionEngineAvailable('gemini')" class="recognition-engine-note">
-                {{ recognitionEngineUnavailableMessage('gemini') }}
+              <span class="learning-toggle-label">Characters</span>
+            </label>
+
+            <!-- Layout (GNN) -->
+            <label
+              class="learning-toggle"
+              :class="[`tone-${layoutLearningTone}`, { 'has-own-model': layoutHasOwnModel }]"
+              :title="layoutLearningTooltip"
+            >
+              <span class="toggle-switch">
+                <input type="checkbox" role="switch" v-model="layoutActiveLearningEnabled">
+                <span class="slider"></span>
               </span>
+              <span class="learning-toggle-label">Layout</span>
+            </label>
+
+            <!-- Text (OCR) -->
+            <label
+              class="learning-toggle"
+              :class="[`tone-${textLearningTone}`, { 'has-own-model': textHasOwnModel }]"
+              :title="textLearningTooltip"
+            >
+              <span class="toggle-switch">
+                <input type="checkbox" role="switch" v-model="activeLearningEnabled">
+                <span class="slider"></span>
+              </span>
+              <span class="learning-toggle-label">Text</span>
+            </label>
+          </div>
+
+          <!-- Legend: hidden by default; floats over the page so opening it never
+               moves the bar. Also carries the live status the switches summarise. -->
+          <transition name="legend-pop">
+            <div
+              v-if="learningLegendOpen"
+              id="learning-legend"
+              class="learning-legend"
+              role="region"
+              aria-label="Learning from corrections: status and colour key"
+            >
+              <div class="legend-header">
+                <span class="legend-title">Learning from corrections</span>
+                <button type="button" class="legend-close" aria-label="Close legend" @click="learningLegendOpen = false">&times;</button>
+              </div>
+              <p class="legend-intro">
+                Each switch fine-tunes one model on this manuscript from the pages you save, so later pages need fewer corrections.
+              </p>
+
+              <div class="legend-section-label">Right now</div>
+              <ul class="legend-status-list">
+                <li v-for="row in learningStatusRows" :key="row.key" class="legend-status-row">
+                  <span
+                    class="mini-switch"
+                    :class="[`tone-${row.tone}`, { 'is-on': row.enabled, 'has-own-model': row.hasOwnModel }]"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="legend-status-name">{{ row.name }}<small>{{ row.model }}</small></span>
+                  <span class="legend-status-text">
+                    <span>{{ row.status }}</span>
+                    <span class="legend-status-meta">{{ row.modelStatus }}</span>
+                    <button
+                      v-if="row.key === 'layout' && layoutBackfillAvailable"
+                      type="button"
+                      class="workflow-inline-action"
+                      :disabled="layoutBackfillInFlight"
+                      :title="layoutBackfillTitle"
+                      @click="startLayoutBackfill"
+                    >
+                      {{ layoutBackfillLabel }}
+                    </button>
+                  </span>
+                </li>
+              </ul>
+
+              <div class="legend-section-label">Colour key</div>
+              <ul class="legend-key-list">
+                <li v-for="entry in learningLegendKey" :key="entry.label" class="legend-key-row">
+                  <span
+                    class="mini-switch"
+                    :class="[`tone-${entry.tone}`, { 'is-on': entry.on, 'has-own-model': entry.ownModel }]"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="legend-key-text"><strong>{{ entry.label }}</strong> {{ entry.meaning }}</span>
+                </li>
+              </ul>
             </div>
+          </transition>
+        </div>
+
+        <!-- Reader choice: Text Review only. Kept in place (hidden) in Page Layout
+             so switching modes never shifts the bar. -->
+        <div
+          class="reader-block"
+          :class="{ 'is-inactive': !recognitionModeActive }"
+          :aria-hidden="!recognitionModeActive"
+        >
+          <div class="bar-eyebrow-row">
+            <label for="recognition-engine-select" class="bar-eyebrow">Read text with</label>
+          </div>
+          <div class="reader-control">
+            <select
+              id="recognition-engine-select"
+              v-model="recognitionEngine"
+              class="workflow-select reader-select"
+              :class="{ 'is-unavailable': recognitionEngine === 'gemini' && !isRecognitionEngineAvailable('gemini') }"
+              :disabled="isProcessingSave || recognitionInFlight || textRecoveryInFlight"
+              :tabindex="recognitionModeActive ? 0 : -1"
+              :title="recognitionEngine === 'gemini' && !isRecognitionEngineAvailable('gemini') ? recognitionEngineUnavailableMessage('gemini') : recognitionEngineSelectTitle"
+            >
+              <option value="local">Built-in Reader</option>
+              <option value="gemini" :disabled="!isRecognitionEngineAvailable('gemini')">Gemini</option>
+            </select>
+            <!-- Transient notices float under the select instead of growing the bar. -->
+            <transition name="legend-pop">
+              <span v-if="recognitionModeActive && readerNoticeText" class="reader-notice" role="status">
+                {{ readerNoticeText }}
+              </span>
+            </transition>
           </div>
         </div>
       </div>
 
-      <!-- 3) TOP BAR RIGHT -->
-      <div class="top-bar-right top-bar-section" style="justify-content: center; gap: 6px; padding: 8px 12px;">
-        <div class="action-summary" style="align-items: center; margin-bottom: 2px; width: 100%;">
-          <span class="action-eyebrow" style="font-size: 0.75rem; font-weight: bold; color: #8cb8a7;">
-            {{ layoutModeActive ? 'Page Layout' : 'Text Review' }}
-          </span>
-          <span class="action-title" style="font-size: 0.8rem; color: #ccc; text-align: center;">
-            {{ layoutModeActive ? 'Mark the lines and structure of the page before reviewing the text.' : 'Review the text line by line and correct any reading mistakes.' }}
-          </span>
+      <!-- 3) TOP BAR RIGHT: one right-aligned row of fixed-height buttons, so the
+           bar keeps its height whatever buttons a page state shows. The primary
+           action keeps its slot even when hidden, so Save, Save & Next and
+           Download never move. The recovery action (Replace With New Layout in
+           Page Layout, Recover Text in Text Review) appears only when it applies. -->
+      <div class="top-bar-right top-bar-section">
+        <div class="bar-eyebrow-row action-summary" :title="modeSummaryText">
+          <span class="bar-eyebrow">{{ layoutModeActive ? 'Page Layout' : 'Text Review' }}</span>
+          <span class="action-title">{{ modeSummaryText }}</span>
         </div>
 
-        <div class="action-group" style="flex-wrap: nowrap; justify-content: center; gap: 8px; width: 100%;">
+        <div class="action-group">
           <span class="control-shell action-slot" :class="{ 'is-disabled': primaryTopBarActionDisabled, 'is-ghost': primaryTopBarActionHidden }" :title="primaryTopBarActionHidden ? '' : primaryTopBarActionTitle">
             <button
               class="action-btn"
@@ -148,7 +218,6 @@
               :disabled="primaryTopBarActionDisabled"
               :tabindex="primaryTopBarActionHidden ? -1 : 0"
               :aria-hidden="primaryTopBarActionHidden"
-              style="padding: 6px 12px; min-height: 32px; font-size: 0.85rem;"
             >
               {{ primaryTopBarActionLabel }}
             </button>
@@ -163,13 +232,12 @@
               class="action-btn recovery-action"
               @click="replaceWithNewLayout"
               :disabled="replaceLayoutDisabled"
-              style="padding: 6px 12px; min-height: 32px; font-size: 0.85rem;"
             >
               {{ replaceLayoutInFlight ? 'Re-reading Layout...' : 'Replace With New Layout' }}
             </button>
           </span>
           <span
-            v-if="recognitionModeActive && effectivePageWorkflow.can_edit_text && pageWorkflow.text_recovery.available"
+            v-else-if="recoverTextAvailable"
             class="control-shell action-slot"
             :class="{ 'is-disabled': recoverTextDisabled }"
             :title="recoverTextButtonTitle"
@@ -178,7 +246,6 @@
               class="action-btn recovery-action"
               @click="recoverTextFromBackup"
               :disabled="recoverTextDisabled"
-              style="padding: 6px 12px; min-height: 32px; font-size: 0.85rem;"
             >
               {{ textRecoveryInFlight ? 'Recovering...' : 'Recover Text' }}
             </button>
@@ -189,13 +256,12 @@
               :class="{ recommended: topBarActionState.recommendedAction === 'commit' }"
               @click="saveCurrentPage"
               :disabled="commitActionDisabled"
-              style="padding: 6px 12px; min-height: 32px; font-size: 0.85rem;"
             >
               Save Page
             </button>
           </span>
           <span class="control-shell action-slot" :class="{ 'is-disabled': commitAndNextDisabled, 'is-ghost': recognitionModeRequiresLayoutReturn }" :title="recognitionModeRequiresLayoutReturn ? '' : commitAndNextButtonTitle">
-            <button class="action-btn forward-action" @click="saveAndGoNext" :disabled="commitAndNextDisabled" style="padding: 6px 12px; min-height: 32px; font-size: 0.85rem;">
+            <button class="action-btn forward-action" @click="saveAndGoNext" :disabled="commitAndNextDisabled">
               Save & Next Page
             </button>
           </span>
@@ -206,8 +272,8 @@
             </button>
           </span>
           -->
-          <span class="control-shell" :class="{ 'is-disabled': downloadResultsDisabled }" :title="downloadResultsButtonTitle">
-            <button class="action-btn secondary-action" @click="downloadResults" :disabled="downloadResultsDisabled" style="padding: 6px 12px; min-height: 32px; font-size: 0.85rem;">
+          <span class="control-shell action-slot" :class="{ 'is-disabled': downloadResultsDisabled }" :title="downloadResultsButtonTitle">
+            <button class="action-btn secondary-action" @click="downloadResults" :disabled="downloadResultsDisabled">
               Download Manuscript
             </button>
           </span>
@@ -514,8 +580,8 @@
                     @keydown="handleRecognitionInput"
                     @beforeinput="handleTextEditAttempt"
                     @blur="handleInputBlur"
-                    @keydown.tab.prevent="focusNextLine(false)"
-                    @keydown.shift.tab.prevent="focusNextLine(true)"
+                    @keydown.tab.exact.prevent="focusNextLine(false)"
+                    @keydown.shift.tab.exact.prevent="focusNextLine(true)"
                     placeholder="Type text here..."
                     :style="{ 
                         fontSize: getDynamicFontSize(),
@@ -624,26 +690,33 @@
            <div class="mode-tools-section">
              <div class="mode-tools-label">Typing Tools</div>
              <div class="mode-tools-controls">
-               <div
-                 class="workflow-toggle-group compact bottom-tools-toggle"
-                 title="Switch between the Devanagari and English keyboard. Shortcut: Ctrl+K, which keeps your place in the line you are typing."
+               <!-- A button, not a label + checkbox: pressing it must not take focus
+                    from the line being typed, so the line stays open and keeps its
+                    cursor, exactly as with Ctrl+K. -->
+               <button
+                 type="button"
+                 role="switch"
+                 class="workflow-toggle-group compact bottom-tools-toggle keyboard-switch"
+                 :aria-checked="devanagariModeEnabled ? 'true' : 'false'"
+                 title="Switch between the Devanagari and English keyboard (Ctrl+K). The line you are typing stays open and keeps its cursor."
+                 @mousedown.prevent
+                 @click="toggleDevanagariKeyboard"
                >
-                 <label class="toggle-switch">
-                   <input type="checkbox" v-model="devanagariModeEnabled">
+                 <span class="toggle-switch" :class="{ 'is-on': devanagariModeEnabled }" aria-hidden="true">
                    <span class="slider"></span>
-                 </label>
-                 <div class="workflow-toggle-copy">
+                 </span>
+                 <span class="workflow-toggle-copy">
                    <span class="workflow-toggle-label">Keyboard</span>
                    <span class="workflow-toggle-subcopy">Devanagari (Ctrl+K)</span>
-                 </div>
-               </div>
+                 </span>
+               </button>
 
                <div
                  v-show="devanagariModeEnabled"
                  class="bottom-palette-slot"
                  :aria-hidden="!devanagariModeEnabled"
                >
-                 <CharacterPalette />
+                 <CharacterPalette :insert-character="insertCharacterAtCursor" />
                </div>
              </div>
            </div>
@@ -747,7 +820,7 @@
              <ul>
                <!-- <li><strong>Read Text:</strong> Press <code>R</code> to read the page or read it again.</li> -->
                <!-- <li><strong>Save:</strong> Press <code>S</code> to save, or <code>Shift+S</code>/<code>Ctrl+Enter</code> to save and open the next page.</li> -->
-               <li><strong>Navigate:</strong> Press <code>Tab</code> for the next line, <code>Shift+Tab</code> for the previous line.</li>
+               <li><strong>Navigate:</strong> Press <code>Tab</code> for the next line: through the lines of the current text region, then on to the next region. <code>Shift+Tab</code> goes back.</li>
                <li><strong>Keyboard:</strong> Press <code>Ctrl+K</code> to switch between the Devanagari and English keyboard without leaving the line you are typing.</li>
                <li v-if="devanagariModeEnabled"><strong>Keys:</strong> Type phonetically (for example, <code>k</code> gives <code>क</code>). Use <code>q</code> for halant.</li>
              </ul>
@@ -799,7 +872,10 @@ import { useRouter } from 'vue-router'
 import edgeWebm from '../tutorial/_edge.webm'
 import regionWebm from '../tutorial/_textbox.webm'
 import nodeWebm from '../tutorial/_node.webm'
-import { handleInput as handleDevanagariInput } from '../typing-utils/devanagariInputUtils.js'
+import {
+  handleInput as handleDevanagariInput,
+  resetInputState as resetDevanagariInputState,
+} from '../typing-utils/devanagariInputUtils.js'
 import CharacterPalette from '../typing-utils/CharacterPalette.vue'
 
 const props = defineProps({
@@ -843,7 +919,7 @@ const setMode = (mode) => {
     layoutModeActive.value = true
   } else if (mode === 'recognition') {
     recognitionModeActive.value = true
-    sortLinesTopToBottom()
+    sortLinesInReadingOrder()
     if(sortedLineIds.value.length > 0 && !focusedLineId.value) {
         activateInput(sortedLineIds.value[0])
     }
@@ -1037,6 +1113,8 @@ function resetReadingDirectionHoverState() {
 // Recognition Data
 const localTextContent = reactive({}) 
 const pagePolygons = ref({}) 
+// line id -> id of the PAGE-XML TextRegion holding it; orders Tab region by region
+const lineRegions = ref({})
 const lineImagePreviews = ref({})
 const focusedLineId = ref(null)
 const sortedLineIds = ref([])
@@ -1835,28 +1913,28 @@ const craftActiveLearningStatus = computed(() => {
 const craftActiveLearningExplainer = computed(() => {
   if (!craftActiveLearningMeta.available) {
     return (
-      'Improve Future Characters is not available for this manuscript: its characters were ' +
+      'Character learning is not available for this manuscript: its characters were ' +
       'detected all at once when it was uploaded. Upload the manuscript again to detect each ' +
       'page when it is opened and learn the character detector from your node corrections.'
     )
   }
   return (
-    'Improve Future Characters (character detector active learning): each page whose ' +
-    'character nodes you add or delete and save in Layout Mode is used to fine-tune the ' +
+    'Character learning (CRAFT character detector): each page whose ' +
+    'character nodes you add or delete and save in Page Layout is used to fine-tune the ' +
     'character detector for this manuscript, so pages you open later start with better ' +
     'nodes. Runs in the background; pages you have saved are never re-detected.'
   )
 })
 
 const ocrActiveLearningExplainer =
-  'Improve Future Reading (OCR active learning): each page whose text you correct and save ' +
-  'in Read Mode is used to fine-tune the recognition model for this manuscript, so the text ' +
+  'Text learning (OCR reader): each page whose text you correct and save ' +
+  'in Text Review is used to fine-tune the recognition model for this manuscript, so the text ' +
   'predicted on later pages needs less correction. Runs in the background; your corrections ' +
   'are never overwritten.'
 
 const layoutActiveLearningExplainer =
-  'Improve Future Layout (layout active learning): each page whose text-line graph you ' +
-  'correct and save in Layout Mode is used to fine-tune the layout model for this ' +
+  'Layout learning (GNN layout model): each page whose text-line graph you ' +
+  'correct and save in Page Layout is used to fine-tune the layout model for this ' +
   'manuscript, so nodes and edges predicted on later pages need less correction. Runs in the ' +
   'background and only affects pages you have not corrected yet; opening a page never waits ' +
   'for training to finish.'
@@ -1878,6 +1956,153 @@ const layoutBackfillTitle = computed(() => {
     'corrected in this manuscript, in one background run.'
   )
 })
+
+// --- Learning switches: one colour per state instead of status text ---
+// The switch track is coloured by what the model's learning is doing; the knob
+// carries a dot once this manuscript has a model of its own. The legend shows
+// the same key and the full status text.
+const LEARNING_TONE_LABELS = {
+  off: 'Off',
+  ready: 'On, ready',
+  running: 'Learning now',
+  waiting: 'Waiting',
+  failed: 'Last update failed',
+  unavailable: 'Not available',
+}
+
+const learningToneFor = ({ available = true, enabled, code, pendingJobs = [], waiting = false }) => {
+  if (!available) return 'unavailable'
+  if (code === 'failed') return 'failed'
+  if (code === 'running') return 'running'
+  if (waiting || pendingJobs.length > 0 || ['queued', 'paused_for_ocr', 'needs_rebase'].includes(code)) return 'waiting'
+  return enabled ? 'ready' : 'off'
+}
+
+const isOwnCheckpoint = (checkpointId) => Boolean(checkpointId) && checkpointId !== 'base'
+
+const characterLearningTone = computed(() => learningToneFor({
+  available: craftActiveLearningMeta.available,
+  enabled: craftActiveLearningMeta.enabled,
+  code: craftActiveLearningMeta.code,
+  pendingJobs: craftActiveLearningMeta.pending_jobs,
+}))
+const layoutLearningTone = computed(() => learningToneFor({
+  enabled: layoutActiveLearningEnabled.value,
+  code: layoutActiveLearningMeta.code,
+  pendingJobs: layoutActiveLearningMeta.pending_jobs,
+  // corrected pages the model has not learned from yet (the legend offers "Learn")
+  waiting: layoutBackfillAvailable.value,
+}))
+const textLearningTone = computed(() => learningToneFor({
+  enabled: activeLearningEnabled.value,
+  code: activeLearningMeta.code,
+  pendingJobs: activeLearningMeta.pending_jobs,
+}))
+
+const characterHasOwnModel = computed(() => isOwnCheckpoint(craftActiveLearningMeta.active_checkpoint_id))
+const layoutHasOwnModel = computed(() => isOwnCheckpoint(layoutActiveLearningMeta.active_checkpoint_id))
+const textHasOwnModel = computed(() => isOwnCheckpoint(activeLearningMeta.active_checkpoint_id))
+
+const learningTooltip = (heading, tone, status, modelStatus, explainer, extra = '') =>
+  [`${heading}: ${LEARNING_TONE_LABELS[tone]}`, status, modelStatus, extra, '', explainer]
+    .filter((line, index) => line || index === 4)
+    .join('\n')
+
+const characterLearningTooltip = computed(() => learningTooltip(
+  'Characters (CRAFT)',
+  characterLearningTone.value,
+  craftActiveLearningStatus.value,
+  craftDetectorStatusLabel.value,
+  craftActiveLearningExplainer.value,
+))
+const layoutLearningTooltip = computed(() => learningTooltip(
+  'Layout (GNN)',
+  layoutLearningTone.value,
+  layoutActiveLearningStatus.value,
+  layoutModelStatusLabel.value,
+  layoutActiveLearningExplainer,
+  layoutBackfillAvailable.value ? `${layoutBackfillLabel.value}: open the legend.` : '',
+))
+const textLearningTooltip = computed(() => learningTooltip(
+  'Text (OCR)',
+  textLearningTone.value,
+  activeLearningStatus.value,
+  activeReaderStatusLabel.value,
+  ocrActiveLearningExplainer,
+))
+
+const learningStatusRows = computed(() => [
+  {
+    key: 'characters', name: 'Characters', model: 'CRAFT',
+    tone: characterLearningTone.value, enabled: craftActiveLearningMeta.enabled,
+    hasOwnModel: characterHasOwnModel.value,
+    status: craftActiveLearningStatus.value, modelStatus: craftDetectorStatusLabel.value,
+  },
+  {
+    key: 'layout', name: 'Layout', model: 'GNN',
+    tone: layoutLearningTone.value, enabled: layoutActiveLearningEnabled.value,
+    hasOwnModel: layoutHasOwnModel.value,
+    status: layoutActiveLearningStatus.value, modelStatus: layoutModelStatusLabel.value,
+  },
+  {
+    key: 'text', name: 'Text', model: 'OCR',
+    tone: textLearningTone.value, enabled: activeLearningEnabled.value,
+    hasOwnModel: textHasOwnModel.value,
+    status: activeLearningStatus.value, modelStatus: activeReaderStatusLabel.value,
+  },
+])
+
+const learningLegendKey = [
+  { tone: 'off', on: false, label: 'Off.', meaning: 'Saved pages are not used to train this model.' },
+  { tone: 'ready', on: true, label: 'On.', meaning: 'Ready: the next page you save is learned from.' },
+  { tone: 'running', on: true, label: 'Learning now.', meaning: 'Training in the background; keep working.' },
+  { tone: 'waiting', on: true, label: 'Waiting.', meaning: 'Queued, paused while a page is read, or saved pages not learned yet.' },
+  { tone: 'failed', on: true, label: 'Failed.', meaning: 'The last update did not finish. Your corrections are kept.' },
+  { tone: 'unavailable', on: false, label: 'Not available.', meaning: 'This manuscript cannot train this model.' },
+  { tone: 'ready', on: true, ownModel: true, label: 'Dot on the knob:', meaning: 'a model trained on this manuscript is in use. No dot: the built-in model.' },
+]
+
+const learningLegendOpen = ref(false)
+const learningBlockRef = ref(null)
+
+const closeLearningLegendOnOutsidePress = (event) => {
+  if (learningBlockRef.value && !learningBlockRef.value.contains(event.target)) {
+    learningLegendOpen.value = false
+  }
+}
+const closeLearningLegendOnEscape = (event) => {
+  if (event.key === 'Escape') learningLegendOpen.value = false
+}
+watch(learningLegendOpen, (open) => {
+  if (open) {
+    document.addEventListener('mousedown', closeLearningLegendOnOutsidePress)
+    document.addEventListener('keydown', closeLearningLegendOnEscape)
+  } else {
+    document.removeEventListener('mousedown', closeLearningLegendOnOutsidePress)
+    document.removeEventListener('keydown', closeLearningLegendOnEscape)
+  }
+})
+
+const modeSummaryText = computed(() => (
+  layoutModeActive.value
+    ? 'Mark the lines and structure of the page before reviewing the text.'
+    : 'Review the text line by line and correct any reading mistakes.'
+))
+
+// Reader notices float under the reader select rather than growing the bar.
+const readerNoticeText = computed(() => {
+  if (readerSwitchNotice.value) return readerSwitchNotice.value
+  if (recognitionEngine.value === 'gemini' && !isRecognitionEngineAvailable('gemini')) {
+    return recognitionEngineUnavailableMessage('gemini')
+  }
+  return ''
+})
+
+const recoverTextAvailable = computed(() =>
+  recognitionModeActive.value &&
+  Boolean(effectivePageWorkflow.value.can_edit_text) &&
+  Boolean(pageWorkflow.text_recovery.available)
+)
 
 // "Replace With New Layout" is the layout counterpart of "Replace With New
 // Reading": only meaningful in Layout Mode on a page that already has a saved
@@ -3035,6 +3260,40 @@ const toggleDevanagariKeyboard = () => {
     });
 }
 
+// The rare-character palette types its character at the caret of the open
+// line, replacing any selection, and the line stays open with the caret after
+// the new character. Returns 'inserted'; 'blocked' when the layout-change
+// recovery prompt has to be answered first (as for typing); or null when no
+// line is open, so the palette copies the character instead.
+const insertCharacterAtCursor = (char) => {
+    const lineId = focusedLineId.value;
+    const input = activeInput.value;
+    if (!char || !lineId || !input || !recognitionModeActive.value || !effectivePageWorkflow.value.can_edit_text) {
+        return null;
+    }
+    if (guardTextEditWithRecoveryPrompt(lineId)) return 'blocked';
+
+    const text = localTextContent[lineId] || '';
+    const start = Number.isInteger(input.selectionStart) ? Math.min(input.selectionStart, text.length) : text.length;
+    const end = Number.isInteger(input.selectionEnd) ? Math.min(Math.max(input.selectionEnd, start), text.length) : start;
+    localTextContent[lineId] = text.slice(0, start) + char + text.slice(end);
+    // An inserted character ends any multi-key Devanagari sequence, as Space does.
+    resetDevanagariInputState();
+
+    const caret = start + char.length;
+    nextTick(() => {
+        const lineInput = activeInput.value;
+        if (!lineInput || focusedLineId.value !== lineId) return;
+        if (document.activeElement !== lineInput) lineInput.focus();
+        try {
+            lineInput.setSelectionRange(caret, caret);
+        } catch (err) {
+            // Selection APIs can reject on a detached input; focus is enough.
+        }
+    });
+    return 'inserted';
+}
+
 const pointsToSvgString = (pts) => {
     if(!pts) return "";
     return pts.map(p => `${scaleX(p[0])},${scaleY(p[1])}`).join(" ");
@@ -3067,13 +3326,26 @@ const clampFloaterLeft = (left, width) => {
     return clamp(left, 4, maxLeft);
 }
 
-const sortLinesTopToBottom = () => {
-    const ids = Object.keys(pagePolygons.value);
-    if(ids.length === 0) {
-        sortedLineIds.value = [];
-        return;
-    }
-    
+// Tab order in Text Review. Lines are read region by region: every line of a
+// text region, top to bottom, before the next region. Regions come in the
+// order of their first line on the page. A line without a known region (an
+// older backend, or a line outside every TextRegion) is a region of its own,
+// so a page without regions keeps the plain top-to-bottom order.
+const sortLinesInReadingOrder = () => {
+    const pageOrder = sortLineIdsTopToBottom(Object.keys(pagePolygons.value));
+    const linesByRegion = new Map();
+    pageOrder.forEach((id) => {
+        const regionId = lineRegions.value[id];
+        const regionKey = regionId ? `region:${regionId}` : `line:${id}`;
+        if (!linesByRegion.has(regionKey)) linesByRegion.set(regionKey, []);
+        linesByRegion.get(regionKey).push(id);
+    });
+    sortedLineIds.value = [...linesByRegion.values()].flat();
+}
+
+const sortLineIdsTopToBottom = (ids) => {
+    if(ids.length === 0) return [];
+
     const stats = ids.map(id => {
         const pts = pagePolygons.value[id];
         const ys = pts.map(p => p[1]);
@@ -3090,8 +3362,8 @@ const sortLinesTopToBottom = () => {
         if(Math.abs(diffY) > 20) return diffY; 
         return a.minX - b.minX;
     });
-    
-    sortedLineIds.value = stats.map(s => s.id);
+
+    return stats.map(s => s.id);
 }
 
 const getActiveInputStyle = () => {
@@ -3449,6 +3721,7 @@ const fetchPageData = async (manuscript, page, isRefresh = false, autoPrepareRec
   resetTextboxRegionSelection()
   replaceLocalRecognitionData({}, {})
   pagePolygons.value = {}
+  lineRegions.value = {}
   lineImagePreviews.value = {}
   sortedLineIds.value = []
   let shouldAutoPrepareCurrentPage = false
@@ -3493,6 +3766,7 @@ const fetchPageData = async (manuscript, page, isRefresh = false, autoPrepareRec
     }
     
     if (data.polygons) pagePolygons.value = data.polygons;
+    lineRegions.value = data.lineRegions || {}
     lineImagePreviews.value = data.lineImagePreviews || {}
     replaceLocalRecognitionData(data.textContent || {}, data.textConfidences || {})
     clearTextRecoveryHighlights()
@@ -3514,7 +3788,7 @@ const fetchPageData = async (manuscript, page, isRefresh = false, autoPrepareRec
     resetWorkingGraph()
     loadReadingDirectionAnnotationsFromPageData(data.readingDirectionAnnotations)
     syncSavedTextboxLabelsSnapshot(graph.value?.nodes?.length || 0)
-    sortLinesTopToBottom()
+    sortLinesInReadingOrder()
   } catch (err) {
     console.error(err)
     error.value = err.message
@@ -3579,7 +3853,7 @@ const recognizeCurrentPage = async ({ focusAfter = false, suppressErrors = false
     if (data.layoutActiveLearning) applyLayoutActiveLearningState(data.layoutActiveLearning)
     rescheduleActiveLearningPolling(activeLearningPollDelayMs.immediate)
     if (data.pageWorkflow) applyPageWorkflow(data.pageWorkflow)
-    sortLinesTopToBottom()
+    sortLinesInReadingOrder()
     if (focusAfter && sortedLineIds.value.length > 0) {
       activateInput(sortedLineIds.value[0])
     }
@@ -3644,7 +3918,7 @@ const recoverTextFromBackup = async () => {
     if (data.activeLearning) applyActiveLearningState(data.activeLearning)
     if (data.layoutActiveLearning) applyLayoutActiveLearningState(data.layoutActiveLearning)
     if (data.pageWorkflow) applyPageWorkflow(data.pageWorkflow)
-    sortLinesTopToBottom()
+    sortLinesInReadingOrder()
     if (!focusedLineId.value && sortedLineIds.value.length > 0) {
       activateInput(sortedLineIds.value[0])
     }
@@ -4950,6 +5224,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleGlobalKeyDown)
   window.removeEventListener('keyup', handleGlobalKeyUp)
   window.removeEventListener('blur', handleWindowBlur)
+  document.removeEventListener('mousedown', closeLearningLegendOnOutsidePress)
+  document.removeEventListener('keydown', closeLearningLegendOnEscape)
   cancelBoxDrag()
   if (pointAddHintTimeoutId !== null) {
     window.clearTimeout(pointAddHintTimeoutId)
@@ -5006,7 +5282,10 @@ watch(recognitionModeActive, (val) => {
 /* Replace existing .top-bar */
 .top-bar {
   display: grid;
-  grid-template-columns: minmax(240px, 1.2fr) minmax(320px, 1.05fr) minmax(520px, 2.15fr);
+  /* The centre card is sized by its content, which is fixed (three labelled
+     switches and the reader select), so the columns never move with state. */
+  grid-template-columns: minmax(240px, 1fr) auto minmax(520px, 2fr);
+  grid-template-areas: "nav learn actions";
   align-items: stretch;
   gap: 10px;
   padding: 8px 10px;
@@ -5015,7 +5294,17 @@ watch(recognitionModeActive, (val) => {
   border-bottom: 1px solid #3d3d3d;
   flex-shrink: 0;
   z-index: 10;
+  /* Learning-switch colours, shared by the switches and their legend */
+  --tone-off: #616161;
+  --tone-ready: #43a047;
+  --tone-running: #448aff;
+  --tone-waiting: #e09b00;
+  --tone-failed: #e5484d;
+  --tone-unavailable: repeating-linear-gradient(135deg, #3b3b3b 0 3px, #4d4d4d 3px 6px);
 }
+.top-bar-left { grid-area: nav; }
+.top-bar-center { grid-area: learn; }
+.top-bar-right { grid-area: actions; }
 
 .fixed-ui-compensated {
   zoom: var(--fixed-ui-zoom, 1);
@@ -5170,8 +5459,8 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .workflow-panel {
   display: flex;
   align-items: stretch;
-  gap: 18px;
-  padding: 12px 16px;
+  gap: 16px;
+  padding: 10px 14px;
   background: linear-gradient(135deg, rgba(23, 23, 23, 0.95), rgba(41, 41, 41, 0.92));
   border: 1px solid #3b3b3b;
   border-radius: 12px;
@@ -5249,38 +5538,6 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   text-overflow: ellipsis;
 }
 
-.workflow-controls {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-content: center;
-}
-
-.workflow-recognition-controls {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: nowrap;
-  justify-content: flex-end;
-  align-content: center;
-  min-height: 44px;
-  min-width: 0;
-}
-
-.workflow-recognition-controls.is-inactive,
-.workflow-palette-slot.is-inactive {
-  visibility: hidden;
-  pointer-events: none;
-}
-
-.workflow-palette-slot {
-  display: inline-flex;
-  align-items: center;
-  min-height: 40px;
-}
-
 .workflow-toggle-group {
   display: flex;
   align-items: center;
@@ -5294,14 +5551,6 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .workflow-toggle-group.compact {
   padding-right: 2px;
-}
-
-.workflow-toggle-group.is-unavailable {
-  opacity: 0.55;
-}
-
-.workflow-toggle-group.is-unavailable .slider {
-  cursor: not-allowed;
 }
 
 .workflow-toggle-copy {
@@ -5320,13 +5569,6 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   font-size: 0.68rem;
   color: #9fd4ff;
   line-height: 1;
-}
-
-.workflow-toggle-meta {
-  font-size: 0.66rem;
-  color: #c9d0d7;
-  line-height: 1.1;
-  white-space: nowrap;
 }
 
 .workflow-inline-action {
@@ -5363,22 +5605,369 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   cursor: pointer;
 }
 
+/* --- Shared two-row rhythm of the top-bar cards: an eyebrow row, then controls --- */
+.bar-eyebrow-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 18px;
+  min-width: 0;
+}
+
+.bar-eyebrow {
+  font-size: 0.64rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #8cb8a7;
+  white-space: nowrap;
+}
+
+/* --- Learning switches --- */
+.learning-block {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.learning-toggles {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  height: 28px;
+}
+
+.learning-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.learning-toggle-label {
+  font-size: 0.8rem;
+  color: #ececec;
+  white-space: nowrap;
+}
+
+.learning-toggle.tone-off .slider { background-color: var(--tone-off); }
+.learning-toggle.tone-ready .slider { background-color: var(--tone-ready); }
+.learning-toggle.tone-running .slider {
+  background-color: var(--tone-running);
+  animation: learning-pulse 1.8s ease-out infinite;
+}
+.learning-toggle.tone-waiting .slider { background-color: var(--tone-waiting); }
+.learning-toggle.tone-failed .slider { background-color: var(--tone-failed); }
+.learning-toggle.is-unavailable { cursor: not-allowed; }
+.learning-toggle.is-unavailable .slider { background: var(--tone-unavailable); cursor: not-allowed; }
+.learning-toggle.is-unavailable .learning-toggle-label { color: #8a8a8a; }
+
+/* Failed: an "!" on the knob, so the state does not rest on red alone */
+.learning-toggle.tone-failed .slider:before {
+  content: "!";
+  color: var(--tone-failed);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 14px;
+  text-align: center;
+}
+
+/* A model of this manuscript's own: a dot on the knob, which moves with it */
+.learning-toggle.has-own-model:not(.tone-failed) .slider:after {
+  content: "";
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  left: 7px;
+  bottom: 7px;
+  border-radius: 50%;
+  background: #1e1e1e;
+  transition: transform 0.4s;
+}
+.learning-toggle.has-own-model input:checked + .slider:after { transform: translateX(14px); }
+
+.learning-toggle input:focus-visible + .slider {
+  outline: 2px solid #00e5ff;
+  outline-offset: 2px;
+}
+
+@keyframes learning-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(68, 138, 255, 0.6); }
+  70% { box-shadow: 0 0 0 6px rgba(68, 138, 255, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(68, 138, 255, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .learning-toggle.tone-running .slider,
+  .mini-switch.tone-running { animation: none; }
+}
+
+.legend-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  padding: 0 6px;
+  font-size: 0.66rem;
+  color: #b5b5b5;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.legend-toggle:hover,
+.legend-toggle.is-open {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+.legend-toggle:focus-visible,
+.legend-close:focus-visible {
+  outline: 2px solid #00e5ff;
+  outline-offset: 1px;
+}
+.legend-chevron {
+  width: 0;
+  height: 0;
+  border-left: 3.5px solid transparent;
+  border-right: 3.5px solid transparent;
+  border-top: 4px solid currentColor;
+  transition: transform 0.2s ease;
+}
+.legend-toggle.is-open .legend-chevron { transform: rotate(180deg); }
+
+.learning-legend {
+  position: absolute;
+  top: calc(100% + 18px);
+  left: -14px;
+  width: 392px;
+  max-height: min(560px, calc(100vh - 140px));
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 14px 16px 16px;
+  background: #1f1f1f;
+  border: 1px solid #3d3d3d;
+  border-radius: 12px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+  z-index: 60;
+  cursor: default;
+}
+
+.legend-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.legend-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #f2f2f2;
+}
+.legend-close {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.05rem;
+  line-height: 1;
+  color: #9a9a9a;
+  background: transparent;
+  border-radius: 6px;
+}
+.legend-close:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+.legend-intro {
+  margin: 6px 0 0;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: #b5b5b5;
+}
+.legend-section-label {
+  margin: 14px 0 8px;
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #8cb8a7;
+}
+.legend-status-list,
+.legend-key-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.legend-status-row {
+  display: grid;
+  grid-template-columns: 26px 78px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: start;
+  font-size: 0.74rem;
+}
+.legend-status-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  color: #efefef;
+  font-weight: 600;
+}
+.legend-status-name small {
+  font-size: 0.6rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: #8a8a8a;
+}
+.legend-status-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  color: #d6d6d6;
+  line-height: 1.35;
+}
+.legend-status-meta { color: #9a9a9a; }
+.legend-key-row {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: center;
+  font-size: 0.73rem;
+  line-height: 1.4;
+  color: #c4c4c4;
+}
+.legend-key-text strong { color: #efefef; font-weight: 600; }
+
+/* Small static copy of a learning switch, for the legend */
+.mini-switch {
+  position: relative;
+  display: inline-block;
+  width: 26px;
+  height: 15px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: var(--tone-off);
+}
+.mini-switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+}
+.mini-switch.is-on::before { transform: translateX(11px); }
+.mini-switch.has-own-model:not(.tone-failed)::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #1e1e1e;
+}
+.mini-switch.is-on.has-own-model::after { transform: translateX(11px); }
+.mini-switch.tone-ready { background: var(--tone-ready); }
+.mini-switch.tone-running { background: var(--tone-running); animation: learning-pulse 1.8s ease-out infinite; }
+.mini-switch.tone-waiting { background: var(--tone-waiting); }
+.mini-switch.tone-failed { background: var(--tone-failed); }
+.mini-switch.tone-failed::before {
+  content: "!";
+  color: var(--tone-failed);
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 11px;
+  text-align: center;
+}
+.mini-switch.tone-unavailable { background: var(--tone-unavailable); }
+
+.legend-pop-enter-active,
+.legend-pop-leave-active {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.legend-pop-enter-from,
+.legend-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* --- Reader choice (Text Review only) --- */
+.reader-block {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  width: 156px;
+  padding-left: 16px;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+}
+.reader-block.is-inactive {
+  visibility: hidden;
+  pointer-events: none;
+}
+.reader-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 28px;
+}
+.reader-select {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 0.78rem;
+}
+.reader-select.is-unavailable { border-color: rgba(255, 179, 0, 0.7); }
+.reader-select:focus-visible { outline: 2px solid #00e5ff; outline-offset: 1px; }
+.reader-notice {
+  position: absolute;
+  top: calc(100% + 14px);
+  right: 0;
+  width: 260px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: #ffe2a8;
+  background: #262016;
+  border: 1px solid rgba(255, 179, 0, 0.45);
+  border-radius: 8px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
+  z-index: 60;
+  pointer-events: none;
+}
+
 .top-bar-right {
   justify-content: center;
 }
 
-.action-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
+.top-bar-right.top-bar-section {
+  gap: 8px;
+  padding: 10px 14px;
 }
 
-.action-eyebrow {
-  font-size: 0.68rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: #8cb8a7;
+/* One line, whatever the mode: the sentence is cut with an ellipsis and shown
+   whole in the tooltip, so it never pushes the buttons down. */
+.action-summary {
+  width: 100%;
+}
+
+.action-summary .action-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #bdbdbd;
+  font-size: 0.76rem;
+  font-weight: 400;
 }
 
 .action-title-row {
@@ -5412,25 +6001,6 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   line-height: 1.35;
 }
 
-.recognition-engine-panel {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid rgba(108, 181, 240, 0.16);
-  background: linear-gradient(180deg, rgba(48, 116, 170, 0.14), rgba(48, 116, 170, 0.06));
-}
-
-.recognition-engine-label {
-  font-size: 0.72rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #9fd4ff;
-  white-space: nowrap;
-}
-
 .recognition-engine-controls {
   display: flex;
   align-items: center;
@@ -5448,19 +6018,16 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   line-height: 1.3;
 }
 
-.recognition-engine-note {
-  color: #ffd89f;
-  font-size: 0.68rem;
-  line-height: 1.25;
-  max-width: 260px;
-}
-
 .top-bar-right .action-group {
   width: 100%;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
   gap: 8px;
-  align-items: stretch;
+}
+
+.top-bar-right .action-slot {
+  flex: 0 1 168px;
 }
 
 .control-shell {
@@ -5496,11 +6063,20 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 
 .top-bar-right .action-btn {
-  min-height: 40px;
+  /* Fixed height with room for two lines: a long label wraps inside its
+     button instead of making the bar taller. */
+  height: 36px;
+  min-height: 36px;
   width: 100%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  padding: 0 10px;
+  font-size: 0.8rem;
+  line-height: 1.15;
+  text-align: center;
+  overflow: hidden;
+  border-radius: 8px;
 }
 
 .top-bar-right .action-btn.recommended {
@@ -5948,6 +6524,19 @@ code { background: #424242; color: #ffb74d; padding: 2px 4px; border-radius: 3px
 }
 input:checked + .slider { background-color: #4CAF50; }
 input:checked + .slider:before { transform: translateX(14px); }
+.toggle-switch.is-on .slider { background-color: #4CAF50; }
+.toggle-switch.is-on .slider:before { transform: translateX(14px); }
+
+.keyboard-switch {
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.keyboard-switch:focus-visible {
+  outline: 2px solid #00e5ff;
+  outline-offset: 2px;
+}
 
 .confidence-strip {
     background: rgba(0,0,0,0.6);
@@ -6118,35 +6707,10 @@ input:checked + .slider:before { transform: translateX(14px); }
 
 @media (max-width: 1380px) {
   .top-bar {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .top-bar-left {
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: center;
-  }
-
-  .page-controls {
-    justify-content: flex-start;
-    margin-left: 0;
-  }
-
-  .top-bar-center.workflow-panel {
-    grid-column: 1 / -1;
-  }
-
-  .workflow-panel {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .workflow-controls {
-    justify-content: flex-start;
-  }
-
-  .top-bar-right .action-group {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "nav learn"
+      "actions actions";
   }
 
   .primary-actions {
@@ -6157,10 +6721,6 @@ input:checked + .slider:before { transform: translateX(14px); }
     justify-content: flex-start;
   }
 
-  .recognition-engine-panel {
-    align-items: flex-start;
-  }
-
   .recognition-status-grid {
     grid-template-columns: 1fr;
   }
@@ -6169,23 +6729,10 @@ input:checked + .slider:before { transform: translateX(14px); }
 @media (max-width: 980px) {
   .top-bar {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .top-bar-center.workflow-panel {
-    grid-column: auto;
-  }
-
-  .page-stepper {
-    width: 100%;
-  }
-
-  .workflow-recognition-controls {
-    width: 100%;
-    justify-content: flex-start;
-  }
-
-  .top-bar-right .action-group {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "nav"
+      "learn"
+      "actions";
   }
 }
 </style>

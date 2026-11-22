@@ -1,11 +1,15 @@
 <template>
   <div class="character-palette-container" ref="paletteContainer">
-    <!-- Trigger Button -->
-    <button 
-      class="palette-toggle-btn" 
+    <!-- Trigger Button. mousedown.prevent keeps focus in the line being typed,
+         so opening the palette does not close the line. -->
+    <button
+      type="button"
+      class="palette-toggle-btn"
       :class="{ 'is-active': isOpen }"
+      :aria-expanded="isOpen ? 'true' : 'false'"
+      @mousedown.prevent
       @click="togglePalette"
-      title="Insert Rare Characters"
+      title="Insert rare characters at the cursor"
     >
       <span class="icon">अ+</span>
       <span class="label">Rare</span>
@@ -13,22 +17,25 @@
 
     <!-- Popover Panel -->
     <transition name="fade-slide">
-      <div v-if="isOpen" class="palette-popover">
+      <div v-if="isOpen" class="palette-popover" @mousedown.prevent>
         <div class="palette-header">
           <span class="palette-eyebrow">Devanagari</span>
-          <span class="palette-title" :style="{ color: copyMessage ? '#00e5ff' : '#fff' }">
-            {{ copyMessage || 'Special Characters' }}
+          <span class="palette-title" :style="{ color: copyMessage ? '#00e5ff' : '#fff' }" aria-live="polite">
+            {{ copyMessage || 'Click to insert at the cursor' }}
           </span>
         </div>
         
         <div class="character-grid">
-          <!-- NOTE: 'character-button' class is required so App.vue doesn't blur the input! -->
+          <!-- NOTE: the 'character-button' class tells ManuscriptViewer's blur handler
+               to keep the line open; mousedown.prevent keeps the focus in it. -->
           <button
             v-for="(char, index) in characters"
             :key="index"
+            type="button"
             class="char-btn character-button"
-            @mousedown.prevent="copyCharacter(char)"
-            :title="`Copy ${char}`"
+            @mousedown.prevent
+            @click="chooseCharacter(char)"
+            :title="`Insert ${char}`"
           >
             {{ char }}
           </button>
@@ -40,6 +47,12 @@
 
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue';
+
+const props = defineProps({
+  // (char) => 'inserted' | 'blocked' | null. Inserts the character into the
+  // open text line; null means no line is open, and the character is copied.
+  insertCharacter: { type: Function, default: null },
+});
 
 // Array of rare/special Devanagari characters. Feel free to add more here.
 const characters = [
@@ -126,14 +139,26 @@ const togglePalette = () => {
   if (isOpen.value) copyMessage.value = ''; // Reset message when opening
 };
 
-// Copy character to clipboard
-const copyCharacter = async (char) => {
+const flashMessage = (message) => {
+  copyMessage.value = message;
+  if (copyTimeout) clearTimeout(copyTimeout);
+  copyTimeout = setTimeout(() => { copyMessage.value = ''; }, 1500);
+};
+
+// Insert into the open line; with no line open, copy to the clipboard instead.
+const chooseCharacter = async (char) => {
+  const result = props.insertCharacter ? props.insertCharacter(char) : null;
+  if (result === 'inserted') {
+    flashMessage(`Inserted '${char}'`);
+    return;
+  }
+  if (result === 'blocked') {
+    isOpen.value = false;
+    return;
+  }
   try {
     await navigator.clipboard.writeText(char);
-    copyMessage.value = `Copied '${char}'!`; // Show success text
-    
-    if (copyTimeout) clearTimeout(copyTimeout);
-    copyTimeout = setTimeout(() => { copyMessage.value = ''; }, 1500);
+    flashMessage(`Copied '${char}': click a line to type in it`);
   } catch (err) {
     console.error('Failed to copy character: ', err);
   }
@@ -152,6 +177,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('mousedown', handleClickOutside);
+  if (copyTimeout) clearTimeout(copyTimeout);
 });
 </script>
 

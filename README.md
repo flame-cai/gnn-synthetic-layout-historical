@@ -245,7 +245,7 @@ Access the UI at `http://localhost:5173`.
 #### Current OCR Active Learning Runtime
 The app includes a manuscript-local OCR active-learning runtime for the local EasyOCR checkpoint family. Commit saves can record page revisions and queue OCR fine-tune/rebase work; draft autosaves do not create OCR lineage. Runtime checkpoints, telemetry, and profiling live under `app/input_manuscripts/<manuscript>/active_learning/recognition/`. Gemini can still be used for prediction, but it is not the active-learning checkpoint lineage.
 
-The layout GNN is fine-tuned the same way, from Layout Mode commit saves instead of Read Mode ones, so the text-line predictions on later pages need less correction too; it is a separate opt-in ("Improve Future Layout"), keeps its state under `active_learning/layout/`, and never re-predicts a page you have already corrected. See [PRODUCTION.md](./PRODUCTION.md) for the full contract.
+The layout GNN is fine-tuned the same way, from Layout Mode commit saves instead of Read Mode ones, so the text-line predictions on later pages need less correction too; it is a separate opt-in (the "Layout" switch under "Learn from corrections"), keeps its state under `active_learning/layout/`, and never re-predicts a page you have already corrected. See [PRODUCTION.md](./PRODUCTION.md) for the full contract.
 
 Detailed recipe, checkpoint, telemetry, and gate behavior will live in `RESEARCH_HARNESS.md`.
 
