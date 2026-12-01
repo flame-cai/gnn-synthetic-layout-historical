@@ -42,6 +42,7 @@ Learning Curve (measuring data efficiency - steeper the better)
 
 So in other words, we will use this benchmark to benchmark our pipeline right now, but we want the benchmark to be such that it can be used to benchmark any other pipeline in the future. The benchmarks just defines the Inputs, the Outputs, and the metrics, and the experiment setup. Does this make sense?
 
+I want to this 13 manuscript benchmark to be an independent, method agnostic, self-contained repo.
 
 
 # Important notes:
@@ -49,7 +50,7 @@ So in other words, we will use this benchmark to benchmark our pipeline right no
 - Before benchmarking our pipeline and doing the CRAFT finetuning ablation, please carefully check if and how our pipeline can fit as one "function" being tested using the method agnostic self-contained benchmark. Do any changes need to be made to make it fit? Ask me for any clarifications or decisions, as we need to be careful to not let the benchmark be biased towards our "function", i.e our pipeline.
 - the documentation can be outdated, so rely on the production app code more than possibly stale documentation.
 - Once the benchmarking is done, please clean up space by deleting fine-tuned models.
-- Use GPU 2, which is free.
+- Use GPU 2, which is free. If any other GPU's are free use them too.
 - Ask me for any clarifications if required.
 - Ask me for any clarifications if required regarding the method agnostic benchmark preparation.
 - Use independent critical subagents as required. Prompt these subagents well with the technical roles we expect them to play. "Act as a .."
@@ -60,6 +61,7 @@ So in other words, we will use this benchmark to benchmark our pipeline right no
 - Use tmux to launch runs so that I can log off
 - do not corrupt your context by opening entire Page XML files at once.
 - Study VISION.md, README.md and AGENTS.md to understand the overall context.
+- You may refer to the old LLM+Verfier harness and experiment code, but do not rely on it too much.
 
 
 
