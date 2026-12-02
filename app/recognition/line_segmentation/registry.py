@@ -6,7 +6,11 @@ from typing import Mapping
 from .legacy_axis_bound import LegacyAxisBoundStrategy
 from .local_polygons import LocalPolygonsStrategy
 from .local_polygons_hstraight_smooth_unwrap import LocalPolygonsHorizontalStraightSmoothUnwrapStrategy
-from .local_polygons_stable_unwrap import LocalPolygonsStableUnwrapStrategy, LocalPolygonsStableUnwrapV2Strategy
+from .local_polygons_stable_unwrap import (
+    LocalPolygonsStableUnwrapStrategy,
+    LocalPolygonsStableUnwrapV2Strategy,
+    LocalPolygonsStableUnwrapV3Strategy,
+)
 from .local_tangent_band import LocalTangentBandStrategy
 from .types import TextLineSegmentationRequest, TextLineSegmentationResult, TextLineSegmentationStrategy
 
@@ -17,6 +21,7 @@ _STRATEGIES = {
     LocalPolygonsHorizontalStraightSmoothUnwrapStrategy.name: LocalPolygonsHorizontalStraightSmoothUnwrapStrategy(),
     LocalPolygonsStableUnwrapStrategy.name: LocalPolygonsStableUnwrapStrategy(),
     LocalPolygonsStableUnwrapV2Strategy.name: LocalPolygonsStableUnwrapV2Strategy(),
+    LocalPolygonsStableUnwrapV3Strategy.name: LocalPolygonsStableUnwrapV3Strategy(),
     LocalTangentBandStrategy.name: LocalTangentBandStrategy(),
 }
 

@@ -1,5 +1,10 @@
 # OCR fine-tuning recipe iterations (LLM + verifier)
 
+> **Outdated harness (2026-12-02, user decision).** New experiments, recipe screens and
+> acceptance decisions run on the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark`
+> (see "Evaluation: manuscript_benchmark" in `AGENTS.md`). This document and its results are
+> kept as the historical record (the accepted recipes stay in `OCR_RECIPE_REVISIONS`; the GUI runs `improved_recipe_6`); do not start new iterations on this harness.
+
 Each iteration starts from the newest accepted recipe, has an LLM (Claude Code) diagnose
 where error remains and propose changes, and lets a fixed verifier, the experiment
 harness's own evaluator on fixed folds, decide. An accepted recipe becomes a named

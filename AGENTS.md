@@ -111,7 +111,8 @@ CRAFT active learning in the GUI runs `craft_recipe_4`
   - `craft_recipe_4` is validated only on that toy;
   - the real manuscripts have click (point) additions only;
   - they are to be re-annotated with drawn CRAFT boxes (no point additions) and the recipe
-    tested on them, against `craft_recipe_3`, on TextEdit and Page CER.
+    tested on them, against `craft_recipe_3`, on TextEdit and Page CER (on
+    `manuscript_benchmark`, see "Evaluation" below).
 
   Until then, do not treat it as validated on real pages.
 
@@ -123,23 +124,67 @@ fine-tuned model only deletes and adds nodes. It removes `craft_recipe_1`'s
 dense_layout regression and ties elsewhere; it missed its pre-registered acceptance
 rule by 0.0002 TextEdit and was adopted by the user. It stays the default of the
 Experiment A and C harnesses (`--craft-recipe`), which detect the same anchored way.
-The GUI's text-line strategy is `local_polygons_stable_unwrap_v2` (2026-11-18): v1
-plus the search's ink completion and baseline-topology repairs. The research
-benchmark and the experiment harnesses stay on v1.
+The GUI's text-line strategy is `local_polygons_stable_unwrap_v3` (pinned 2026-12-01,
+adoption confirmed by the user 2026-12-02): v2 plus the character boxes the annotator drew in Layout Mode (over a boxed
+character's span the line polygon is the box; lines without boxes are as in v2). On
+`manuscript_benchmark` it ties v2 (5 folds, CRAFT fine-tuning on and off; results
+`toy13_5fold_crops`); it was adopted for its crops (box coverage, base OCR on boxed lines).
+OCR fine-tuning still skips lines traced through only 1 or 2 nodes
+(`MIN_FINETUNE_BASELINE_NODE_COUNT`): training on them when verified was tested and
+rejected (worse TextEdit). v2 (2026-11-18 to 2026-12-01) is v1 plus the Experiment C
+search's ink completion and baseline-topology repairs. The older harnesses stay on v1.
 The overnight separator post-processing of GNN outputs (cutting predicted links over
 coloured rules or blank channels) was dropped as not generalizable. Its cues belong in
 future GNN pre-training and feature engineering (`GNN_PRETRAINING_IMPROVEMENTS.md`).
 Brainstorming, screening, refining and optimising the fine-tuning recipes of all
 three models (CRAFT, GNN, OCR) is future work. Screen and accept candidates on
-TextEdit and Page CER against the ground-truth transcriptions only: per-line
-counts, node sets and corrected layouts are diagnostics, not gold. Use one recipe
-for every manuscript.
+`manuscript_benchmark`, on TextEdit and Page CER against the ground-truth
+transcriptions only: per-line counts, node sets and corrected layouts are
+diagnostics, not gold. Use one recipe for every manuscript.
 Full contract in `PRODUCTION.md`.
+
+## Evaluation: manuscript_benchmark
+
+Since 2026-12-02 (user decision) every experiment, recipe screen and acceptance
+decision for the pipeline runs on the method-agnostic benchmark in
+`/mnt/ssd/kartik/manuscript_benchmark` (msbench; its own git repository, not yet
+committed: the user commits). Read its
+`README.md`, `BENCHMARK.md` (the contract) and `DATASET.md` first.
+
+- It holds 13 box-annotated manuscripts (`toy_*`, 5 pages each), frozen splits, the
+  metric code (this project's TextEdit, Devanagari-relaxed TextEdit and Page CER,
+  copied unchanged and equivalence-checked), the runner and the report generator.
+- This repository's app is one *method* there: `benchmark_adapter/run_method.py`
+  drives the real Flask app as a patient annotator would (`benchmark_adapter/README.md`;
+  method configs `configs/methods/gnn_layout_app_*.yaml`). Those configs run this
+  working tree as it is at run time; each invocation records its `app_code` (commit plus a
+  hash of the uncommitted diff), which tells which code a stored result came from.
+- To compare code variants of the app, run each from its own frozen copy (a git
+  worktree with the variant's patch): OCR training runs in spawned processes, so an
+  in-process patch does not reach it. Delete the copies and the fine-tuned models
+  (`keep_state: false`) when the experiment is done.
+- OCR fine-tuning is not bit-reproducible, even with CRAFT fine-tuning off (likely
+  `cudnn.benchmark`): four identical runs of one manuscript and fold (Vetala fold 1)
+  spanned 1.5 pp Page CER at k = 1. So decide on the 5-fold split
+  `toy13_2train3test_5fold_s20261201` with the paired bootstrap intervals, not on one fold.
+- Results so far (`results/<experiment>/RESULTS.md`): `toy13_production_app` (CRAFT
+  fine-tuning on vs off), `toy13_production_app_cropv3`,
+  `toy13_production_app_cropv3_shortlines` and `toy13_5fold_crops` (crops v2 / v3 /
+  v3 + short lines, 5 folds).
+
+**The older harnesses are outdated** (2026-12-02): the verifier-driven gates of
+`RESEARCH_HARNESS.md`, the downstream-OCR harness and Experiments A, C and D
+(`experiments/downstream_ocr/`), and the OCR and CRAFT recipe-iteration verifiers
+(`experiments/ocr_recipe_iterations/`, `experiments/craft_recipe_iterations/`). Their
+documents and results are kept as the historical record, and the October 2026 run as
+the source of the paper's frozen results. Do not start new iterations or acceptance
+decisions on them.
 
 ## Research And Production Docs
 
 Detailed verifier-driven research harness guidance, strategy role rules, and
-research validation commands live in `RESEARCH_HARNESS.md`.
+research validation commands live in `RESEARCH_HARNESS.md` (outdated since
+2026-12-02, see "Evaluation: manuscript_benchmark").
 
 Detailed production GUI runtime guidance, active-learning save contracts,
 manuscript-local OCR state, job orchestration, telemetry, profiling, and
@@ -152,14 +197,15 @@ Read these before changing behavior:
 - `README.md`: introduction, install and usage instructions
 - `ENGINEERING_DOCTRINE.md`: repository working norms
 - `VISION.md`: long-term product direction of iteratively fine-tuning to keep reducing burden of human annotation with each new fine-tuned page
-- `RESEARCH_HARNESS.md`: LLM-assisted verifier-driven evolution harness to improve various parts of the pipeline
+- `/mnt/ssd/kartik/manuscript_benchmark/README.md` and `BENCHMARK.md`: the method-agnostic benchmark on which every pipeline change is evaluated (since 2026-12-02); `benchmark_adapter/README.md`: how this app runs there
+- `RESEARCH_HARNESS.md` (outdated since 2026-12-02): LLM-assisted verifier-driven evolution harness to improve various parts of the pipeline
 - `PRODUCTION.md`: production GUI runtime, OCR active-learning save contracts, manuscript-local OCR state, and production validation commands
 - `METRICS.md`: the committed PAGE-XML vs PAGE-XML evaluation code in `experiments/downstream_ocr/` — TextEdit, Devanagari-relaxed TextEdit, Page CER and object/pixel layout metrics; committed together with the rest of the downstream-OCR harness, its scripts, documents (`experiments/downstream_ocr/OCTOBER_2026_RUN.md`), rendered paper figures and tables, and frozen results bundles (`experiments/downstream_ocr/results/oct2026*/`); `experiments/ocr_recipe_iterations/` (the LLM + verifier OCR recipe iterations) is committed too, and the rest of `experiments/` is not (see `.gitignore`)
-- `experiments/downstream_ocr/OCTOBER_2026_RUN.md`: the October 2026 downstream-OCR experiments (five manuscripts, 3- and 24-page fine-tuning, VLM baselines) — specification, decisions, run record, and how the paper's figures and tables are collected and rendered
-- `experiments/downstream_ocr/EXPERIMENT_C.md`: Experiment C, CRAFT, GNN and OCR fine-tuned in step as in the JIT GUI, and the verifier for future pipeline recipe iterations. It holds the per-iteration runbook, the current baseline (revision 2) and the open decisions
-- `experiments/downstream_ocr/EXPERIMENT_D.md`: Experiment D (2026-11-19), a fast CRAFT fine-tuning verifier on the 2-page toy manuscript `craft_toy_data` (fine-tune on page 1, read page 2, TextEdit and Page CER): why the GUI's CRAFT did not learn there (its targets keep the base peaks; anchored fusion refuses additions near base peaks), the opt-in fixes, and the label-map cropping test
-- `experiments/ocr_recipe_iterations/README.md`: the LLM + verifier OCR fine-tuning recipe iterations behind Figure 3 — protocol, history of accepted recipes (`OCR_RECIPE_REVISIONS`), and the runbook for the next iteration
-- `experiments/craft_recipe_iterations/README.md`: CRAFT fine-tuning recipe search (protocol, decision log, the accepted `craft_recipe_1`, Experiment A ablation, the dense_layout trade-off, rejected ideas not to revisit); `MORNING_SUMMARY.md` there is the short status
+- `experiments/downstream_ocr/OCTOBER_2026_RUN.md` (outdated harness; the paper's frozen results): the October 2026 downstream-OCR experiments (five manuscripts, 3- and 24-page fine-tuning, VLM baselines) — specification, decisions, run record, and how the paper's figures and tables are collected and rendered
+- `experiments/downstream_ocr/EXPERIMENT_C.md` (outdated harness, kept as the record): Experiment C, CRAFT, GNN and OCR fine-tuned in step as in the JIT GUI, once the verifier for pipeline recipe iterations. It holds the per-iteration runbook, the revision-2 baseline and the decisions of the 2026-11-16 recipe search
+- `experiments/downstream_ocr/EXPERIMENT_D.md` (outdated harness, kept as the record): Experiment D (2026-11-19), a fast CRAFT fine-tuning verifier on the 2-page toy manuscript `craft_toy_data` (fine-tune on page 1, read page 2, TextEdit and Page CER): why the GUI's CRAFT did not learn there (its targets keep the base peaks; anchored fusion refuses additions near base peaks), the opt-in fixes, and the label-map cropping test
+- `experiments/ocr_recipe_iterations/README.md` (outdated harness, kept as the record): the LLM + verifier OCR fine-tuning recipe iterations behind Figure 3 — protocol, history of accepted recipes (`OCR_RECIPE_REVISIONS`), and the runbook those iterations used
+- `experiments/craft_recipe_iterations/README.md` (outdated harness, kept as the record): CRAFT fine-tuning recipe search (protocol, decision log, the accepted `craft_recipe_1`, Experiment A ablation, the dense_layout trade-off, rejected ideas not to revisit); `MORNING_SUMMARY.md` there is its status as of 2026-11-18 (the GUI now runs `craft_recipe_4`)
 - `experiments/ocr_recipe_iterations/RECIPES.md`: what each improved OCR recipe (`improved_recipe_1` to `_7`) changed, why, what it costs and what it gained, in plain words; the GUI runs `improved_recipe_6`
 - `GNN_PRETRAINING_IMPROVEMENTS.md`: what the dropped separator post-processing taught about line merges, and the plan to move its colour, blank-space and size cues into GNN features and synthetic pre-training, with invariants that hold across manuscripts
 - `dataset_release/DATASET.md`: the released ground-truth dataset — label layers, coordinate spaces, evaluation folds, the multi-modal LLM baseline predictions, and how the release is built

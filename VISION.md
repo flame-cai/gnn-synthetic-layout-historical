@@ -77,6 +77,8 @@ We also do manuscript-local OCR checkpoint promotion inside the runtime. The run
 
 
 ### Verifier-Driven Evolution Harness: 
+> **Outdated (2026-12-02).** The principle stands (every change must pass an external verifier), but the verifier is now the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark`; the harness described below is kept as the record. See "Evaluation: manuscript_benchmark" in `AGENTS.md`.
+
 Any change we make to the pipeline, should pass an external verifier. We are currently using this motif in two concrete places: to refine and improve Step 3, i.e the text-line segmentation strategy, and to refine the OCR fine-tuning hyperparameters. We can adapt this to improve any other part of the pipeline too.
 
 
@@ -127,9 +129,9 @@ The current concrete strategies are:
 
 - benchmark: `local_polygons_stable_unwrap_v1`
 - proposed: unset
-- production app: `local_polygons_stable_unwrap_v1`
+- production app: `local_polygons_stable_unwrap_v3` (v1 until 2026-11-18, then v2, then v3 from 2026-12-01; see `PRODUCTION.md`, "Production Text-Line Strategy")
 
-`local_polygons_stable_unwrap_v1` is the current research benchmark after promotion on 2026-05-30 and the current production app strategy after explicit adoption on 2026-05-30. It owns a frozen baseline-local PAGE geometry implementation descended from `local_polygons_v1`, keeps the `0.45` heatmap threshold before local cleanup, and changes the OCR crop representation to the stable arclength/tangent unwrap. Its PAGE `Coords` generation now also handles two production-relevant geometry edge cases: baseline endpoint anchors extend open-line polygons when a corrected baseline reaches beyond heatmap evidence, and ambiguous joined heatmap components are split by nearest baseline before local polygon construction. `legacy_axis_bound_v1` preserves the historical axis-aligned behavior and remains available for rollback and legacy-page fallback behavior. `local_tangent_band_v1` is still registered as historical strategy code, but its research and production role-independent flags are false, so role validation rejects it as a benchmark, proposed, or production pin.
+`local_polygons_stable_unwrap_v1` is the current research benchmark after promotion on 2026-05-30 and was the production app strategy from its explicit adoption on 2026-05-30 to 2026-11-18. It owns a frozen baseline-local PAGE geometry implementation descended from `local_polygons_v1`, keeps the `0.45` heatmap threshold before local cleanup, and changes the OCR crop representation to the stable arclength/tangent unwrap. Its PAGE `Coords` generation now also handles two production-relevant geometry edge cases: baseline endpoint anchors extend open-line polygons when a corrected baseline reaches beyond heatmap evidence, and ambiguous joined heatmap components are split by nearest baseline before local polygon construction. `legacy_axis_bound_v1` preserves the historical axis-aligned behavior and remains available for rollback and legacy-page fallback behavior. `local_tangent_band_v1` is still registered as historical strategy code, but its research and production role-independent flags are false, so role validation rejects it as a benchmark, proposed, or production pin.
 
 There is currently no configured proposed research strategy. Production and the research harness both call the registered text-line strategy through `apply_text_line_segmentation_strategy(...)` when they need to generate PAGE `TextLine/Coords`. The production GUI first converts the live corrected graph, including manual node and edge edits, into a baseline PAGE XML file and then applies `production_strategy_name`. The research harness starts from checked-in PAGE `Baseline` labels plus the page image and heatmap, then applies the benchmark/proposed strategy role. When those role names point to `local_polygons_stable_unwrap_v1`, both paths reuse the same PAGE `Coords` generation code, but their upstream baseline sources and runtime config are intentionally different.
 
@@ -192,7 +194,7 @@ The verifier was used to compare continuation policy, history replay, width poli
 
 Since 2026-10-26 the same pattern has been run as a series of iterations: each starts from the newest accepted recipe, an LLM diagnoses where the error is and proposes candidates fixed in writing before they run, and the experiment harness's own evaluator decides, on fixed folds, with several seeds, a guard on five manuscripts and a time limit. Seven recipes were accepted; six were rerun for the paper, where each is one curve of Figure 3, and the sixth is the GUI's recipe. Protocol and runbook: `experiments/ocr_recipe_iterations/README.md`; what each recipe changed, in plain words: `experiments/ocr_recipe_iterations/RECIPES.md`.
 
-Future changes to these hyperparameters should go back through the verifier before they become the GUI runtime recipe.
+Future changes to these hyperparameters should pass the external verifier, now `/mnt/ssd/kartik/manuscript_benchmark`, before they become the GUI runtime recipe.
 
 
 NOTE: Future Instances of this Verifier drivesn harness could be used to optimize speed, efficiency, the GNN part of the pipelines, or any other part of the pipeline. So in other words, this harness is generic in principle, but has the following successful instantiations:

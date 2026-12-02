@@ -1,5 +1,10 @@
 # October 2026 Run: Specification
 
+> **Outdated harness (2026-12-02, user decision).** New experiments, recipe screens and
+> acceptance decisions run on the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark`
+> (see "Evaluation: manuscript_benchmark" in `AGENTS.md`). This document and its results are
+> kept as the historical record and stay the source of the paper's frozen figures, tables and results bundles; do not start new iterations on this harness.
+
 Status: **run complete except OpenAI** (Gemini acquired 2026-10-28) (written 2026-10-24, specification last revised 2026-10-25; runs finished 2026-10-26 00:44; see the [Run record](#run-record)). This document fixes what the
 October run measures, on what data, with which models and settings, and how it differs
 from the July run, before any result exists. Update the [Run record](#run-record) as

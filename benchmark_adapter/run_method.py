@@ -85,11 +85,17 @@ def log(message: str) -> None:
 
 
 def git_head() -> str:
+    """The app's commit, plus a hash of any uncommitted change to app/ and src/ (so two different
+    uncommitted states are never taken for the same code)."""
     try:
         head = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-        dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "app", "src"],
-                               capture_output=True, text=True).stdout.strip()
-        return head + ("+dirty" if dirty else "")
+        diff = subprocess.run(["git", "-C", str(REPO), "diff", "HEAD", "--", "app", "src"],
+                              capture_output=True).stdout
+        untracked = subprocess.run(["git", "-C", str(REPO), "ls-files", "--others", "--exclude-standard", "--",
+                                    "app/*.py", "app/recognition", "src"], capture_output=True).stdout
+        if diff or untracked:
+            return head + "+dirty:" + hashlib.sha256(diff + untracked).hexdigest()[:12]
+        return head
     except Exception:
         return "unknown"
 
@@ -493,7 +499,10 @@ def main() -> int:
 
     app_mod = load_app(upload_root)
     client = app_mod.app.test_client()
+    from recognition.line_segmentation.strategy_config import get_production_strategy_name
+
     report = {"variant": args.variant, "manuscript": manuscript, "k": task["k"], "app_code": git_head(),
+              "text_line_strategy": get_production_strategy_name(),
               "adapter_code": code_hash(), "continued_state": bool(reusable),
               "craft_recipe": CRAFT_RECIPE, "ocr_recipe": OCR_RECIPE, "pages": {}, "jobs": []}
     seen_jobs: set[str] = set()

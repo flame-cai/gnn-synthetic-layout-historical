@@ -47,7 +47,7 @@ When we digitize a manuscript, we mean that we take an image as input and output
 
 The VISION (`VISION.md`). of this tool is to build an historical manuscript digitization workflow, where previously corrected pages (annotated data) is used to train AI models which make better predictions on subsequent pages, reducing the burden of annotation continuously in a loop. In other words, we want the tool to be as data efficient as possible, such that it learns quickly in low resource settings. In addition to 'data efficiency', we want to improve the 'inference speed', 'low compute requirements' (the tool can currently run on GPU with 6GB VRAM), 'accuracy'.
 
-Thus all 4 of the below performance metrics can be external verfied and interatively imporved (similar to AlphaEvolve, and FunSearch by Google Deepmind). See `RESEARCH_HARNESS.md`.
+Thus all 4 of the below performance metrics can be external verfied and interatively imporved (similar to AlphaEvolve, and FunSearch by Google Deepmind). Since 2026-12-02 the external verifier is the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark` (see "Evaluation: manuscript_benchmark" in `AGENTS.md`); `RESEARCH_HARNESS.md` documents the older, outdated harness.
 - 'Data Efficiency'
 - 'Inference Speed'
 - 'Inference Speed'
@@ -251,9 +251,11 @@ Detailed recipe, checkpoint, telemetry, and gate behavior will live in `RESEARCH
 
 
 #### Text-Line Strategy Evaluation And Promotion
+> **Outdated (2026-12-02).** Pipeline changes, text-line strategies included, are now evaluated on the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark` (see "Evaluation: manuscript_benchmark" in [AGENTS.md](./AGENTS.md)). The verifier-driven gates described below are kept as the record; the role pins still live in `strategy_config.py`.
+
 Text-line segmentation improvements use the verifier-driven loop described in [VISION.md](./VISION.md): an LLM-assisted agent can propose and implement a narrow strategy change, but external GUI-free verifiers decide whether that proposed strategy is good enough to replace the current benchmark. The verifier evidence is reviewed before promotion, so strategy changes are reproducible, explicit, and reversible.
 
-For the current text-line-segmentation-to-OCR-crops harness, role pins live in `app/recognition/line_segmentation/strategy_config.py`. The current checked-in state is: research benchmark `local_polygons_stable_unwrap_v1`, no proposed research strategy, and production app strategy `local_polygons_stable_unwrap_v1`.
+For the current text-line-segmentation-to-OCR-crops harness, role pins live in `app/recognition/line_segmentation/strategy_config.py`. The current checked-in state is: research benchmark `local_polygons_stable_unwrap_v1`, no proposed research strategy, and production app strategy `local_polygons_stable_unwrap_v3` (since 2026-12-01: the stable unwrap with ink completion, baseline-topology repairs and the character boxes drawn in Layout Mode; see [PRODUCTION.md](./PRODUCTION.md)).
 
 A proposed strategy is promoted only after it passes the GUI-free comparison gates against the current benchmark. Passing gates create the evidence for promotion; they do not silently change the app or research config. After reviewing the generated evidence, run the explicit promotion command recorded by the launcher. Production adoption is a separate workflow, so promoting a research benchmark does not automatically change existing PAGE XML, OCR line images, or active-learning lineage.
 
@@ -265,7 +267,7 @@ The comparison launcher runs three checks when a proposed research strategy is c
 
 Those two datasets are retained locally but are no longer tracked, so these
 gates run on a machine that already has them and not on a fresh clone. New
-harnesses build on `dataset_release/` instead; the path mapping and the
+evaluations run on `/mnt/ssd/kartik/manuscript_benchmark` instead (see `AGENTS.md`); the path mapping and the
 recalibration a migrated gate needs are documented in `RESEARCH_HARNESS.md`
 under "Evaluation Datasets".
 

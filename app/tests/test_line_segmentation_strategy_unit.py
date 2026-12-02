@@ -204,7 +204,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
         )
 
         self.assertEqual(implicit.line_segmentation_strategy_name, get_production_strategy_name())
-        self.assertEqual(implicit.line_segmentation_strategy_name, "local_polygons_stable_unwrap_v2")
+        self.assertEqual(implicit.line_segmentation_strategy_name, "local_polygons_stable_unwrap_v3")
         self.assertEqual(explicit.line_segmentation_strategy_name, "local_polygons_v1")
         self.assertEqual(len(implicit.records), len(explicit.records))
         self.assertEqual(
@@ -228,12 +228,12 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
         self.assertIn("apply_text_line_segmentation_strategy", source)
         self.assertIn("get_strategy_runtime_config", source)
         self.assertNotIn("graph_nodes_by_line_id", source)
-        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v2")
+        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v3")
 
     def test_production_stable_unwrap_runtime_config_uses_benchmark_threshold(self):
         config = get_strategy_runtime_config(get_production_strategy_name(), include_empty_text_lines=True)
 
-        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v2")
+        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v3")
         self.assertEqual(float(config["BINARIZE_THRESHOLD"]), 0.45)
         self.assertTrue(config["include_empty_text_lines"])
         self.assertEqual(float(config["final_mask_normal_pad_px"]), 0.0)
@@ -1206,7 +1206,7 @@ class StableUnwrapResearchOptInTest(unittest.TestCase):
     are absent from every production config and change nothing unless set."""
 
     def test_research_keys_are_absent_from_production_configs(self):
-        """Only v2 carries research keys: exactly the four adopted on 2026-11-18."""
+        """Only v2 and v3 carry research keys: exactly the four adopted on 2026-11-18."""
         from recognition.line_segmentation.local_polygons_stable_unwrap import (
             DEFAULT_LOCAL_POLYGON_CONFIG,
             RESEARCH_OPT_IN_KEYS,
@@ -1219,12 +1219,13 @@ class StableUnwrapResearchOptInTest(unittest.TestCase):
             self.assertNotIn(key, DEFAULT_LOCAL_POLYGON_CONFIG)
             self.assertNotIn(key, _normalise_config({}))
             for name, config in PRODUCTION_STRATEGY_RUNTIME_CONFIGS.items():
-                if name == "local_polygons_stable_unwrap_v2" and key in STABLE_UNWRAP_V2_CONFIG:
+                if name in ("local_polygons_stable_unwrap_v2", "local_polygons_stable_unwrap_v3") \
+                        and key in STABLE_UNWRAP_V2_CONFIG:
                     self.assertEqual(config[key], STABLE_UNWRAP_V2_CONFIG[key])
                 else:
                     self.assertNotIn(key, config, name)
 
-    def test_v2_is_v1_with_the_adopted_keys_and_the_app_runs_it(self):
+    def test_v2_is_v1_with_the_adopted_keys_and_stays_registered(self):
         from recognition.line_segmentation.local_polygons_stable_unwrap import (
             STABLE_UNWRAP_V2_CONFIG,
             LocalPolygonsStableUnwrapV2Strategy,
@@ -1242,7 +1243,7 @@ class StableUnwrapResearchOptInTest(unittest.TestCase):
         self.assertEqual(strategy.name, "local_polygons_stable_unwrap_v2")
         validate_production_role_strategy("local_polygons_stable_unwrap_v2")
         self.assertTrue(should_unwrap_strategy("local_polygons_stable_unwrap_v2"))
-        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v2")
+        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v3")  # since 2026-12-01
 
     def test_v2_read_mode_crops_follow_the_repaired_baseline(self):
         """A curved line the GNN export walked twice (backtracking from a spur): v2 records the
@@ -1608,6 +1609,251 @@ class StableUnwrapResearchOptInTest(unittest.TestCase):
             self.assertIs(same, mask)
             self.assertEqual(same_origin, -4.0)
             self.assertEqual(info["ink_end_skipped"], reason)
+
+
+class StableUnwrapV3CharacterBoxTest(unittest.TestCase):
+    """local_polygons_stable_unwrap_v3 (2026-12-01): the annotator's drawn character boxes define the
+    polygon over a boxed character's span; every other line, and v1/v2, are unchanged."""
+
+    PAGE_NS = "http://schema.primaresearch.org/PAGE/gts/pagecontent/2013-07-15"
+
+    def _page(self):
+        import tempfile
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        width, height = 700, 300
+        image = np.full((height, width), 235, np.uint8)
+        heatmap = np.zeros((height // 2, width // 2), np.uint8)
+        # line 0: seven characters; the fourth (x=320) is tall and CRAFT missed it (no heatmap blob)
+        line0 = [(80, 120), (160, 120), (240, 120), (320, 110), (400, 120), (480, 120), (560, 120)]
+        for x, y in line0:
+            if x == 320:
+                cv2.rectangle(image, (305, 50), (335, 170), 25, -1)
+            else:
+                cv2.rectangle(image, (x - 15, 100), (x + 15, 140), 25, -1)
+                cv2.circle(heatmap, (x // 2, y // 2), 10, 230, -1)
+        # line 1: four detected characters, no box
+        line1 = [(100, 250), (180, 250), (260, 250), (340, 250)]
+        for x, y in line1:
+            cv2.rectangle(image, (x - 15, 235), (x + 15, 265), 25, -1)
+            cv2.circle(heatmap, (x // 2, y // 2), 9, 230, -1)
+        image_path, heatmap_path = root / "page.jpg", root / "page_heatmap.jpg"
+        cv2.imwrite(str(image_path), image)
+        cv2.imwrite(str(heatmap_path), heatmap)
+
+        def baseline(points):
+            return " ".join(f"{x},{y}" for x, y in points)
+
+        xml_path = root / "page.xml"
+        xml_path.write_text(
+            f"""<?xml version="1.0" encoding="UTF-8"?>
+<PcGts xmlns="{self.PAGE_NS}">
+  <Page imageFilename="page.jpg" imageWidth="{width}" imageHeight="{height}">
+    <TextRegion id="region_0" custom="textbox_label_0">
+      <Coords points="0,0 {width},0 {width},{height} 0,{height}" />
+      <TextLine id="region_0_line_0" custom="structure_line_id_0"><Baseline points="{baseline(line0)}" /></TextLine>
+      <TextLine id="region_0_line_1" custom="structure_line_id_1"><Baseline points="{baseline(line1)}" /></TextLine>
+    </TextRegion>
+  </Page>
+</PcGts>
+""",
+            encoding="utf-8",
+        )
+        return root, image_path, heatmap_path, xml_path
+
+    def _run(self, root, image_path, heatmap_path, xml_path, strategy_name, boxes, tag):
+        from recognition.line_segmentation.pagexml import load_baseline_records
+
+        config = get_strategy_runtime_config(strategy_name, include_empty_text_lines=True)
+        if boxes is not None:
+            config["character_boxes_by_line_id"] = boxes
+        out_xml, metadata_path = root / tag / "page.xml", root / tag / "meta.json"
+        result = apply_text_line_segmentation_strategy(
+            page_image_path=image_path, heatmap_path=heatmap_path, source_pagexml_path=xml_path,
+            output_pagexml_path=out_xml, strategy_name=strategy_name, strategy_config=config,
+            metadata_path=metadata_path,
+        )
+        records = {int(r["line_numeric_id"]): r for r in load_baseline_records(out_xml, include_empty_text_lines=True)}
+        polygons = {}
+        for line in ET.parse(out_xml).getroot().iter(f"{{{self.PAGE_NS}}}TextLine"):
+            numeric = int(line.get("custom").split("structure_line_id_")[1])
+            coords = line.find(f"{{{self.PAGE_NS}}}Coords").get("points")
+            polygons[numeric] = [tuple(int(v) for v in point.split(",")) for point in coords.split()]
+        return result, polygons, records
+
+    def test_v3_is_registered_and_is_production(self):
+        from recognition.line_segmentation.local_polygons_stable_unwrap import (
+            STABLE_UNWRAP_V3_CONFIG,
+            LocalPolygonsStableUnwrapV3Strategy,
+        )
+        from recognition.line_segmentation.registry import validate_production_role_strategy
+        from recognition.line_segmentation.runtime_config import PRODUCTION_STRATEGY_RUNTIME_CONFIGS
+        from recognition.line_segmentation.strategy_config import get_production_strategy_name
+        from recognition.line_segmentation.unwrap import should_unwrap_strategy
+
+        configs = PRODUCTION_STRATEGY_RUNTIME_CONFIGS
+        self.assertEqual(configs["local_polygons_stable_unwrap_v3"],
+                         {**configs["local_polygons_stable_unwrap_v2"], "character_box_mode": "replace"})
+        self.assertEqual(STABLE_UNWRAP_V3_CONFIG["character_box_mode"], "replace")
+        self.assertIsInstance(get_text_line_segmentation_strategy("local_polygons_stable_unwrap_v3"),
+                              LocalPolygonsStableUnwrapV3Strategy)
+        validate_production_role_strategy("local_polygons_stable_unwrap_v3")
+        self.assertTrue(should_unwrap_strategy("local_polygons_stable_unwrap_v3"))
+        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v3")
+
+    def test_box_defines_the_boxed_character_and_nothing_else_changes(self):
+        from shapely.geometry import Polygon, box as shapely_box
+
+        page = self._page()
+        box = [303.0, 48.0, 337.0, 172.0]
+        v2_plain, v2_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v2", None, "v2")
+        _, v2_boxed_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v2", {0: [box]}, "v2_boxes")
+        v3_result, v3_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", {0: [box]}, "v3")
+        _, v3_plain_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", None, "v3_plain")
+
+        # v2 ignores boxes; v3 without boxes is v2
+        self.assertEqual(v2_boxed_polygons, v2_polygons)
+        self.assertEqual(v3_plain_polygons, v2_polygons)
+        # the line without a box is unchanged
+        self.assertEqual(v3_polygons[1], v2_polygons[1])
+
+        drawn = shapely_box(*box)
+
+        def coverage(points):
+            return Polygon(points).buffer(0).intersection(drawn).area / drawn.area
+
+        self.assertLess(coverage(v2_polygons[0]), 0.9)  # the heuristic band cuts the tall glyph
+        self.assertGreater(coverage(v3_polygons[0]), 0.98)
+        # over the box's span the polygon stays within the box's rows (trimmed, not padded)
+        inner = Polygon(v3_polygons[0]).buffer(0).intersection(shapely_box(box[0] + 3, 0, box[2] - 3, 300))
+        self.assertGreaterEqual(inner.bounds[1], box[1] - 2)
+        self.assertLessEqual(inner.bounds[3], box[3] + 2)
+        line0 = next(item for item in v3_result.line_metadata if int(item["line_numeric_id"]) == 0)
+        self.assertEqual(line0["character_box_count"], 1)
+        self.assertEqual(line0["character_box_mode"], "replace")
+        self.assertEqual(v3_result.geometry_summary["character_box_line_count"], 1)
+
+    # ---- the box changes the polygon over its own span only (pre-merge review, 2026-12-01) ----------
+    def _synthetic(self, width, height, lines, glyphs, blobs, ellipses=()):
+        import tempfile
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        image = np.full((height, width), 235, np.uint8)
+        for x0, y0, x1, y1 in glyphs:
+            cv2.rectangle(image, (int(x0), int(y0)), (int(x1), int(y1)), 25, -1)
+        heatmap = np.zeros((height // 2, width // 2), np.uint8)
+        for x, y, r in blobs:
+            cv2.circle(heatmap, (int(x // 2), int(y // 2)), int(r), 230, -1)
+        for x, y, ax, ay in ellipses:
+            cv2.ellipse(heatmap, (int(x // 2), int(y // 2)), (int(ax // 2), int(ay // 2)), 0, 0, 360, 230, -1)
+        image_path, heatmap_path, xml_path = root / "page.jpg", root / "page_heatmap.jpg", root / "page.xml"
+        cv2.imwrite(str(image_path), image)
+        cv2.imwrite(str(heatmap_path), heatmap)
+        text_lines = "\n".join(
+            f'<TextLine id="l{i}" custom="structure_line_id_{i}"><Baseline points="'
+            + " ".join(f"{int(round(x))},{int(round(y))}" for x, y in pts) + '" /></TextLine>'
+            for i, pts in lines.items()
+        )
+        xml_path.write_text(
+            f'<?xml version="1.0" encoding="UTF-8"?>\n<PcGts xmlns="{self.PAGE_NS}"><Page imageFilename="page.jpg" '
+            f'imageWidth="{width}" imageHeight="{height}"><TextRegion id="r0"><Coords points="0,0 {width},0 '
+            f'{width},{height} 0,{height}" />{text_lines}</TextRegion></Page></PcGts>\n',
+            encoding="utf-8",
+        )
+        return root, image_path, heatmap_path, xml_path
+
+    @staticmethod
+    def _rows_at(points, x):
+        from shapely.geometry import Polygon, box as shapely_box
+
+        part = Polygon(points).buffer(0).intersection(shapely_box(x - 2, 0, x + 2, 10_000))
+        return None if part.is_empty else (round(part.bounds[1]), round(part.bounds[3]))
+
+    @staticmethod
+    def _cover(points, rect):
+        from shapely.geometry import Polygon, box as shapely_box
+
+        return Polygon(points).buffer(0).intersection(shapely_box(*rect)).area / shapely_box(*rect).area
+
+    def test_tall_box_changes_only_its_own_span(self):
+        xs = [140, 220, 260, 380, 460, 540]
+        glyphs = [(x - 15, 100, x + 15, 140) for x in xs if x != 260] + [(245, 90, 275, 190)]
+        page = self._synthetic(700, 260, {0: [(x, 120) for x in xs]}, glyphs, [(x, 120, 9) for x in xs if x != 260])
+        v2, v2_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v2", None, "v2")
+        v3, v3_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", {0: [[243, 88, 277, 192]]}, "v3")
+        for x in (380, 460, 540):
+            self.assertEqual(self._rows_at(v3_polygons[0], x), self._rows_at(v2_polygons[0], x), x)
+        self.assertEqual(v3.line_metadata[0]["line_half_width_px"], v2.line_metadata[0]["line_half_width_px"])
+        self.assertGreater(self._cover(v3_polygons[0], (245, 90, 275, 190)), 0.98)
+
+    def test_component_partly_inside_a_box_is_kept(self):
+        xs = [100, 170, 240, 310, 380]
+        glyphs = [(x - 15, 115, x + 15, 185) for x in xs]
+        page = self._synthetic(600, 300, {0: [(x, 150) for x in xs]}, glyphs, [],
+                               ellipses=[(170, 150, 90, 30), (345, 150, 50, 30)])  # one blob over three characters
+        _, v2_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v2", None, "v2")
+        v3, v3_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", {0: [[153, 113, 187, 187]]}, "v3")
+        self.assertEqual(v3.line_metadata[0]["character_box_superseded_component_count"], 0)
+        for glyph in (glyphs[0], glyphs[2]):  # the unboxed neighbours under the same blob
+            self.assertGreaterEqual(self._cover(v3_polygons[0], glyph), self._cover(v2_polygons[0], glyph) - 0.01)
+
+    def test_box_at_a_ring_seam_stays_local(self):
+        import math
+
+        from shapely.geometry import Polygon
+
+        cx, cy, radius, count = 300, 300, 200, 24
+        angles = [-math.pi / 2 + 2 * math.pi * k / count for k in range(count)]
+        points = [(cx + radius * math.cos(a), cy + radius * math.sin(a)) for a in angles]
+        page = self._synthetic(600, 600, {0: points + [points[0]]},
+                               [(x - 12, y - 12, x + 12, y + 12) for x, y in points], [(x, y, 7) for x, y in points])
+        _, v2_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v2", None, "v2")
+        x, y = points[0]  # the top character: the ring is cut there
+        _, v3_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", {0: [[x - 14, y - 59, x + 14, y + 14]]}, "v3")
+        area_v2, area_v3 = (Polygon(p).buffer(0).area for p in (v2_polygons[0], v3_polygons[0]))
+        self.assertLess(area_v3, area_v2 * 1.1)  # the box adds its own area, not a band round the ring
+        # far from the box only the polygon simplification (a fixed point budget) can move the outline
+        far_v2, far_v3 = self._rows_at(v2_polygons[0], cx + radius), self._rows_at(v3_polygons[0], cx + radius)
+        self.assertLessEqual(max(abs(a - b) for a, b in zip(far_v2, far_v3)), 8)
+
+    def test_line_without_detected_components_still_falls_back(self):
+        xs = [100, 170, 240, 310]
+        glyphs = [(x - 15, 130, x + 15, 170) for x in xs]
+        page = self._synthetic(600, 300, {0: [(x, 150) for x in xs]}, glyphs, [])  # CRAFT found nothing on the line
+        v2, v2_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v2", None, "v2")
+        v3, v3_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", {0: [[154, 128, 186, 172]]}, "v3")
+        self.assertTrue(v2.line_metadata[0]["image_fallback_used"])
+        self.assertTrue(v3.line_metadata[0]["image_fallback_used"])
+        for glyph in glyphs:
+            self.assertGreater(self._cover(v3_polygons[0], glyph), 0.95)
+
+    def test_a_one_character_line_whose_blob_the_box_replaced_is_the_box(self):
+        page = self._synthetic(400, 300, {0: [(200, 150)]}, [(170, 110, 230, 190), (232, 140, 330, 160)],
+                               [(200, 150, 12)])  # a long ink stroke touches the character
+        v3, v3_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", {0: [[168, 108, 232, 192]]}, "v3")
+        self.assertFalse(v3.line_metadata[0]["image_fallback_used"])
+        self.assertGreater(self._cover(v3_polygons[0], (168, 108, 232, 192)), 0.97)
+        self.assertLess(self._cover(v3_polygons[0], (240, 140, 330, 160)), 0.05)  # the stroke is not grown in
+
+    def test_save_passes_each_lines_boxes_in_page_pixels(self):
+        import tempfile
+
+        from gnn_inference import _character_boxes_by_line_id
+        from layout_node_boxes import write_node_boxes_sidecar
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        nodes = [{"x": 100.0, "y": 50.0}, {"x": 140.0, "y": 52.0, "box": [128.0, 30.0, 152.0, 74.0]},
+                 {"x": 300.0, "y": 200.0, "box": [290.0, 185.0, 310.0, 215.0]}]
+        write_node_boxes_sidecar(tmp.name, "p", nodes, 0.5)
+        points = np.array([[n["x"] * 0.5, n["y"] * 0.5, 0.0] for n in nodes])
+        boxes = _character_boxes_by_line_id(tmp.name, "p", points, np.array([0, 0, 1]))
+        self.assertEqual(boxes, {0: [[128.0, 30.0, 152.0, 74.0]], 1: [[290.0, 185.0, 310.0, 215.0]]})
+        self.assertEqual(_character_boxes_by_line_id(tmp.name, "missing", points, np.array([0, 0, 1])), {})
 
 
 if __name__ == "__main__":

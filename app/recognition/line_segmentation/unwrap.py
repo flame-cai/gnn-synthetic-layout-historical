@@ -83,6 +83,7 @@ def should_unwrap_strategy(strategy_name: str | None) -> bool:
         "local_polygons_hstraight_smooth_unwrap_v1",
         "local_polygons_stable_unwrap_v1",
         "local_polygons_stable_unwrap_v2",
+        "local_polygons_stable_unwrap_v3",
     }
 
 

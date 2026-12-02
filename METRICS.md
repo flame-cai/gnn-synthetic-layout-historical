@@ -16,6 +16,12 @@ on Transcription Accuracy in Complex Historical Sanskrit Manuscripts"* and used
 to score the multi-modal LLM baselines shipped in
 [`dataset_release/`](./dataset_release/DATASET.md).
 
+> **Since 2026-12-02** new evaluations run on the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark`,
+> which carries its own copy of TextEdit, Devanagari-relaxed TextEdit and Page CER (copied
+> unchanged from this code; its `tests/equivalence_check.py` found identical per-page
+> values on 250 prediction pairs). The downstream-OCR harness around this code is outdated
+> and kept as the record and for the paper's frozen results.
+
 ## What Is Committed
 
 The evaluation code below is the import closure of

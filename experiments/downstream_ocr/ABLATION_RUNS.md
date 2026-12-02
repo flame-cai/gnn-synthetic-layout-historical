@@ -1,5 +1,10 @@
 # Fine-Tuning Ablation Runs (joint / GNN-only / OCR-only)
 
+> **Outdated harness (2026-12-02, user decision).** New experiments, recipe screens and
+> acceptance decisions run on the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark`
+> (see "Evaluation: manuscript_benchmark" in `AGENTS.md`). This document and its results are
+> kept as the historical record; do not start new iterations on this harness.
+
 This document makes the three 5-fold downstream-OCR runs reproducible: what each
 one isolates, the exact commands, how they are launched under `tmux` so they
 survive an SSH logoff, and the invariants to check before trusting the numbers.

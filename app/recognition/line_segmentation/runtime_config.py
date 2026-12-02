@@ -5,7 +5,7 @@ from typing import Mapping
 from .legacy_axis_bound import DEFAULT_LEGACY_AXIS_BOUND_CONFIG
 from .local_polygons import DEFAULT_LOCAL_POLYGON_CONFIG
 from .local_polygons_stable_unwrap import DEFAULT_LOCAL_POLYGON_CONFIG as DEFAULT_STABLE_UNWRAP_CONFIG
-from .local_polygons_stable_unwrap import STABLE_UNWRAP_V2_CONFIG
+from .local_polygons_stable_unwrap import STABLE_UNWRAP_V2_CONFIG, STABLE_UNWRAP_V3_CONFIG
 from .local_tangent_band import DEFAULT_LOCAL_TANGENT_BAND_CONFIG
 
 
@@ -28,6 +28,12 @@ PRODUCTION_STRATEGY_RUNTIME_CONFIGS: dict[str, dict] = {
 PRODUCTION_STRATEGY_RUNTIME_CONFIGS["local_polygons_stable_unwrap_v2"] = {
     **PRODUCTION_STRATEGY_RUNTIME_CONFIGS["local_polygons_stable_unwrap_v1"],
     **STABLE_UNWRAP_V2_CONFIG,
+}
+# v3 = v2 plus the annotator's drawn character boxes (character_box_mode "replace"); the boxes themselves
+# are per page (gnn_inference adds config["character_boxes_by_line_id"] at every layout save).
+PRODUCTION_STRATEGY_RUNTIME_CONFIGS["local_polygons_stable_unwrap_v3"] = {
+    **PRODUCTION_STRATEGY_RUNTIME_CONFIGS["local_polygons_stable_unwrap_v1"],
+    **STABLE_UNWRAP_V3_CONFIG,
 }
 
 

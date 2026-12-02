@@ -1,5 +1,10 @@
 # Experiment D: a fast CRAFT fine-tuning verifier on a toy manuscript
 
+> **Outdated harness (2026-12-02, user decision).** New experiments, recipe screens and
+> acceptance decisions run on the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark`
+> (see "Evaluation: manuscript_benchmark" in `AGENTS.md`). This document and its results are
+> kept as the historical record; do not start new iterations on this harness.
+
 **Status (2026-11-19).** Built and run on 2026-11-19 at the user's request. The question was
 why the GUI's CRAFT fine-tuning did not learn on the toy manuscript `craft_toy_data`.
 

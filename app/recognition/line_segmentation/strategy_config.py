@@ -8,7 +8,7 @@ from typing import Any
 STRATEGY_ROLE_CONFIG_JSON = r"""{
   "benchmark_strategy_name": "local_polygons_stable_unwrap_v1",
   "proposed_strategy_name": null,
-  "production_strategy_name": "local_polygons_stable_unwrap_v2",
+  "production_strategy_name": "local_polygons_stable_unwrap_v3",
   "research_promotion_history": [
     {
       "promoted_strategy_name": "local_tangent_band_v1",
@@ -185,6 +185,13 @@ STRATEGY_ROLE_CONFIG_JSON = r"""{
       "adoption_timestamp_utc": "2026-11-18T08:01:15Z",
       "author_or_tool": "scripts/adopt_text_line_strategy_for_app.py",
       "reason": "Experiment C recipe search (2026-11-16..18): round-4 incumbent rot_topo's crop keys (ink completion and baseline-topology repairs, carried per line to every crop); with craft_recipe_3's rotation training -0.0050 Page CER / -0.0038 TextEdit against revision 2. User go-ahead 2026-11-18."
+    },
+    {
+      "adopted_strategy_name": "local_polygons_stable_unwrap_v3",
+      "previous_production_strategy_name": "local_polygons_stable_unwrap_v2",
+      "adoption_timestamp_utc": "2026-12-01T10:44:04Z",
+      "author_or_tool": "scripts/adopt_text_line_strategy_for_app.py",
+      "reason": "v2 plus the annotator's drawn character boxes (character_box_mode replace): over a boxed character's span the line polygon is the box, not the heatmap heuristics. Box coverage by line polygons on the 13 box-annotated manuscripts 0.900 -> 0.992; lines without boxes unchanged. Tested on manuscript_benchmark (toy13_5fold_crops: 13 manuscripts x 5 folds, k=1,2, CRAFT fine-tuning on and off): ties v2, pooled Page CER and TextEdit within 0.24 pp; the acceptance rule (lower in every cell) was not met. Adoption confirmed by the user 2026-12-02 for its crops."
     }
   ]
 }

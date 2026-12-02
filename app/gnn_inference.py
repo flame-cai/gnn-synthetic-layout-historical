@@ -63,6 +63,20 @@ LOGGER = logging.getLogger(__name__)
 FRONTEND_IMAGE_TO_HEATMAP_SCALE = 0.5
 
 
+def _character_boxes_by_line_id(gnn_format_dir, page_id, points_unnormalized, structural_labels) -> dict[int, list]:
+    """``{line numeric id: [[x0, y0, x1, y1], ...]}`` in page-image pixels, from the node boxes sidecar
+    (heatmap pixels; boxes that no longer contain their node are dropped by the loader)."""
+    points = np.asarray(points_unnormalized, dtype=float).reshape(-1, 3) if len(points_unnormalized) else np.zeros((0, 3))
+    heatmap_boxes = load_node_boxes_sidecar(gnn_format_dir, page_id, [(float(x), float(y)) for x, y, _ in points])
+    by_line: dict[int, list] = {}
+    for node_index, box in heatmap_boxes.items():
+        if 0 <= int(node_index) < len(structural_labels):
+            by_line.setdefault(int(structural_labels[int(node_index)]), []).append(
+                [float(value) / FRONTEND_IMAGE_TO_HEATMAP_SCALE for value in box]
+            )
+    return by_line
+
+
 def get_default_text_line_segmentation_strategy() -> str:
     return get_production_strategy_name()
 
@@ -387,6 +401,12 @@ def generate_xml_and_images_for_page(
                 base_path / "logging" / "layout_coords" / page_id
             )
         strategy_config["reading_direction_annotations_by_line_id"] = reading_direction_annotations_by_line_id
+        # The character boxes drawn in Layout Mode, per text line, in page-image pixels: the validated
+        # sidecar this save wrote (or the saved one). A strategy with character_box_mode (v3) builds
+        # the boxed characters' polygons from them; other strategies ignore them.
+        strategy_config["character_boxes_by_line_id"] = _character_boxes_by_line_id(
+            gnn_format_dir, page_id, points_unnormalized, final_structural_labels
+        )
     LOGGER.info(
         "Applying text-line segmentation strategy strategy=%s manuscript=%s page_id=%s",
         strategy_name,

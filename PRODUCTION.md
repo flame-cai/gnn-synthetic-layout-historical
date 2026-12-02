@@ -1,8 +1,11 @@
 # Production GUI App
 
 This document describes the production behavior of the semi-automatic
-annotation and OCR app under `app/`. Research verifier details live in
-`RESEARCH_HARNESS.md`; this file is about GUI runtime behavior, saved
+annotation and OCR app under `app/`. Changes to the pipeline are evaluated on the
+method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark` (since 2026-12-02;
+see "Evaluation" in `AGENTS.md` and `benchmark_adapter/README.md`). The older
+verifier harness of `RESEARCH_HARNESS.md` is outdated and kept as the record. This
+file is about GUI runtime behavior, saved
 manuscript state, production text-line strategy adoption, local OCR inference,
 Gemini OCR integration, exports, active-learning jobs, telemetry, and
 operational validation.
@@ -276,8 +279,41 @@ The current checked-in role pins are:
 
 - research benchmark: `local_polygons_stable_unwrap_v1`
 - research proposed: unset
-- production app: `local_polygons_stable_unwrap_v2` (since 2026-11-18, user decision;
+- production app: `local_polygons_stable_unwrap_v3` (pinned 2026-12-01, adoption confirmed
+  by the user 2026-12-02; `local_polygons_stable_unwrap_v2` from 2026-11-18,
   `local_polygons_stable_unwrap_v1` before)
+
+`local_polygons_stable_unwrap_v3` (`LocalPolygonsStableUnwrapV3Strategy`) is v2 plus the
+character boxes the annotator drew in Layout Mode: v1's production runtime config plus
+`STABLE_UNWRAP_V3_CONFIG` (`STABLE_UNWRAP_V2_CONFIG` and `character_box_mode: "replace"`).
+At every layout save `app/gnn_inference.py` reads the page's `<page>_node_boxes.json`
+sidecar and passes the boxes, grouped by line, in the strategy config
+(`character_boxes_by_line_id`, page-image px). On a line with boxes:
+
+- each box is an exact component of its line, and a heatmap component more than half of
+  whose pixels lie inside the boxes is dropped (one that only partly overlaps a box is kept
+  for its unboxed part);
+- each box is linked to its neighbours along the line, so it never becomes a separate
+  piece of the mask;
+- over each box's span along the line, the mask is trimmed to the box's extent across the
+  line and the box is filled, so bridges, anchors, pads and ink completion make a boxed
+  character's crop neither too small nor too big.
+
+Lines without boxes are exactly as in v2. Verification on `manuscript_benchmark`
+(`results/toy13_5fold_crops/RESULTS.md`, 13 manuscripts × 5 folds, k = 1 and 2, CRAFT
+fine-tuning on and off): v3 ties v2. Pooled Page CER and TextEdit differ by at most
+0.24 pp, and the two significant differences point in opposite directions, so the
+pre-registered rule (lower in every cell) was not met. It was adopted for its crops:
+line polygons cover 0.992 of the drawn boxes instead of 0.900, and the base OCR reads the
+boxed lines of a corrected page slightly better (CER 41.1% to 40.6%;
+`results/toy13_production_app_cropv3/RESULTS.md`). The patch and 33 review sheets are in
+`experiments/crop_v3_character_boxes/` (local, git-ignored).
+
+OCR fine-tuning keeps skipping lines traced through only 1 or 2 nodes
+(`MIN_FINETUNE_BASELINE_NODE_COUNT = 3` in `app/recognition/pagexml_line_dataset.py`).
+Training on them when their text is verified was tested and rejected: TextEdit worse in
+every cell over 5 folds (the OCR learned to write Latin-digit folio numbers on small marks;
+`results/toy13_production_app_cropv3_shortlines/RESULTS.md`).
 
 `local_polygons_stable_unwrap_v2` (`LocalPolygonsStableUnwrapV2Strategy`) is
 `local_polygons_stable_unwrap_v1`'s code (`LocalPolygonsStableUnwrapStrategy` in
@@ -301,10 +337,11 @@ pages of the five Experiment C manuscripts; 11.0 s against 8.2 s on a dense_layo
 The repairs change the baseline every unwrap walks, so the strategy records them per
 line (`baseline_topology_repairs` in the line-segmentation metadata) and the crop layer
 hands them to the unwrap ("Production OCR Crop Boundary"). The name tells which crops a
-page has. Pages last saved before 2026-11-18 keep their v1 polygons, metadata and crops
-until their next Layout Mode save; nothing is re-cropped. The research benchmark and the
-experiment harnesses stay on v1 (`experiments/downstream_ocr/runners.py`,
-`HARNESS_TEXT_LINE_STRATEGY`), so their frozen results reproduce.
+page has. A page keeps the polygons, metadata and crops of the strategy it was last saved
+with (v1 before 2026-11-18, v2 until 2026-12-01) until its next Layout Mode save; nothing is
+re-cropped. The older research benchmark and experiment harnesses (outdated) stay on v1
+(`experiments/downstream_ocr/runners.py`, `HARNESS_TEXT_LINE_STRATEGY`), so their frozen
+results reproduce.
 
 They do not necessarily run with identical runtime knobs. The research harness
 gets role configs from `app/tests/precommit_gate_config.py`; the checked-in
@@ -346,11 +383,13 @@ Registered strategies currently include:
 - `local_polygons_v1`
 - `local_polygons_stable_unwrap_v1`
 - `local_polygons_stable_unwrap_v2`
+- `local_polygons_stable_unwrap_v3`
 - `local_tangent_band_v1`
 - `local_polygons_hstraight_smooth_unwrap_v1`
 
-Only `legacy_axis_bound_v1`, `local_polygons_v1`, `local_polygons_stable_unwrap_v1`
-and `local_polygons_stable_unwrap_v2` are currently marked independent enough for
+Only `legacy_axis_bound_v1`, `local_polygons_v1`, `local_polygons_stable_unwrap_v1`,
+`local_polygons_stable_unwrap_v2` and `local_polygons_stable_unwrap_v3` are currently
+marked independent enough for
 research or production role pins. `local_tangent_band_v1` and
 `local_polygons_hstraight_smooth_unwrap_v1` remain registered for historical or
 experimental use but are rejected for production adoption.
@@ -490,7 +529,7 @@ Line-segmentation metadata is saved beside PAGE XML as:
 
 If strategy metadata is valid and requests a supported unwrap crop model, the
 crop layer unwraps the line. The unwrap takes the line's station and normal extents
-(`local_s_min`/`max`, `local_n_min`/`max`) and, for v2 lines, its baseline-topology
+(`local_s_min`/`max`, `local_n_min`/`max`) and, for v2 and v3 lines, its baseline-topology
 repairs (`baseline_topology_repairs`) from that metadata, so a crop cut without the
 strategy config (OCR inference, OCR training) follows the polygon the strategy built.
 A key the caller's `crop_config` sets is never overridden. (Known and unchanged:
@@ -769,8 +808,8 @@ matters for `current_recipe` to `improved_recipe_3`.
 The GUI runtime does not rerun the full research verifier on every save.
 Runtime candidate checkpoints are directly promoted after successful training
 and recorded in the manuscript OCR registry. Future hyperparameter changes
-should go back through the research verifier before replacing this runtime
-recipe.
+should be evaluated on `manuscript_benchmark` (`AGENTS.md`, "Evaluation") before
+replacing this runtime recipe.
 
 ## Layout Active-Learning Runtime
 
@@ -1743,5 +1782,7 @@ It writes `health_check_result.json` beside itself. After a pass it deletes its 
 CUDA_VISIBLE_DEVICES=<free gpu> python experiments/craft_recipe_iterations/jit_e2e/health_check_three_models.py
 ```
 
-Research gates, slow OCR policy studies, and text-line strategy promotion are
-documented in `RESEARCH_HARNESS.md`.
+Pipeline changes (recipes, text-line strategies) are evaluated on
+`/mnt/ssd/kartik/manuscript_benchmark` (see `AGENTS.md`, "Evaluation"). The older research
+gates, slow OCR policy studies and text-line strategy promotion are documented in
+`RESEARCH_HARNESS.md`, outdated since 2026-12-02.

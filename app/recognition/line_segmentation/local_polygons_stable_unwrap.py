@@ -170,6 +170,21 @@ STABLE_UNWRAP_V2_CONFIG = {
     "ring_close_min_turns": 0.875,
     "ring_check_closed": True,
 }
+# Production (2026-12-01): local_polygons_stable_unwrap_v3 is v2 plus the character boxes the annotator
+# drew in Layout Mode (character_box_mode "replace"). The boxes reach the strategy per page in
+# config["character_boxes_by_line_id"] ({line numeric id: [[x0, y0, x1, y1], ...]} in page-image pixels;
+# gnn_inference.generate_xml_and_images_for_page builds it from the saved graph). On a line with boxes:
+# - each box is an exact component of its line (its outline projected into the line's frame, no pads),
+#   and a heatmap component more than half of whose pixels lie inside the boxes is dropped: the box
+#   supersedes it (one that only partly overlaps a box is kept for its unboxed part);
+# - each box is linked to its neighbours along the line (centre to centre, no taller than the smaller
+#   of the two), so it never becomes a separate piece of the mask (only the largest piece is kept);
+# - over each box's span along the line, the mask is trimmed to the box's extent across the line and
+#   the box is filled, so the heuristics (bridge bands, endpoint anchors, pads, ink completion) make a
+#   boxed character's crop neither too small nor too big; detected neighbours keep their own shape.
+# Lines without boxes, and every line under v1 and v2 (no character_box_mode), are unchanged.
+STABLE_UNWRAP_V3_CONFIG = {**STABLE_UNWRAP_V2_CONFIG, "character_box_mode": "replace"}
+CHARACTER_BOX_MODEL = "annotator_character_box"
 # The topology repairs reshape a line's baseline, so every unwrap of the line must apply them as the
 # strategy did. They are recorded per line ("baseline_topology_repairs" in the line metadata), and
 # ocr_crops hands them to the unwrap: crops cut without the strategy config (Read Mode, OCR training)
@@ -787,6 +802,71 @@ def _normalised_rects_for_topology(rects: list[dict], topology: BaselineTopology
     for rect in rects:
         split_rects.extend(_split_closed_rect(rect, topology.baseline_length))
     return split_rects
+
+
+def _line_character_boxes(config: dict, line_numeric_id: int) -> list[list[float]]:
+    """The drawn character boxes of one line (v3), as valid ``[x0, y0, x1, y1]`` page-pixel boxes."""
+    if config.get("character_box_mode") != "replace":
+        return []
+    by_line = config.get("character_boxes_by_line_id") or {}
+    raw_boxes = by_line.get(int(line_numeric_id), by_line.get(str(line_numeric_id))) or []
+    boxes = []
+    for raw in raw_boxes:
+        try:
+            x0, y0, x1, y1 = (float(value) for value in raw)
+        except (TypeError, ValueError):
+            continue
+        if all(math.isfinite(value) for value in (x0, y0, x1, y1)) and x1 > x0 and y1 > y0:
+            boxes.append([x0, y0, x1, y1])
+    return boxes
+
+
+def _component_share_inside_boxes(component: dict, boxes: list[list[float]]) -> float:
+    """Share of a heatmap component's pixels (its contour mask, else its rectangle) inside the drawn boxes."""
+    x_origin, y_origin = int(round(float(component.get("x", 0.0)))), int(round(float(component.get("y", 0.0))))
+    mask = component.get("contour_mask")
+    if mask is None or not np.count_nonzero(mask):
+        mask = np.ones((max(1, int(round(float(component.get("height", 1.0))))),
+                        max(1, int(round(float(component.get("width", 1.0)))))), dtype=np.uint8)
+    foreground = np.asarray(mask) > 0
+    inside = np.zeros(foreground.shape, dtype=bool)
+    for x0, y0, x1, y1 in boxes:
+        col_start, col_end = max(0, int(math.floor(x0)) - x_origin), min(foreground.shape[1], int(math.ceil(x1)) - x_origin + 1)
+        row_start, row_end = max(0, int(math.floor(y0)) - y_origin), min(foreground.shape[0], int(math.ceil(y1)) - y_origin + 1)
+        if col_end > col_start and row_end > row_start:
+            inside[row_start:row_end, col_start:col_end] = True
+    return float(np.count_nonzero(foreground & inside)) / max(1, int(np.count_nonzero(foreground)))
+
+
+def _character_box_rects(boxes: list[list[float]], topology: BaselineTopology) -> list[dict]:
+    """Drawn character boxes as exact local components: the box outline (densified, so it follows a
+    curved line's frame) projected into the line's frame, with no pads."""
+    rects = []
+    for x0, y0, x1, y1 in boxes:
+        center = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+        center_station, center_normal = _project_point_to_local(center, topology)
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        outline = [
+            (ax + (bx - ax) * t, ay + (by - ay) * t)
+            for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1])
+            for t in np.linspace(0.0, 1.0, 8, endpoint=False)
+        ]
+        projected = [_project_point_to_local(point, topology, reference_station=center_station) for point in outline]
+        stations = [item[0] for item in projected]
+        normals = [item[1] for item in projected]
+        rects.append(
+            {
+                "x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0, "center": center,
+                "max_side": max(x1 - x0, y1 - y0),
+                "center_station": center_station, "center_normal": center_normal,
+                "s_min": min(stations), "s_max": max(stations), "n_min": min(normals), "n_max": max(normals),
+                "station_pad": 0.0, "normal_pad": 0.0,
+                "local_outline_points": [[float(s_val), float(n_val)] for s_val, n_val in projected],
+                "component_projection_model": CHARACTER_BOX_MODEL,
+                "character_box": True,
+            }
+        )
+    return rects
 
 
 def _estimate_half_width(rects: list[dict], config: dict) -> float:
@@ -2705,8 +2785,32 @@ def _build_local_polygon(
     image_width: int,
     image_height: int,
     debug_line_dir: Path | None = None,
+    character_boxes: list[list[float]] | None = None,
 ) -> tuple[list[list[int]], dict]:
     baseline_length = max(float(topology.baseline_length), 1.0)
+    # v3: drawn character boxes. Empty for v1/v2 and for lines without boxes: then nothing below changes.
+    box_rects = _character_box_rects(character_boxes or [], topology)
+    character_box_summary = {}
+    if box_rects:
+        # A heatmap component mostly inside the drawn boxes is the detector's version of a boxed
+        # character (or a blob the annotator replaced): the box supersedes it. A component that only
+        # partly overlaps a box (one blob over several characters) is kept for its unboxed part.
+        kept_rects = [rect for rect in rects if _component_share_inside_boxes(rect, character_boxes) <= 0.5]
+        character_box_summary = {
+            "character_box_mode": config.get("character_box_mode"),
+            "character_box_count": len(box_rects),
+            "character_box_superseded_component_count": len(rects) - len(kept_rects),
+        }
+        rects = kept_rects
+        box_rects = _normalised_rects_for_topology(box_rects, topology)
+        for rect in box_rects:
+            # A closed ring's seam splits a box in two pieces that keep the box's centre station; each
+            # piece's centre (used to link it to its neighbours) must lie within the piece.
+            middle = (rect["s_min"] + rect["s_max"]) / 2.0
+            center = float(rect["center_station"])
+            if topology.is_closed and baseline_length > 0:
+                center -= round((center - middle) / baseline_length) * baseline_length
+            rect["center_station"] = min(max(center, rect["s_min"]), rect["s_max"])
     rects = _normalised_rects_for_topology(rects, topology)
     _debug_write_local_rects(debug_line_dir, "01_assigned_local_rects", rects, {"baseline_length_px": baseline_length})
     anchor_rects, endpoint_anchor_summary = _baseline_endpoint_anchor_rects(topology, rects, config)
@@ -2735,7 +2839,10 @@ def _build_local_polygon(
     used_image_fallback = False
     used_minimum_band_fallback = False
     fallback_used = False
-    if not rects:
+    # v3: where drawn boxes replaced all of a line's detected components, the boxes are its content; a
+    # line that had no detected component of its own (or lost them to the cleanup) falls back as in v2.
+    boxes_replaced_detection = bool(character_box_summary.get("character_box_superseded_component_count"))
+    if not rects and not (box_rects and boxes_replaced_detection):
         trigger_reason = (
             "no_assigned_heatmap_components"
             if int(cleanup_summary["local_cleanup_input_component_count"]) == 0
@@ -2764,6 +2871,10 @@ def _build_local_polygon(
             anchor_window_clip_summary["anchor_window_clip_anchor_count"] = len(_line_anchor_local_points(topology))
             anchor_window_clip_summary["anchor_window_clip_skip_reason"] = clip_skip_reason
     _debug_write_local_rects(debug_line_dir, "04_after_anchor_window_clip_rects", rects, anchor_window_clip_summary)
+    # v3: the detected components (not the heuristic endpoint anchors) keep their shape inside a box's
+    # span; the boxes join the components after the cleanup and the clip, which never alter them.
+    detected_rects = [rect for rect in rects if rect.get("component_projection_model") != ENDPOINT_ANCHOR_MODEL]
+    rects = [*rects, *box_rects]
 
     if not rects:
         half_width = float(config["minimum_half_width_px"])
@@ -2781,7 +2892,9 @@ def _build_local_polygon(
         used_minimum_band_fallback = True
     _debug_write_local_rects(debug_line_dir, "04b_minimum_band_or_final_rects", rects, {"minimum_band_fallback_used": used_minimum_band_fallback})
 
-    half_width = _estimate_half_width(rects, config)
+    # The line's band height comes from its detected components (boxes only when there are none), so a
+    # drawn box changes the polygon over its own span only.
+    half_width = _estimate_half_width([rect for rect in rects if not rect.get("character_box")] or rects, config)
     final_normal_pad_px, final_station_pad_px = _final_mask_padding_px(config, topology)
     margin_s = float(config["local_canvas_margin_px"]) + max(0.0, final_station_pad_px)
     margin_n = float(config["local_canvas_margin_px"]) + max(0.0, final_normal_pad_px)
@@ -2802,15 +2915,45 @@ def _build_local_polygon(
     ordered_rects = sorted(rects, key=lambda item: ((item["s_min"] + item["s_max"]) / 2.0, item["center_normal"]))
     for rect in ordered_rects:
         _draw_component_mask(mask, rect, origin_s, origin_n)
-    for left_rect, right_rect in zip(ordered_rects, ordered_rects[1:]):
+    # v3: bridges join the detected components (and anchors) exactly as in v2; a drawn box sits on
+    # top of the bridge that crosses its span, and is linked to its neighbours below.
+    bridge_rects = [rect for rect in ordered_rects if not rect.get("character_box")] or ordered_rects
+    for left_rect, right_rect in zip(bridge_rects, bridge_rects[1:]):
         gap = right_rect["s_min"] - left_rect["s_max"]
         if gap <= 0.0:
             continue
         if config["bridge_all_component_groups"] or gap <= float(config["bridge_gap_px"]):
             _draw_bridge(mask, left_rect, right_rect, origin_s=origin_s, origin_n=origin_n, half_width=half_width)
-    if topology.is_closed and len(ordered_rects) >= 2:
-        first_rect = ordered_rects[0]
-        last_rect = ordered_rects[-1]
+    if box_rects:
+        # v3: each box is linked to its neighbours along the line, from its centre to the neighbour's
+        # near edge (a neighbouring box's centre), at the heights both share, so it never ends up a
+        # separate piece of the mask (two boxes on a tilted line can overlap in station, get no bridge,
+        # and yet not touch) and the link is never taller than either.
+        for index, rect in enumerate(ordered_rects):
+            if not rect.get("character_box"):
+                continue
+            for other_index in (index - 1, index + 1):
+                if not 0 <= other_index < len(ordered_rects):
+                    continue
+                other = ordered_rects[other_index]
+                if other.get("character_box"):
+                    station_edge = other["center_station"]
+                else:
+                    station_edge = other["s_min"] if other_index > index else other["s_max"]
+                low, high = max(rect["n_min"], other["n_min"]), min(rect["n_max"], other["n_max"])
+                if high <= low:  # no shared height: a thin connector between the two centres' heights
+                    low = min(rect["center_normal"], other["center_normal"]) - 1.0
+                    high = max(rect["center_normal"], other["center_normal"]) + 1.0
+                link = {
+                    "s_min": min(rect["center_station"], station_edge),
+                    "s_max": max(rect["center_station"], station_edge),
+                    "n_min": low,
+                    "n_max": high,
+                }
+                _draw_rect(mask, link, origin_s, origin_n)
+    if topology.is_closed and len(bridge_rects) >= 2:
+        first_rect = bridge_rects[0]
+        last_rect = bridge_rects[-1]
         seam_gap = (first_rect["s_min"] + baseline_length) - last_rect["s_max"]
         if seam_gap > 0.0 and (config["bridge_all_component_groups"] or seam_gap <= float(config["bridge_gap_px"])):
             left_bridge = {
@@ -2854,6 +2997,26 @@ def _build_local_polygon(
             mask, rects=rects, origin_s=origin_s, origin_n=origin_n, topology=topology, config=config,
             pitch_ratio=float(config["ink_end_pitch"]), image_width=image_width, image_height=image_height,
         )
+    if box_rects:
+        # v3 "replace": over each box's span along the line, the mask is the box (filled), the part of
+        # the mask within the box's extent across the line (bridges and links stay connected), and the
+        # detected components' own shapes; heuristic pads, anchors and ink above or below are cut.
+        boxes_mask = np.zeros_like(mask)
+        detected_mask = np.zeros_like(mask)
+        for rect in box_rects:
+            _draw_component_mask(boxes_mask, rect, origin_s, origin_n)
+        for rect in detected_rects:
+            _draw_component_mask(detected_mask, {**rect, "station_pad": 0.0, "normal_pad": 0.0}, origin_s, origin_n)
+        row_normals = np.arange(mask.shape[0], dtype=float)[:, None] + float(origin_n)
+        for rect in box_rects:
+            col_start = max(0, int(math.floor(rect["s_min"] - origin_s)))
+            col_end = min(mask.shape[1], int(math.ceil(rect["s_max"] - origin_s)) + 1)
+            if col_end <= col_start:
+                continue
+            within_box_rows = (row_normals >= rect["n_min"]) & (row_normals <= rect["n_max"])
+            span = np.where(within_box_rows, mask[:, col_start:col_end], 0)
+            span = np.maximum(span, boxes_mask[:, col_start:col_end])
+            mask[:, col_start:col_end] = np.maximum(span, detected_mask[:, col_start:col_end])
     local_s_min, local_s_max, local_n_min, local_n_max = _mask_local_bounds(
         mask,
         origin_s=origin_s,
@@ -2886,6 +3049,7 @@ def _build_local_polygon(
         _debug_write_final_page_coords(debug_line_dir, processing_image, topology, polygon, {"fallback_used": True, "fallback_reason": "empty_local_mask"})
         return polygon, {
             **cleanup_summary,
+            **character_box_summary,
             **endpoint_anchor_summary,
             **image_fallback_summary,
             **anchor_window_clip_summary,
@@ -2946,6 +3110,7 @@ def _build_local_polygon(
     )
     return page_points, {
         **cleanup_summary,
+        **character_box_summary,
         **endpoint_anchor_summary,
         **image_fallback_summary,
         **anchor_window_clip_summary,
@@ -3155,6 +3320,7 @@ class LocalPolygonsStableUnwrapStrategy:
                 image_width,
                 image_height,
                 debug_line_dir=debug_line_dir,
+                character_boxes=_line_character_boxes(config, line_numeric_id),
             )
             polygons_by_line_numeric_id[line_numeric_id] = polygon
             line_details[line_numeric_id] = {
@@ -3185,6 +3351,7 @@ class LocalPolygonsStableUnwrapStrategy:
             1 for item in line_metadata if item.get("minimum_band_fallback_used")
         )
         anchor_window_clip_line_count = sum(1 for item in line_metadata if item.get("anchor_window_clip_used"))
+        character_box_line_count = sum(1 for item in line_metadata if item.get("character_box_count"))
         topology_counts = {}
         normalization_counts = {}
         for topology in topologies.values():
@@ -3211,6 +3378,8 @@ class LocalPolygonsStableUnwrapStrategy:
             "anchor_window_clip_enabled": bool(config["anchor_window_clip_enabled"]),
             "anchor_window_clip_line_count": int(anchor_window_clip_line_count),
             "minimum_band_fallback_line_count": int(minimum_band_fallback_line_count),
+            **({"character_box_mode": config.get("character_box_mode"),
+                "character_box_line_count": int(character_box_line_count)} if config.get("character_box_mode") else {}),
             "topology_counts": topology_counts,
             "normalization_action_counts": normalization_counts,
             "orientation_policy": {
@@ -3244,11 +3413,19 @@ class LocalPolygonsStableUnwrapStrategy:
 
 
 class LocalPolygonsStableUnwrapV2Strategy(LocalPolygonsStableUnwrapStrategy):
-    """The production strategy since 2026-11-18: v1's code, run with STABLE_UNWRAP_V2_CONFIG in its
-    runtime config. A name of its own, so a page's metadata says which crops it has, and the
+    """The production strategy from 2026-11-18 to 2026-12-01: v1's code, run with STABLE_UNWRAP_V2_CONFIG
+    in its runtime config. A name of its own, so a page's metadata says which crops it has, and the
     research benchmark and the experiment harnesses stay on v1."""
 
     name = "local_polygons_stable_unwrap_v2"
 
 
-__all__ = ["LocalPolygonsStableUnwrapStrategy", "LocalPolygonsStableUnwrapV2Strategy"]
+class LocalPolygonsStableUnwrapV3Strategy(LocalPolygonsStableUnwrapStrategy):
+    """The production strategy since 2026-12-01: v2 plus the annotator's drawn character boxes
+    (STABLE_UNWRAP_V3_CONFIG; the boxes come per page in config["character_boxes_by_line_id"]).
+    Identical to v2 on every line without a drawn box."""
+
+    name = "local_polygons_stable_unwrap_v3"
+
+
+__all__ = ["LocalPolygonsStableUnwrapStrategy", "LocalPolygonsStableUnwrapV2Strategy", "LocalPolygonsStableUnwrapV3Strategy"]

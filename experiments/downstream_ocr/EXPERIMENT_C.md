@@ -1,5 +1,10 @@
 # Experiment C: CRAFT, GNN and OCR fine-tuned in step
 
+> **Outdated harness (2026-12-02, user decision).** New experiments, recipe screens and
+> acceptance decisions run on the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark`
+> (see "Evaluation: manuscript_benchmark" in `AGENTS.md`). This document and its results are
+> kept as the historical record; do not start new iterations on this harness.
+
 **Status (2026-11-16).** Revision 2 is finished (75/75 folds) and is the **incumbent baseline**
 for recipe iterations: CRAFT `craft_recipe_2`, the canonical GNN recipe, OCR
 `improved_recipe_6` and production cropping, `local_polygons_stable_unwrap_v1`, which the

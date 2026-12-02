@@ -1,5 +1,13 @@
 # Research Harness
 
+> **Outdated (2026-12-02, user decision).** Pipeline changes (recipes of CRAFT, GNN and OCR,
+> text-line strategies) are now evaluated on the method-agnostic benchmark
+> `/mnt/ssd/kartik/manuscript_benchmark` (its `README.md` and `BENCHMARK.md`; this app runs there as a method
+> through `benchmark_adapter/`; see "Evaluation: manuscript_benchmark" in `AGENTS.md`).
+> This document, its gates and Experiments A, C and D are kept as the historical record.
+> Do not start new iterations or acceptance decisions on them. The role pins and the
+> strategy registry below are still read by the app's code and stay current.
+
 This repository uses an LLM-assisted, external-verifier-driven research harness to
 improve the manuscript digitization pipeline in small, reviewable steps.
 
@@ -624,8 +632,9 @@ The checked-in role config currently stores:
 
 - research benchmark: `local_polygons_stable_unwrap_v1`
 - research proposed: `null`
-- production app: `local_polygons_stable_unwrap_v2` (2026-11-18: v1's code with ink
-  completion and baseline-topology repairs; see `PRODUCTION.md`)
+- production app: `local_polygons_stable_unwrap_v3` (2026-12-01: v2 plus the character
+  boxes drawn in Layout Mode; v2, 2026-11-18, is v1's code with ink completion and
+  baseline-topology repairs; see `PRODUCTION.md`)
 
 `get_strategy_role_config()` validates the config on read.
 
@@ -652,6 +661,7 @@ Registered text-line strategies include:
 - `local_polygons_v1`
 - `local_polygons_stable_unwrap_v1`
 - `local_polygons_stable_unwrap_v2`
+- `local_polygons_stable_unwrap_v3`
 - `local_tangent_band_v1`
 - `local_polygons_hstraight_smooth_unwrap_v1`
 
@@ -661,6 +671,7 @@ Currently role-independent strategies:
 - `local_polygons_v1`
 - `local_polygons_stable_unwrap_v1`
 - `local_polygons_stable_unwrap_v2`
+- `local_polygons_stable_unwrap_v3`
 
 Currently registered but rejected for benchmark/proposed/production role pins:
 
@@ -670,7 +681,8 @@ Currently registered but rejected for benchmark/proposed/production role pins:
 `local_polygons_stable_unwrap_v1` owns stable local-polygon unwrap behavior,
 baseline endpoint anchors, and ambiguous joined-heatmap component splitting. It
 is the current research benchmark; the production app runs the same code as
-`local_polygons_stable_unwrap_v2` with four adopted keys in its runtime config.
+`local_polygons_stable_unwrap_v3`: v2's four adopted keys plus `character_box_mode` in its
+runtime config.
 
 Its stable unwrap crop path is intentionally more specific than "use local
 polygons." The strategy requests `crop_model="local_polygon_stable_unwrap"` in

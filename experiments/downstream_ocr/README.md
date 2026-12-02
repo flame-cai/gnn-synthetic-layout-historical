@@ -1,5 +1,10 @@
 # Downstream OCR Comparison Harness
 
+> **Outdated harness (2026-12-02, user decision).** New experiments, recipe screens and
+> acceptance decisions run on the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark`
+> (see "Evaluation: manuscript_benchmark" in `AGENTS.md`). This document and its results are
+> kept as the historical record; do not start new iterations on this harness.
+
 This package is an isolated experiment harness for comparing OCR methods on
 manuscripts shaped like `app/input_manuscripts/yajn`.
 

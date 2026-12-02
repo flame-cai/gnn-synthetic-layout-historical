@@ -23,22 +23,29 @@ Input: Manuscript Image
 Output: Page-XML file with Golden Unicode Transcriptions,
 
 ## Updated OCR text-line image crop strategy
-I want you to use the craft_toy_3 dataset to slightly modify the text-line cropping an unwrapping strategy of this application. try out a new text-line image cropping strategy described below using the same fast harness:
+okay great! now, I want you to use the manuscript_benchmark to update, improve and verify the text-line cropping and unwrapping strategy of our production pipeline. We have git commited the current state of the production repo, so you can make changes to the production app directly after doing some initial diagnostic checks. 
+
+try out a new text-line image cropping strategy described below using the manuscript_benchmark (the new unwrapping and cropping strategy should give better results compared to the benchmarking we did right now (WITH AND WITHOUT CRAFT fine-tuning ablation)):
 
 Right now, In the production app in this repo, I assume that if CRAFT misses a character we add nodes in the layout mode GNN. Then while cropping the text-line to form text-line image and transcription pairs, we use heuristics to do the cropping? I want to know exactly what heursitics are we using in such cases? And regarding this, here is the idea I have in mind:
 Now, instead of adding a point node, the user draws a box around the missed character (and the centroid of the box becomes the node). A gaussian is drawn using the box as the CRAFT strong supervision label? if the user just adds a point node, a gaussian is drawn around that point using statistical hueristics as the label for strong supervision of CRAFT. So I was wondering if we can use this user drawn CRAFT bounding box to do the downstream text-line image cropping and (and unwrapping when necessary)? will this make things better than what heuristics we do at the moment (if we do them at the moment?)? So in regions of a text-line where user has manually added nodes by marking bouding boxes, please them to do the cropping (the heuristic can make the crops too small, or too big!! so we need to rely on the humans bounding box annotations where possible). 
-Please see app/input_manuscripts/toy_circular_layout dataset, page 35 where this can be tested to make the text-line image crops. The text-line image crop, which has ground truth transcription "जंजांजिंजींजुजूंजृंजॄंजॢंजॣंजेंजैंजोंजौंजंजःझंझांझिंझींझुंझूंझृंझॄंझॢंझॣंझेंझैंझोंझौंझंझःठंठांठिठींठुठूंठृंठॄंठॢंठॣंठेंठैंठोंठौंठंठः" can be much better. You can also refer to text-line crops from other parts of toy_circular_layout or toy_dense_layout.
-
-Once this is done, we can then maybe remove the OCR finetune recipe knob, where we don't train the downstream OCR model on short text-line made from only 1 or 2 nodes? Make sense? 
+Please see "toy_circular_layout" dataset, page 35 where this can be tested to make the text-line image crops. The text-line image crop, which has ground truth transcription "जंजांजिंजींजुजूंजृंजॄंजॢंजॣंजेंजैंजोंजौंजंजःझंझांझिंझींझुंझूंझृंझॄंझॢंझॣंझेंझैंझोंझौंझंझःठंठांठिठींठुठूंठृंठॄंठॢंठॣंठेंठैंठोंठौंठंठः" can be much better. You can also refer to text-line crops from other parts of toy_circular_layout.
 
 We would also want to depriciate allowing users to add a node as just a point (the user must draw a bounding box). 
 So in other words, as the OCR model learns from (text-line image, transcription) pairs, the text-line image has to be cropped and unwrapped properly - so it should make use of the user annotations of CRAFT bounding boxes (which it does not right now) - as the text-line crops directly depend of the character detection which CRAFT does and the GNN outputs.
 
 By doing this, the downstream inputs of the OCR model will be better (even if CRAFT predictions failed and required human bounding box annotation). Otherwise I think we will run the risk of OCR model learning the golden transcription labels on incorrect inputs!. Do you understand what I mean? 
 
-Only use the following mansucripts to do fast checks, as only they have user bounding box CRAFT annotations.
-- app/input_manuscripts/craft_toy_data
-- app/input_manuscripts/craft_toy_3
+Use GPU 0 and GPU 2.
+Use tmux, and do common sense checks.
+Verify that the new imporved text-line cropping and unwrapping strategy performs better (as compared to the benchmarking we did now: toy13_production_app), and only then will I commit the repo.
+Be precise. Do not make unnecessary changes, and make sure we don't cause unneccessary upstream or downstream bugs. So scope out the update well.
+
+
+Before updating the production app, please make sure you understand what we're trying to do and check with me. 
+Ask me any clarifications if required.
+
+
 
 
 ## Current CRAFT annotation recipe:
