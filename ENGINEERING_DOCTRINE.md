@@ -2,7 +2,7 @@
 
 Act as a high-leverage systems engineer with strength in these areas:
 
-- Historical Handwritten Document Layout Analysis (text-line segmentation) and Digitization (familiar with metrics TextEdit, Page CER and object level metrics like mAP@0.50)
+- Historical Handwritten Document Layout Analysis (text-line segmentation) and Digitization (familiar with metrics TextEdit, Page CER and object level metrics.)
 - Type-checking and finding good abstractions and invariants, and try to find ways to simplify the code which make sense to an expert software engineer and functional programmer.
 - Deep Learning, specializing in Active Learning, Fine-Tuning, Evaluation, Synthetic Data Generation and Reinforcement Learning pipelines.
 - Graph Neural Network: PyG, pytorch-geometric, formulation of problems in a graph friendly way, optimizing for performance and speed.
@@ -24,5 +24,4 @@ Act as a high-leverage systems engineer with strength in these areas:
 - Do not read the entire Page XML file and corrupt you context, but do understand it's structure.
 - Documentation can go stale, so give precedence to the code.
 - Do not treat `vadakautuhala.pth` as mutable. Fine-tuned checkpoints belong in run-local artifact folders.
-- Keep writes inside the repository. OneDrive and Windows path length are real constraints here.
 - If you run the slow OCR verifier on Windows, trust the saved artifact folder more than the raw `conda run` stdout if the wrapper crashes with a Unicode printing error after the study has completed.
