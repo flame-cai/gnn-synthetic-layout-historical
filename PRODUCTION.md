@@ -838,8 +838,7 @@ Live files are the four that bulk upload (`images2points`) writes, written
 exactly as it writes them (`craft_finetuning.artifacts.compute_page_artifacts` +
 `save_artifact_files`, fp32, no autocast): `heatmaps/<p>.jpg`,
 `gnn-dataset/<p>_inputs_normalized.txt`, `_inputs_unnormalized.txt`,
-`_dims.txt`. The three-model health check verifies that a base-checkpoint JIT
-detection reproduces the upload-time nodes.
+`_dims.txt`.
 
 Per page, JIT manuscripts also get:
 
@@ -1317,9 +1316,11 @@ conda run -n gnn_layout python -m unittest app.tests.test_layout_effort_logging_
 ```
 
 Layout active learning and drawn node boxes. The unit tests are fast and need no
-GPU; the two end-to-end suites train for real and need the pretrained GNN
-checkpoint, the released ground-truth graphs in `dataset_release/`, and (for the
-joint suite) the base OCR checkpoint. They skip cleanly when those are absent:
+GPU; the two end-to-end suites train for real. The layout suite needs the
+pretrained GNN checkpoint and the paper's ground-truth graphs in the local
+`dataset_release/` folder (not part of the repository); the joint suite needs
+the base OCR checkpoint and a local source manuscript (`SOURCE_MANUSCRIPT` in the
+test). They skip cleanly when those are absent:
 
 ```bash
 conda run -n gnn_layout python -m unittest app.tests.test_layout_active_learning_unit -v
@@ -1378,31 +1379,4 @@ conda run -n gnn_layout python -m unittest tests.test_craft_active_learning_unit
 conda run -n gnn_layout python -m unittest tests.test_craft_anchored_detection_unit -v
 conda run -n gnn_layout python -m unittest tests.test_craft_fusion_unit -v
 conda run -n gnn_layout python -m unittest tests.test_craft_experiment_d_unit -v
-```
-
-All three models together, JIT detection and background fine-tuning, on a real
-GPU. It runs for a few minutes and needs under 10 GB, and it needs the local
-manuscript `app/input_manuscripts/circular_layout` (not part of the
-repository). `app/tests/health_check_three_models.py` drives the real Flask
-routes (`app.test_client()`) and the real orchestrator against a throwaway JIT
-manuscript built from three `circular_layout` images under
-`app/tests/logs/health_check_three_models/health_root/`:
-
-- upload resizes only;
-- JIT detection with the base checkpoint reproduces the upload-time nodes; GNN
-  layout and prefetch;
-- a Layout Mode commit queues CRAFT and GNN jobs, and a Read Mode commit queues an
-  OCR job;
-- a page load does not wait on training;
-- all three models promote;
-- the next page uses the promoted CRAFT, GNN and OCR checkpoints;
-- the frozen page stays frozen;
-- `app/input_manuscripts/` is unchanged.
-
-It writes `app/tests/logs/health_check_three_models/health_check_result.json`.
-After a pass it deletes its throwaway manuscript; after a failure it keeps it
-for debugging. Run from the repository root:
-
-```bash
-CUDA_VISIBLE_DEVICES=<free gpu> python app/tests/health_check_three_models.py
 ```

@@ -31,9 +31,15 @@ app/input_manuscripts/*/
 app/input_manuscripts_original_backup/*/
 app/data_precorrection_backup.zip
 app/input_manuscripts_backup_2026-09-26.zip
+# Legacy manuscripts (non-JIT, nodes added as bare points) and the Newar source
+# dataset, moved out of app/input_manuscripts on 2026-12-04; the app no longer supports them.
+app/legacy_manuscripts_backup_2026-12-04/
+app/legacy_manuscripts_backup_2026-12-04.zip
+# The paper dataset (31 pages of three retired manuscripts), local only since
+# 2026-12-04; a copy is in the legacy backup.
+dataset_release/
 # Backups written by app/scripts/*.py (copies of manuscript data; never commit)
 app/scripts/work/
-newar_sanskrit_dataset/*
 
 # Logs and run outputs. The recognition logger writes beside whatever directory
 # it was started from (repo root, app/, app/recognition/, app/tests/).

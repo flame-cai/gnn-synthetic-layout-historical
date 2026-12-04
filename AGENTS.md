@@ -29,12 +29,12 @@ first. The code is the source of truth; when a document disagrees with it, trust
   runtimes and registries. `app/tests/`: unit and end-to-end tests.
 - `benchmark_adapter/`: runs the production app as one method of the external benchmark
   (see "Evaluation").
-- `dataset_release/`: the released ground-truth dataset (`dataset_release/DATASET.md`).
 - `scripts/adopt_text_line_strategy_for_app.py`: changes the production text-line strategy
   pin in `app/recognition/line_segmentation/strategy_config.py`.
 - Local only, never committed: `app/input_manuscripts/` (uploaded manuscripts and their
-  state), `app/tests/logs/` (run outputs), `experiments/` (research scratch area), and the
-  base OCR checkpoints `app/recognition/pretrained_model/*.pth`.
+  state), `app/tests/logs/` (run outputs), `experiments/` (research scratch area),
+  `dataset_release/` (the paper's dataset), and the base OCR checkpoints
+  `app/recognition/pretrained_model/*.pth`.
 
 Production code never imports from `experiments/` or `app/tests/`. The one exception in the
 other direction is `benchmark_adapter/run_method.py`, which imports
@@ -120,9 +120,8 @@ cd app && python -m unittest tests.test_job_orchestrator_unit -v
 ```
 
 `test_layout_correction_visualization_unit` and `test_pipeline_visualization_unit` run from
-the repository root as `app.tests.<module>`. The `*_e2e.py` suites and
-`app/tests/health_check_three_models.py` train on a GPU; see `PRODUCTION.md`,
-"Runtime Validation Commands".
+the repository root as `app.tests.<module>`. The `*_e2e.py` suites train on a GPU; see
+`PRODUCTION.md`, "Runtime Validation Commands".
 
 ## Documentation map
 
@@ -133,7 +132,6 @@ the repository root as `app.tests.<module>`. The `*_e2e.py` suites and
 - `METRICS.md`: definitions of TextEdit, Devanagari-relaxed TextEdit, Page CER and the
   layout metrics.
 - `TYPING_TESTING.md`: the Read Mode Devanagari keyboard tests.
-- `dataset_release/DATASET.md`: the released dataset.
 - `benchmark_adapter/README.md`: how the app runs on the benchmark.
 
 ## Citations

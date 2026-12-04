@@ -83,9 +83,6 @@ Inference speed and compute requirements can be measured by timing and GPU profi
   * **⚙️ [Synthetic Data Generator](https://github.com/flame-cai/gnn-synthetic-layout-historical?tab=readme-ov-file#-generate-synthetic-data):**  
     Generate synthetic layout data simulating complex layouts in the graph-based format
 
-  * **📚 [Manuscript Dataset Release](./dataset_release/DATASET.md):**  
-  `dataset_release/`: the dataset used in the paper *"Impact of Iterative Fine-Tuning on Transcription Accuracy in Complex Historical Sanskrit Manuscripts"* — 31 pages from three Sanskrit manuscripts chosen to span layout difficulty, such as dense marginalia and circular text.
-  
   * **📏 [Evaluation Metrics](./METRICS.md):**  
   Definitions of TextEdit (OmniDocBench v1.5), Devanagari-relaxed TextEdit, Page CER, and the object/pixel layout metrics used to compare a predicted PAGE-XML file with a ground-truth one.
 

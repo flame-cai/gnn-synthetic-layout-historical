@@ -12,9 +12,7 @@ families of metric:
 | Layout: object P/R/G-F1 at IoU 0.50 and 0.75, pixel P/R/F1 | `TextLine/Coords` | text | higher is better |
 
 These are the metrics reported in the paper *"Impact of Iterative Fine-Tuning
-on Transcription Accuracy in Complex Historical Sanskrit Manuscripts"* and used
-to score the multi-modal LLM baselines shipped in
-[`dataset_release/`](./dataset_release/DATASET.md).
+on Transcription Accuracy in Complex Historical Sanskrit Manuscripts"*.
 
 ## Where The Code Lives
 
