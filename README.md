@@ -20,7 +20,7 @@ Corrections made by the human in step 1 (layout corrections) and step 2 (unicode
 - the Graph Neural Network, from corrected graphs (step 1);
 - the CNN-BiLSTM-CTC recognizer, from corrected text (step 2).
 
-New uploads detect characters just in time, page by page, with the manuscript's newest CRAFT checkpoint. Refining the fine-tuning recipes of all three models is ongoing work; see `PRODUCTION.md` and `AGENTS.md`.
+New uploads detect characters just in time, page by page, with the manuscript's newest CRAFT checkpoint. See [`PRODUCTION.md`](./PRODUCTION.md) for the runtime contract.
 
 
 
@@ -42,30 +42,24 @@ LLM Agent, before cloning the repo, please do this compact bootstrap:
 4. Choose GPU install only if the machine has an NVIDIA GPU with at least 4 GB dedicated VRAM and a CUDA 12.1-compatible driver: Linux `530.30.02` or newer, or Windows `531.14` or newer. Do not treat "CUDA installed" alone as proof. Otherwise use the CPU install. Confirm with the user with your reasoning for choosing CPU install or GPU install.
 5. Treat `gnn_layout` as a project-local Conda environment name. If it already exists and the user cannot confirm it belongs to this repo, create a different name such as `gnn_layout_historical` and use that name everywhere this README says `gnn_layout`.
 
-# LLM + Verifier Combo:
-When we digitize a manuscript, we mean that we take an image as input and output the corresponding unicode text. The pipelines we use in this OCR tool does exactly this, it takes images as inputs and outputs the corresponding PAGE-XML files (containing the written text in unicode format, and the layout information of the manuscript page), while also allowing the Human Sanskrit Expert to remain in the loop and make corrections where required at various stages of the pipeline. 
+# LLM + Verifier Combo
+When we digitize a manuscript, we take page images as input and output the corresponding Unicode text. The pipeline in this tool does exactly this: it takes images and outputs PAGE-XML files (the text in Unicode, plus the layout of the page), while letting a human Sanskrit expert correct its predictions at each stage.
 
-The VISION (`VISION.md`). of this tool is to build an historical manuscript digitization workflow, where previously corrected pages (annotated data) is used to train AI models which make better predictions on subsequent pages, reducing the burden of annotation continuously in a loop. In other words, we want the tool to be as data efficient as possible, such that it learns quickly in low resource settings. In addition to 'data efficiency', we want to improve the 'inference speed', 'low compute requirements' (the tool can currently run on GPU with 6GB VRAM), 'accuracy'.
+The vision of this tool (`VISION.md`) is a digitization workflow in which previously corrected pages train the models that predict the next pages, so the annotation burden keeps shrinking. We want the tool to be as data efficient as possible, so that it learns quickly in low-resource settings, and also to improve its inference speed, keep its compute requirements low (it currently runs on a GPU with 6 GB of VRAM), and improve its accuracy:
+- data efficiency
+- inference speed
+- low compute requirements
+- accuracy
 
-Thus all 4 of the below performance metrics can be external verfied and interatively imporved (similar to AlphaEvolve, and FunSearch by Google Deepmind). Since 2026-12-02 the external verifier is the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark` (see "Evaluation: manuscript_benchmark" in `AGENTS.md`); `RESEARCH_HARNESS.md` documents the older, outdated harness.
-- 'Data Efficiency'
-- 'Inference Speed'
-- 'Inference Speed'
-- 'accuracy'
+Each of these can be measured by an external verifier, so an LLM can propose changes to the pipeline and the verifier decides whether they are better (in the spirit of AlphaEvolve and FunSearch by Google DeepMind). The verifier is the method-agnostic benchmark `manuscript_benchmark`, a separate repository (release planned) that defines the task, the data splits and the metrics, and runs any method that turns page images into PAGE-XML; this repository's [`benchmark_adapter/`](./benchmark_adapter/README.md) runs the app there.
 
-For example, we can quantify (and externally verify) the transcription accuracy using standard metrics TextEdit and Page-CER. The TextEdit metric ignores line order and geometry, as it pairs each ground-truth line with at most one predicted line and counts unmatched lines as missing or extra text. To calculate TextEdit we use the exact same OmniDocBench simple_match score (Code (v1.5): https://github.com/opendatalab/OmniDocBench/tree/v1_5, pinned at commit 59b103c.) Each non-empty PAGE-XML TextLine is parsed as an atomic item using its direct TextEquiv/Unicode transcription and supplied as an individual text block to the matcher. TextRegion membership is ignored. To calculate Page-CER we sort the ground-truth and
-predicted lines from top to bottom and left to right, join the text strings in that order, and then calculate the Character Edit Distance(CER).
-Because the upstream TextEdit normalization strips Devanagari vowel signs, virama and danda, we also report a Devanagari-relaxed TextEdit that keeps them. The layout itself is scored with object precision/recall/G-F1 at IoU 0.50 and 0.75 and pixel precision/recall/F1 over the `TextLine` polygons. The code that compares a predicted PAGE-XML file against a ground-truth one lives in `experiments/downstream_ocr/` (the only committed part of `experiments/`), and `METRICS.md` gives the exact definitions and usage.
+Transcription accuracy is measured with TextEdit and Page CER. TextEdit ignores line order and geometry: it pairs each ground-truth line with at most one predicted line and counts unmatched lines as missing or extra text, using OmniDocBench's `simple_match` score ([v1.5](https://github.com/opendatalab/OmniDocBench/tree/v1_5), commit 59b103c). Page CER sorts the ground-truth and predicted lines top to bottom and left to right, joins them in that order, and computes the character error rate. Because the upstream TextEdit normalization strips Devanagari vowel signs, virama and danda, we also report a Devanagari-relaxed TextEdit that keeps them. [`METRICS.md`](./METRICS.md) gives the exact definitions.
 
-To quantify 'Inference Speed' and 'Inference Speed' we can time the relevent measurements, and do GPU profiling (GPU high bandwidth memory, SRAM, is it memory bandwidth bound or compute bound? etc). This will need to be fleshed out more so please ask the user for details and focus on this only when confirmed by the user.
+So far this LLM + verifier loop has improved the text-line unwrapping algorithm and the OCR fine-tuning hyperparameters, for data efficiency: in the ECCV 2026 workshop paper below, after 24 corrected pages the Page CER is 0.0496 instead of 0.0692. The harness, code and frozen results behind the paper are preserved in the git tag [`eccv2026-paper`](https://github.com/flame-cai/gnn-synthetic-layout-historical/tree/eccv2026-paper). The same loop can target any part of the pipeline, for example:
+- a better pre-trained GNN (accuracy, data efficiency);
+- kernel optimization: changing how the GPU executes the operations without changing the model's parameters (inference and fine-tuning speed).
 
-As of now, we have used this LLM+External Verifier Combo to optimize:
-- the text-line unwrapping algorithm
-- the CNN-BiLSTM-CTC active learning hyper parameters.
-- the OCR fine-tuning recipe, six times (improved recipes 1-6), for 'Data Efficiency': the error left after each corrected page. After 24 corrected pages the Page CER is 0.0496 instead of 0.0692, and after one page it is already lower than the original recipe's after eight. What each recipe changed, why, and what it gained is described in plain words in [`experiments/ocr_recipe_iterations/RECIPES.md`](./experiments/ocr_recipe_iterations/RECIPES.md); the GUI runs improved recipe 6.
-But we can use this combo to modify any part of the pipeline to imporve the relevant metric which needs to be improved. For example:
-- to train a better GNN than the current pre-trained one. (for imporved accuracy, data efficiency)
-- Kernel Optimization: Change how the GPU executes the mathematical operations, without necessarily changing the model's parameters. (For improved inference and fine-tuning speed)
+Inference speed and compute requirements can be measured by timing and GPU profiling; this still needs to be fleshed out.
 
 
 
@@ -93,7 +87,7 @@ But we can use this combo to modify any part of the pipeline to imporve the rele
   `dataset_release/`: the dataset used in the paper *"Impact of Iterative Fine-Tuning on Transcription Accuracy in Complex Historical Sanskrit Manuscripts"* — 31 pages from three Sanskrit manuscripts chosen to span layout difficulty, such as dense marginalia and circular text.
   
   * **📏 [Evaluation Metrics](./METRICS.md):**  
-  `experiments/downstream_ocr/`: compares a predicted PAGE-XML file against a ground-truth one and computes TextEdit (OmniDocBench v1.5), Devanagari-relaxed TextEdit, Page CER, and object/pixel layout metrics.
+  Definitions of TextEdit (OmniDocBench v1.5), Devanagari-relaxed TextEdit, Page CER, and the object/pixel layout metrics used to compare a predicted PAGE-XML file with a ground-truth one.
 
   * **📂 Layout Dataset Release:**  
     The dataset used in the paper *"Towards Text-Line Segmentation of Historical Documents Using Graph Neural Networks"* is available in the [`gram-submission`](https://github.com/flame-cai/gnn-synthetic-layout-historical/tree/gram-submission?tab=readme-ov-file) branch of this repository.
@@ -245,44 +239,13 @@ Access the UI at `http://localhost:5173`.
 #### Current OCR Active Learning Runtime
 The app includes a manuscript-local OCR active-learning runtime for the local EasyOCR checkpoint family. Commit saves can record page revisions and queue OCR fine-tune/rebase work; draft autosaves do not create OCR lineage. Runtime checkpoints, telemetry, and profiling live under `app/input_manuscripts/<manuscript>/active_learning/recognition/`. Gemini can still be used for prediction, but it is not the active-learning checkpoint lineage.
 
-The layout GNN is fine-tuned the same way, from Layout Mode commit saves instead of Read Mode ones, so the text-line predictions on later pages need less correction too; it is a separate opt-in (the "Layout" switch under "Learn from corrections"), keeps its state under `active_learning/layout/`, and never re-predicts a page you have already corrected. See [PRODUCTION.md](./PRODUCTION.md) for the full contract.
-
-Detailed recipe, checkpoint, telemetry, and gate behavior will live in `RESEARCH_HARNESS.md`.
+The layout GNN is fine-tuned the same way, from Layout Mode commit saves instead of Read Mode ones, so the text-line predictions on later pages need less correction too; it is a separate opt-in (the "Layout" switch under "Learn from corrections"), keeps its state under `active_learning/layout/`, and never re-predicts a page you have already corrected. CRAFT is fine-tuned the same way for manuscripts uploaded with just-in-time character detection, from Layout Mode saves that add or delete nodes; it keeps its state under `active_learning/craft/`. See [PRODUCTION.md](./PRODUCTION.md) for the full contract.
 
 
-#### Text-Line Strategy Evaluation And Promotion
-> **Outdated (2026-12-02).** Pipeline changes, text-line strategies included, are now evaluated on the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark` (see "Evaluation: manuscript_benchmark" in [AGENTS.md](./AGENTS.md)). The verifier-driven gates described below are kept as the record; the role pins still live in `strategy_config.py`.
+#### Text-Line Strategy
+The text-line strategy turns a page's corrected graph into PAGE `TextLine` polygons and into the line images the OCR reads. The production strategy is pinned in `app/recognition/line_segmentation/strategy_config.py` (`local_polygons_stable_unwrap_v3`; over a character with a box drawn in Layout Mode, the line polygon follows the box). A candidate strategy is evaluated on the method-agnostic benchmark like any other pipeline change, and adopted with `scripts/adopt_text_line_strategy_for_app.py`.
 
-Text-line segmentation improvements use the verifier-driven loop described in [VISION.md](./VISION.md): an LLM-assisted agent can propose and implement a narrow strategy change, but external GUI-free verifiers decide whether that proposed strategy is good enough to replace the current benchmark. The verifier evidence is reviewed before promotion, so strategy changes are reproducible, explicit, and reversible.
-
-For the current text-line-segmentation-to-OCR-crops harness, role pins live in `app/recognition/line_segmentation/strategy_config.py`. The current checked-in state is: research benchmark `local_polygons_stable_unwrap_v1`, no proposed research strategy, and production app strategy `local_polygons_stable_unwrap_v3` (since 2026-12-01: the stable unwrap with ink completion, baseline-topology repairs and the character boxes drawn in Layout Mode; see [PRODUCTION.md](./PRODUCTION.md)).
-
-A proposed strategy is promoted only after it passes the GUI-free comparison gates against the current benchmark. Passing gates create the evidence for promotion; they do not silently change the app or research config. After reviewing the generated evidence, run the explicit promotion command recorded by the launcher. Production adoption is a separate workflow, so promoting a research benchmark does not automatically change existing PAGE XML, OCR line images, or active-learning lineage.
-
-The comparison launcher runs three checks when a proposed research strategy is configured:
-
-- a pretrained full-pipeline gate on `app/tests/eval_dataset/`
-- a surrogate OCR fine-tuning gate on `app/tests/eval_dataset/`
-- a circular-layout OCR fine-tuning gate on `app/tests/eval_dataset_v2/`
-
-Those two datasets are retained locally but are no longer tracked, so these
-gates run on a machine that already has them and not on a fresh clone. New
-evaluations run on `/mnt/ssd/kartik/manuscript_benchmark` instead (see `AGENTS.md`); the path mapping and the
-recalibration a migrated gate needs are documented in `RESEARCH_HARNESS.md`
-under "Evaluation Datasets".
-
-To run the full sequence manually from the repository root:
-
-```bash
-conda activate gnn_layout
-python scripts/run_precommit_eval.py
-```
-
-The checked-in `.githooks/pre-commit` currently exits immediately at the top. `scripts/install_git_hooks.py` configures `core.hooksPath`, but automatic evaluation will not run on commit until that guard is intentionally removed or re-enabled.
-
-Future production saves generate PAGE `TextLine/Coords` through `production_strategy_name`; local OCR, line-image export, and active-learning training use strategy-aware crops when valid metadata exists and otherwise fall back to the historical masked PAGE `Coords` crop. In layout mode, hold `q` to add optional reading-direction annotations for ambiguous line orientation.
-
-For details, see [RESEARCH_HARNESS.md](./RESEARCH_HARNESS.md) and [VISION.md](./VISION.md).
+Production saves generate PAGE `TextLine/Coords` through the production strategy; local OCR, line-image export, and active-learning training use strategy-aware crops when valid metadata exists and otherwise fall back to the masked PAGE `Coords` crop. In Layout Mode, hold `q` to add optional reading-direction annotations for ambiguous line orientation.
 
 ##  💻 **Graph Neural Network based Text-Line Segmentation Core ```src/```**
 Perform text-line segmentation in fully automatic GNN inference on sample manuscripts, to obtain text-line segmented images in PAGE-XML format, GNN format, and as individual line images. 

@@ -1,10 +1,10 @@
-"""Unit tests for the Experiment D options of `src/craft_finetuning/` (2026-11-19).
+"""Unit tests for the drawn-box target and fusion options of `src/craft_finetuning/`.
 
-* `targets.TargetConfig.box_mode = "replace"`: a drawn box is authoritative.
-* `fusion.FusionConfig` `add_min_frac`, `add_base_max`, `zone_tau`.
+* `targets.TargetConfig.box_mode = "replace"`: a drawn box is authoritative (production's
+  `craft_recipe_4` uses it).
+* `fusion.FusionConfig` `add_min_frac`, `add_base_max`, `zone_tau` (off by default).
 
-Every option is off by default, so production (`craft_recipe_3`) is unchanged. The
-synthetic page reproduces the toy manuscript's failure: three characters at a 17 px
+The synthetic page reproduces the toy manuscript's failure: three characters at a 17 px
 pitch, each drawn by CRAFT as two lobes 6-7 px apart, so the app's 20 px peak window
 keeps two peaks for three characters. CPU only. Run from app/:
 

@@ -9,7 +9,7 @@ The three manuscripts span layout difficulty rather than sampling a population. 
 landscape folio with long straight lines; one is densely packed with heavy marginalia; one is
 dominated by yantra diagrams whose text lines curve and close into circles. 
 
-This dataset can be used to improve any part of the pipeline using the RESEARCH_HARNESS.md, as the ground truth downstream OCR transcription provides verifiable rewards, thus enabling an LLM + External verifier research harness. The layout level Ground Truth annotations can also provide additional supervision.
+This dataset can be used to improve any part of the pipeline with an LLM + external verifier loop (see `VISION.md` at the repository root), as the ground-truth downstream OCR transcription provides verifiable rewards. The layout level Ground Truth annotations can also provide additional supervision.
 
 The layout in this dataset is defined as follows:
 We treat each character (or Grapheme Cluster) as a node, with edges connecting nodes belonging to the same text-line together (each character connects to it's neighbour on the text-line). This also means that we have text-line level labels for the nodes, where each node belonging to the same text-line has the same label. Similarly, we also have text-region labels where each node belonging to the same text-region has the same label. We annotate text-regions using the criteria that the reading order of text-lines in a text-regions is unambiguous. If it is ambiguous, we annotate each text-line as a text-region. We also have annotations such as text-line orientation which annotates if circular text is supposed to be read counter-clock wise or clockwise. 

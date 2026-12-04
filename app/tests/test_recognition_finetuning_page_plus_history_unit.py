@@ -1,10 +1,7 @@
-import json
 import shutil
 import sys
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -19,10 +16,8 @@ if str(APP_ROOT) not in sys.path:
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from recognition.active_learning import FineTuneRunResult, prepare_incremental_finetune_dataset
+from recognition.active_learning import prepare_incremental_finetune_dataset
 from recognition.pagexml_line_dataset import PreparedLineRecord, PreparedPageDataset
-from tests.recognition_finetuning_config import get_page_plus_random_history_policy_configs
-from tests.recognition_finetuning_experiment import _page_plus_history_policy_slug, _run_single_policy_run
 
 
 def _make_workspace_tmp(name: str) -> Path:
@@ -79,27 +74,6 @@ class RecognitionFineTuningPagePlusHistoryUnitTest(unittest.TestCase):
         tmp_root = TESTS_ROOT / "_tmp_page_history_unit"
         if tmp_root.exists():
             shutil.rmtree(tmp_root)
-
-    def test_page_plus_history_policy_configs_are_exact(self):
-        configs = get_page_plus_random_history_policy_configs("eval_dataset")
-
-        self.assertEqual(len(configs), 2)
-        self.assertEqual(
-            [
-                (
-                    config.training_policy,
-                    int(config.history_sample_line_count),
-                    config.optimizer,
-                    float(config.training_overrides["lr"]),
-                    int(config.training_overrides["num_iter"]),
-                )
-                for config in configs
-            ],
-            [
-                ("page_plus_random_history", 10, "adam", 0.00005, 60),
-                ("page_plus_random_history", 10, "adadelta", 0.2, 60),
-            ],
-        )
 
     def test_prepare_incremental_dataset_uses_current_page_plus_ten_history_lines_and_shuffles(self):
         root = _make_workspace_tmp("dataset_mix")
@@ -172,185 +146,6 @@ class RecognitionFineTuningPagePlusHistoryUnitTest(unittest.TestCase):
         self.assertEqual(manifest["history_sample_line_count"], 0)
         self.assertEqual(manifest["history_sample_page_ids"], [])
         self.assertEqual(manifest["num_samples"], 3)
-
-    def test_runner_passes_previous_pages_as_history_pool(self):
-        root = _make_workspace_tmp("runner_sequence")
-        images_dir = root / "images"
-        labels_dir = root / "labels"
-        images_dir.mkdir(parents=True, exist_ok=True)
-        labels_dir.mkdir(parents=True, exist_ok=True)
-        page_ids = ["page_01", "page_02", "page_03", "page_04"]
-        for page_id in page_ids:
-            (images_dir / f"{page_id}.jpg").write_bytes(b"img")
-            (labels_dir / f"{page_id}.xml").write_text("<PcGts/>", encoding="utf-8")
-
-        pretrained_checkpoint = root / "pretrained.pth"
-        pretrained_checkpoint.write_bytes(b"checkpoint")
-
-        dataset_config = get_page_plus_random_history_policy_configs("eval_dataset")[0].with_updates(
-            images_dir=images_dir,
-            pagexml_dir=labels_dir,
-            fine_tune_page_count=3,
-            eval_page_start_index=3,
-            eval_page_end_index=4,
-        )
-
-        prepared_pages = {page_id: SimpleNamespace(page_id=page_id) for page_id in page_ids}
-        evaluation_pages = {"page_04": prepared_pages["page_04"]}
-        gt_subset_dir = root / "gt_eval_subset"
-        gt_subset_dir.mkdir(parents=True, exist_ok=True)
-        calls = []
-
-        def fake_finetune(
-            prepared_page_list,
-            base_checkpoint,
-            output_root,
-            step_index,
-            history_source_pages=None,
-            history_sample_line_count=0,
-            **kwargs,
-        ):
-            current_page_id = prepared_page_list[-1].page_id
-            history_page_ids = [page.page_id for page in (history_source_pages or [])]
-            sampled_history_page_ids = history_page_ids[: min(len(history_page_ids), 2)]
-            dataset_page_ids = [current_page_id] + sampled_history_page_ids
-            history_line_count = 0 if step_index == 1 else min(int(history_sample_line_count), 10)
-
-            output_checkpoint = output_root / "training_run" / f"step_{step_index:02d}.pth"
-            output_checkpoint.parent.mkdir(parents=True, exist_ok=True)
-            output_checkpoint.write_bytes(f"step-{step_index}".encode("utf-8"))
-            selector_metrics_path = output_root / "selector_metrics.json"
-            selector_metrics_path.write_text("{}", encoding="utf-8")
-            calls.append(
-                {
-                    "step_index": step_index,
-                    "current_page_id": current_page_id,
-                    "history_source_page_ids": history_page_ids,
-                    "history_sample_line_count": history_sample_line_count,
-                }
-            )
-
-            return FineTuneRunResult(
-                step_index=step_index,
-                training_page_id=current_page_id,
-                training_page_ids=dataset_page_ids,
-                base_checkpoint=str(Path(base_checkpoint).resolve()),
-                output_checkpoint=str(output_checkpoint.resolve()),
-                experiment_dir=str((output_root / "training_run").resolve()),
-                dataset_root=str((output_root / "dataset").resolve()),
-                lmdb_root=str((output_root / "lmdb").resolve()),
-                train_seconds=0.1,
-                selected_best_model="best_accuracy.pth",
-                sibling_checkpoint_strategy="page_cer_selector",
-                selector_metrics_path=str(selector_metrics_path.resolve()),
-                selector_metrics={"winner": "best_accuracy.pth"},
-                train_sample_count=12,
-                val_sample_count=12,
-                validation_ratio=0.0,
-                split_seed=42,
-                width_policy=kwargs["width_policy"],
-                oversampling_policy="none",
-                augmentation_policy="none",
-                lr_scheduler=kwargs["lr_scheduler"],
-                optimizer_name=kwargs["optimizer_name"],
-                background_plus_rotation_variant_count=kwargs["background_plus_rotation_variant_count"],
-                shuffle_train_each_epoch=kwargs["shuffle_train_each_epoch"],
-                logical_train_sample_count=12,
-                logical_val_sample_count=12,
-                train_materialized_count=12,
-                val_materialized_count=12,
-                train_variant_labels=["base"],
-                val_variant_labels=["base"],
-                dataset_manifest_path=str((output_root / "dataset_manifest.json").resolve()),
-                dataset_manifest={
-                    "page_ids": dataset_page_ids,
-                    "current_page_ids": [current_page_id],
-                    "current_page_line_count": 4,
-                    "history_source_page_ids": history_page_ids,
-                    "history_sample_line_count": history_line_count,
-                    "history_sample_page_ids": sampled_history_page_ids,
-                },
-                train_options={"lr": kwargs["lr"], "num_iter": kwargs["num_iter"]},
-                training_summary={"step_index": step_index},
-            )
-
-        def fake_prediction(checkpoint_path, evaluation_pages, output_root, width_policy):
-            output_root.mkdir(parents=True, exist_ok=True)
-            return SimpleNamespace(
-                prediction_folder=str(output_root.resolve()),
-                per_page_seconds={"page_04": 0.01},
-                total_seconds=0.01,
-                per_line_predictions=[
-                    {
-                        "page_id": "page_04",
-                        "line_id": "line_1",
-                        "line_custom": "structure_line_id_1",
-                        "gt_length": 10,
-                        "predicted_text": "prediction",
-                        "edit_distance": 1,
-                        "line_cer": 0.1,
-                        "confidence": 0.9,
-                        "resized_width": 100,
-                        "pad_fraction": 0.0,
-                        "length_bucket": "short",
-                    }
-                ],
-            )
-
-        def fake_evaluate(pred_folder, gt_folder, method_name, layout_type):
-            step_index = int(method_name.rsplit("-", 1)[-1])
-            page_cer = 0.5 - (0.05 * step_index)
-            return {
-                "aggregate_metrics": {
-                    "page_cer": page_cer,
-                    "line_cer_50": page_cer + 0.01,
-                },
-                "per_page": [
-                    {
-                        "filename": "page_04",
-                        "page_cer": page_cer,
-                        "line_cer_50": page_cer + 0.01,
-                        "gt_len": 10,
-                        "prediction_found": True,
-                    }
-                ],
-            }
-
-        with patch("tests.recognition_finetuning_experiment.PRETRAINED_OCR_CHECKPOINT", pretrained_checkpoint), patch(
-            "tests.recognition_finetuning_experiment.fine_tune_checkpoint_on_pages",
-            side_effect=fake_finetune,
-        ), patch(
-            "tests.recognition_finetuning_experiment.generate_prediction_pagexmls",
-            side_effect=fake_prediction,
-        ), patch(
-            "tests.recognition_finetuning_experiment.evaluate_dataset",
-            side_effect=fake_evaluate,
-        ):
-            result = _run_single_policy_run(
-                root / "policy_run",
-                dataset_config,
-                prepared_pages,
-                evaluation_pages,
-                gt_subset_dir,
-                slug_builder=_page_plus_history_policy_slug,
-            )
-
-        self.assertEqual(result["status"], "passed")
-        self.assertEqual(
-            [call["history_source_page_ids"] for call in calls],
-            [[], ["page_01"], ["page_01", "page_02"]],
-        )
-        self.assertEqual(result["steps"][1]["train_dataset_history_line_count"], 0)
-        self.assertEqual(result["steps"][2]["history_source_page_ids"], ["page_01"])
-        self.assertEqual(result["steps"][3]["history_source_page_ids"], ["page_01", "page_02"])
-        self.assertEqual(result["steps"][2]["train_dataset_history_line_count"], 10)
-        self.assertEqual(result["steps"][3]["train_dataset_history_line_count"], 10)
-
-        fine_tune_metadata = json.loads(result["fine_tune_metadata_path"].read_text(encoding="utf-8"))
-        self.assertTrue(all(run["training_policy"] == "page_plus_random_history" for run in fine_tune_metadata["runs"]))
-        self.assertEqual(fine_tune_metadata["runs"][0]["train_dataset_history_line_count"], 0)
-        self.assertEqual(fine_tune_metadata["runs"][1]["train_dataset_history_line_count"], 10)
-
 
 if __name__ == "__main__":
     unittest.main()

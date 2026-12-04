@@ -37,8 +37,6 @@ from recognition.pagexml_line_dataset import (
     load_prepared_page_dataset,
     prepare_page_line_dataset,
 )
-from tests.recognition_finetuning_config import get_page_plus_random_history_policy_configs
-from tests.recognition_finetuning_experiment import _page_plus_history_policy_slug, run_recognition_finetuning_experiment
 
 
 def _make_workspace_tmp(name: str) -> Path:
@@ -376,94 +374,6 @@ class RecognitionActiveLearningUnitTest(unittest.TestCase):
         train_rows = dataset_bundle["manifest"]["train_variant_counts"]
         self.assertEqual(train_rows["base"], 1)
         self.assertEqual(train_rows["bgrot10"], 1)
-
-    def test_hybrid_policy_slug_distinguishes_retained_optimizer_and_micro_lr(self):
-        configs = get_page_plus_random_history_policy_configs("eval_dataset")
-        slugs = [_page_plus_history_policy_slug(config) for config in configs]
-
-        self.assertEqual(
-            slugs,
-            [
-                "wb_on_an_hist10_sn_opta_lr000050u",
-                "wb_on_an_hist10_sn_optd_lr200000u",
-            ],
-        )
-        self.assertEqual(len(set(slugs)), 2)
-
-    def test_hybrid_runner_returns_followup_results_even_when_one_policy_fails(self):
-        root = _make_workspace_tmp("hybrid_runner")
-        policy_matrix = list(get_page_plus_random_history_policy_configs("eval_dataset"))
-        failed_config = policy_matrix[0]
-        passed_config = policy_matrix[1]
-
-        def fake_prepare(_dataset_config, study_slug=None):
-            run_dir = root / "study"
-            run_dir.mkdir(parents=True, exist_ok=True)
-            return run_dir, {}, {}, run_dir
-
-        def fake_run(run_dir, policy_config, prepared_pages, evaluation_pages, gt_subset_dir, slug_builder):
-            policy_slug = slug_builder(policy_config)
-            status = "passed" if policy_config.optimizer == "adadelta" else "failed"
-            plot_path = run_dir / "plot.png"
-            plot_path.parent.mkdir(parents=True, exist_ok=True)
-            plot_path.write_text("plot", encoding="utf-8")
-            return {
-                "status": status,
-                "failure_message": "" if status == "passed" else "guard failed",
-                "run_dir": run_dir,
-                "summary_path": run_dir / "summary.md",
-                "metrics_path": run_dir / "metrics.json",
-                "curve_metrics_path": run_dir / "curve_metrics.json",
-                "per_page_csv_path": run_dir / "per_page.csv",
-                "per_line_csv_path": run_dir / "per_line.csv",
-                "fine_tune_metadata_path": run_dir / "fine_tune_metadata.json",
-                "selector_metrics_path": run_dir / "selector_metrics.json",
-                "plot_path": plot_path,
-                "steps": [{}] * 10,
-                "curve_metrics": {
-                    "curve_metric_name": "early_weighted_page_cer",
-                    "curve_metric_value": 0.2 if status == "passed" else 0.5,
-                    "regression_guard_abs": 0.005,
-                    "regression_guard_passed": status == "passed",
-                    "max_regression": 0.0 if status == "passed" else 0.1,
-                    "first_step_gain": 0.05 if status == "passed" else -0.2,
-                    "final_page_cer": 0.15 if status == "passed" else 0.6,
-                },
-                "policy": {
-                    "training_policy": policy_config.training_policy,
-                    "history_sample_line_count": int(policy_config.history_sample_line_count),
-                    "width_policy": policy_config.width_policy,
-                    "oversampling_policy": policy_config.oversampling_policy,
-                    "augmentation_policy": policy_config.augmentation_policy,
-                    "lr_scheduler": policy_config.lr_scheduler,
-                    "optimizer": policy_config.optimizer,
-                    "lr": float(policy_config.training_overrides["lr"]),
-                    "num_iter": int(policy_config.training_overrides["num_iter"]),
-                    "curve_metric": policy_config.curve_metric,
-                    "regression_guard_abs": policy_config.regression_guard_abs,
-                    "background_plus_rotation_variant_count": policy_config.background_plus_rotation_variant_count,
-                    "shuffle_train_each_epoch": policy_config.shuffle_train_each_epoch,
-                },
-                "policy_slug": policy_slug,
-            }
-
-        with patch("tests.recognition_finetuning_experiment._prepare_study_inputs", side_effect=fake_prepare), patch(
-            "tests.recognition_finetuning_experiment.get_page_plus_random_history_policy_configs",
-            return_value=tuple(policy_matrix),
-        ), patch(
-            "tests.recognition_finetuning_experiment._run_single_policy_run",
-            side_effect=fake_run,
-        ), patch("tests.recognition_finetuning_experiment._copy_latest_artifacts", return_value=None):
-            result = run_recognition_finetuning_experiment(dataset_name="eval_dataset")
-
-        self.assertEqual(result["study_mode"], "page_plus_random_history_followup")
-        self.assertEqual(len(result["policy_runs"]), 2)
-        self.assertEqual(result["winning_policy"], _page_plus_history_policy_slug(passed_config))
-        self.assertEqual(result["failed_policy_runs"], [_page_plus_history_policy_slug(failed_config)])
-        self.assertEqual(
-            result["winning_policies_by_metric"]["primary_curve_metric"]["policy_slug"],
-            _page_plus_history_policy_slug(passed_config),
-        )
 
     def test_loader_shuffle_contract_recreates_iterator_with_seeded_generator(self):
         root = _make_workspace_tmp("loader_shuffle")

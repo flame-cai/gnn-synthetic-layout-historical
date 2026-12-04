@@ -1,7 +1,7 @@
 # Evaluation Metrics: PAGE-XML vs PAGE-XML
 
-This document describes the evaluation code that scores a predicted PAGE-XML
-file against a ground-truth PAGE-XML file for the same page. It covers four
+This document defines the metrics that score a predicted PAGE-XML file against
+a ground-truth PAGE-XML file for the same page. It covers four
 families of metric:
 
 | Metric | Reads | Ignores | Direction |
@@ -16,106 +16,29 @@ on Transcription Accuracy in Complex Historical Sanskrit Manuscripts"* and used
 to score the multi-modal LLM baselines shipped in
 [`dataset_release/`](./dataset_release/DATASET.md).
 
-> **Since 2026-12-02** new evaluations run on the method-agnostic benchmark `/mnt/ssd/kartik/manuscript_benchmark`,
-> which carries its own copy of TextEdit, Devanagari-relaxed TextEdit and Page CER (copied
-> unchanged from this code; its `tests/equivalence_check.py` found identical per-page
-> values on 250 prediction pairs). The downstream-OCR harness around this code is outdated
-> and kept as the record and for the paper's frozen results.
+## Where The Code Lives
 
-## What Is Committed
+The reference implementation behind the paper's numbers is
+`experiments/downstream_ocr/` in the git tag
+[`eccv2026-paper`](https://github.com/flame-cai/gnn-synthetic-layout-historical/tree/eccv2026-paper)
+(check the tag out and run from the repository root, so that
+`experiments.downstream_ocr` is importable). Its main modules:
 
-The evaluation code below is the import closure of
-`experiments/downstream_ocr/metrics.py`. Since 2026-10-27 the whole downstream-OCR
-harness around it is committed too (runners, CLI, VLM acquisition and cache,
-reporting, tests, configs, `scripts/`, the documents such as
-`OCTOBER_2026_RUN.md`, the rendered figure and table `.tex` files, and the frozen
-results bundles `results/oct2026*/`), as is `experiments/ocr_recipe_iterations/` (the
-LLM + verifier recipe iterations). The other folders of `experiments/` and all run
-outputs (`app/tests/logs/`) stay untracked (see `.gitignore`).
-
-| Path under `experiments/downstream_ocr/` | Role |
+| Path under `experiments/downstream_ocr/` (tag `eccv2026-paper`) | Role |
 | --- | --- |
 | `pagexml.py` | PAGE-XML loader: `load_pagexml()` returns a `PageXmlPage` of `TextLine`s (polygon, text, ids), with optional geometry repair |
-| `text.py` | NFC + whitespace normalization and Levenshtein distance (RapidFuzz when installed, pure-Python fallback otherwise) |
+| `text.py` | NFC + whitespace normalization and Levenshtein distance |
 | `metrics.py` | Per-page `evaluate_page()`, aggregate `evaluate_pages()`, Page CER, object and pixel layout metrics |
-| `dataset/pagexml2pagexml_dataset.py` | TextEdit adapter: PAGE-XML → OmniDocBench items, `evaluate_pagexml_pairs()`, and the registered `pagexml2pagexml_dataset` |
+| `dataset/pagexml2pagexml_dataset.py` | TextEdit adapter: PAGE-XML → OmniDocBench items, `evaluate_pagexml_pairs()` |
 | `devanagari_textedit.py` | Devanagari-relaxed TextEdit |
 | `omnidocbench_v1_5/` | Minimal vendored OmniDocBench v1.5 source (Apache-2.0); see its `NOTICE.md` and `UPSTREAM.json` |
-| `configs/pagexml_textedit.yaml` | Example OmniDocBench-style config for the registered dataset |
 | `tests/test_pagexml_textedit.py` | Unit tests for both TextEdit metrics |
 
-Not committed: the experiment runners and CLI (`runners.py`, `cli.py`), VLM
-acquisition and caching, fold handling, report and figure generation
-(including the page-clustered bootstrap confidence intervals), and the
-GNN fine-tuning shim. Production GNN fine-tuning lives in
-`src/gnn_training/gnn_finetuning.py`.
-
-## Quick Start
-
-Run from the repository root in the `gnn_layout` conda environment, so that
-`experiments.downstream_ocr` is importable as a package.
-
-```python
-from experiments.downstream_ocr.pagexml import load_pagexml
-from experiments.downstream_ocr.metrics import evaluate_page, evaluate_pages
-
-gt = load_pagexml("path/to/gt/11.xml", repair_geometry=True)
-pred = load_pagexml("path/to/pred/11.xml", repair_geometry=True)
-
-record = evaluate_page(
-    manuscript_id="circular_layout",
-    fold_id="none",
-    page_id="11",
-    gt_page=gt,
-    pred_page=pred,
-)
-print(record["textedit"], record["devanagari_textedit"], record["page_cer"])
-print(record["object_g_f1_50"], record["object_g_f1_75"], record["pixel_f1"])
-
-# Pool any number of page records.
-aggregate = evaluate_pages([record]).aggregate
-print(aggregate["mean_textedit"], aggregate["micro_page_cer"])
-```
-
-For example, scoring the released Gemini prediction for `circular_layout`
-page 11 against its ground truth:
-
-```python
-root = "dataset_release"
-gt = load_pagexml(f"{root}/manuscripts/circular_layout/labels/page_xml/11.xml",
-                  repair_geometry=True)
-pred = load_pagexml(f"{root}/multi-modal-LLM-outputs/circular_layout/gemini_e2e/pages/11/prediction.xml",
-                    repair_geometry=True)
-```
-
-To score TextEdit alone over many pages, straight from file paths, without
-parsing geometry:
-
-```python
-from pathlib import Path
-from experiments.downstream_ocr.dataset import PageXmlPair, evaluate_pagexml_pairs
-
-result = evaluate_pagexml_pairs([
-    PageXmlPair(key="11", gt_xml_path=Path("gt/11.xml"), pred_xml_path=Path("pred/11.xml")),
-    PageXmlPair(key="14", gt_xml_path=Path("gt/14.xml"), pred_xml_path=Path("pred/14.xml")),
-])
-result.official_result["Edit_dist"]   # ALL_page_avg, edit_whole, edit_sample_avg
-result.page_metrics["11"]             # per-page TextEdit and Devanagari-relaxed fields
-result.matches_by_key["11"]           # the line-to-line assignment, for inspection
-```
-
-A `pred_xml_path` that is `None` or does not exist is scored as an empty
-prediction, not skipped.
-
-Run the tests:
-
-```bash
-python -m unittest experiments.downstream_ocr.tests.test_pagexml_textedit
-```
-
-Dependencies, all in `requirements.txt` or pulled in by it: `numpy`, `scipy`,
-`shapely`, `opencv-python`, `networkx`, `pandas`, `python-Levenshtein`,
-`pylatexenc`, `beautifulsoup4`; `rapidfuzz` is optional.
+New evaluations run on the method-agnostic benchmark `manuscript_benchmark`, a
+separate repository (release planned, checked out beside this one as
+`../manuscript_benchmark`). It carries its own copy of TextEdit,
+Devanagari-relaxed TextEdit and Page CER, copied unchanged from this code and
+checked for equivalence (identical per-page values on 250 prediction pairs).
 
 ## Input Contract
 
@@ -143,8 +66,8 @@ Dependencies, all in `requirements.txt` or pulled in by it: `numpy`, `scipy`,
 | `allow_empty_geometry=True` | A `TextLine` without `Coords` is kept with empty geometry. Use this for text-only predictions such as `sarvam_e2e` |
 | `repair_geometry=True` | An invalid polygon (e.g. self-intersecting) is rasterized as a filled contour on the page grid and its valid foreground contours are re-extracted |
 
-The harness that produced the paper's numbers loads both ground truth and
-predictions with `repair_geometry=True`. That matters for the released
+The paper's numbers load both ground truth and predictions with
+`repair_geometry=True`. That matters for the released
 dataset: 132 of its 882 ground-truth polygons self-intersect (DATASET.md,
 section 5.5). Report which repair policy you used. Text metrics are unaffected
 by repair, because they read only `TextEquiv/Unicode`.
@@ -224,11 +147,12 @@ can pass `page_cer_predicted_lines_in_output_order=True` to keep the
 prediction's XML line order instead. The harness does this for `sarvam_e2e`.
 The ground truth is still ordered geometrically.
 
-The metric is the same for every method. What the harness feeds it for the
-off-the-shelf VLMs is normalized first: since 2026-10-28 the October harness
-removes the whitespace inside each VLM line before scoring
-(`vlm_cache.normalize_vlm_line_text`), because the VLMs divide words while the
-ground truth writes them together; see `OCTOBER_2026_RUN.md`, step 3.1.
+The metric is the same for every method. What the paper's harness feeds it
+for the off-the-shelf VLMs is normalized first: it removes the whitespace
+inside each VLM line before scoring (`vlm_cache.normalize_vlm_line_text`),
+because the VLMs divide words while the ground truth writes them together; see
+`experiments/downstream_ocr/OCTOBER_2026_RUN.md`, step 3.1, in the tag
+`eccv2026-paper`.
 
 Aggregates: `micro_page_cer` (Σ distances / Σ ground-truth characters, the
 headline figure), `mean_page_cer` and `median_page_cer`.
@@ -263,70 +187,33 @@ Two cautions for the released dataset. The ground-truth polygons are
 machine-generated from the human baseline plus the CRAFT heatmap, so a
 prediction that hugs the ink more tightly than that generator scores worse,
 not better (DATASET.md, section 5.5). Some methods return no geometry; for
-those, pass `calculate_layout_metrics=False` and the layout fields are `None`
-rather than zero.
+those the layout metrics are not computed (`None`), rather than zero.
 
-## Per-Page Record And Aggregation
+## Aggregation And Failed Predictions
 
-`evaluate_page()` returns one flat dict per page. It contains identifiers
-(`manuscript_id`, `fold_id`, `page_id`, optional `method_id`), `status`,
-`num_gt_lines` and `num_pred_lines`, plus the fields of every metric enabled
-by `calculate_textedit`, `calculate_page_cer` and `calculate_layout_metrics`
-(all `True` by default). Disabled metrics are written as `None`, and the
-record carries `layout_metrics_available` and `page_cer_available`.
+Every page yields one record with its identifiers, the numbers of
+ground-truth and predicted lines, and the fields of each metric. Aggregates
+pool these records as described under each metric above. Records without
+layout or Page CER fields (for methods that return no geometry) are excluded
+from those aggregates only.
 
-Failed predictions must stay in the record set. If `status` is one of
-`metrics.FAILURE_STATUSES` (`api_timeout`, `api_error`, `empty_response`,
-`json_parse_error`, `json_schema_error`, `html_parse_error`, `adapter_error`,
-`other_output_error`), the prediction's lines are discarded and the page
-scores as an empty prediction. Dropping failed pages instead would silently
-change the denominator.
-
-`evaluate_pages(records).aggregate` pools a list of records into the
-aggregates named above. It also returns `page_count`, `valid_output_rate`
-(share of records with `status == "success"`), `layout_metric_page_count`,
-`page_cer_page_count` and `devanagari_textedit_page_count`. Records whose
-layout or Page CER fields are `None` are excluded from those aggregates only.
-
-`evaluate_page()` computes TextEdit per page in memory. The experiment harness
-instead calls `evaluate_page(..., calculate_textedit=False)` and then
-`evaluate_pagexml_pairs()` over all of a fold's pages, merging the result back
-into each record. The two give the same per-page values. The batched form also
-returns the official `call_Edit_dist` result and the match lists.
+Failed predictions must stay in the record set: a page whose prediction
+failed (an API timeout or error, an empty response, unparsable output, an
+adapter error) scores as an empty prediction. Dropping failed pages instead
+would silently change the denominator.
 
 When aggregating over the released dataset's folds, note that they are
 overlapping random draws rather than partitioned k-folds. Resample by
 `(manuscript_id, page_id)` cluster for confidence intervals (DATASET.md,
 section 8).
 
-## OmniDocBench-Style Directory Evaluation
-
-`pagexml2pagexml_dataset` is registered in the vendored `DATASET_REGISTRY`, so
-the TextEdit adapter can be driven the way OmniDocBench drives its own
-datasets. It pairs files by the same relative path under the ground-truth and
-prediction roots, and a missing prediction file becomes an empty prediction.
-See `configs/pagexml_textedit.yaml`:
-
-```python
-import yaml
-from experiments.downstream_ocr.omnidocbench_v1_5.registry import DATASET_REGISTRY
-import experiments.downstream_ocr.dataset  # registers pagexml2pagexml_dataset
-
-cfg = yaml.safe_load(open("experiments/downstream_ocr/configs/pagexml_textedit.yaml"))
-dataset = DATASET_REGISTRY.get("pagexml2pagexml_dataset")(cfg["end2end_eval"])
-samples = dataset.samples["text_block"]   # match records for call_Edit_dist
-```
-
-## Reproducibility Metadata
-
-`textedit_reproducibility_metadata()` (in `dataset/`) and
-`devanagari_textedit_reproducibility_metadata()` return JSON-serializable
-descriptions of each TextEdit metric: upstream commit, normalization,
-selection and empty-line policies, matcher and aggregation field. Store them
-next to any reported numbers.
+For every reported TextEdit number, record the upstream commit, normalization,
+line-selection and empty-line policies, matcher and aggregation field; the
+reference implementation returns these as JSON.
 
 ## License
 
-`experiments/downstream_ocr/omnidocbench_v1_5/` is a minimal extraction of
-[OmniDocBench](https://github.com/opendatalab/OmniDocBench) under the Apache
-License 2.0. Its `LICENSE` and `NOTICE.md` must travel with it.
+TextEdit uses the `simple_match` matcher and normalization of
+[OmniDocBench](https://github.com/opendatalab/OmniDocBench) v1.5 (commit
+59b103c), under the Apache License 2.0. The vendored extraction in the tag
+carries its `LICENSE` and `NOTICE.md`.

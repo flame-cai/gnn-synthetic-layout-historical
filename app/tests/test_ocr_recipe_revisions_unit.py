@@ -483,14 +483,6 @@ class RuntimeRecipeTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "Unknown OCR recipe revision"):
             runtime._runtime_recipe()
 
-    def test_the_harness_revisions_apply_to_the_base_not_to_the_gui_recipe(self):
-        from experiments.downstream_ocr import runners
-
-        with mock.patch.object(runners, "_OCR_RECIPE_REVISION", "current_recipe"):
-            import ocr_active_learning_runtime as runtime
-            self.assertEqual(runners._load_gui_runtime_ocr_recipe(), runtime._base_runtime_recipe())
-
-
 class FreezeBatchNormTests(unittest.TestCase):
     def _model(self):
         return torch.nn.Sequential(torch.nn.Conv2d(1, 2, 3), torch.nn.BatchNorm2d(2), torch.nn.Dropout(0.1))

@@ -1,10 +1,16 @@
+# Python and build artifacts
+**/__pycache__/
+
+# GNN training outputs (src/)
 **/generated_synthetic_data/
 **/augmented_sanskrit_dataset/
 **/combined_data/
 **/processed_data_gnn/
 **/training_runs/
-**/__pycache__/
+# Written into the working directory by src/gnn_training/training/main_train_eval.py
+**/train.log
 
+# Base OCR checkpoints (downloaded separately; see README)
 app/recognition/pretrained_model/devanagari.pth
 app/recognition/pretrained_model/vadakautuhala.pth
 
@@ -12,93 +18,58 @@ app/recognition/pretrained_model/vadakautuhala.pth
 app/frontend/node_modules/
 app/frontend/dist/
 app/frontend/.vite/
-
-# all folders inside app/
-app/input_manuscripts/*/
-app/input_manuscripts_original_backup/*/
-
-.claude
-paper/
-
-app/data_precorrection_backup.zip
-app/input_manuscripts_backup_2026-09-26.zip
+app/frontend/npm-debug.log*
 
 # Env files
 app/frontend/.env
 app/frontend/.env.*
 app/.env
 app/.env.*
-downstream_eval/.env.*
-downstream_eval/.env
 
-EMAILS.md
-PAPER.md
-GPU_ARCHITECTURE.md
+# Manuscript data: uploaded manuscripts, their state, and backups (local only)
+app/input_manuscripts/*/
+app/input_manuscripts_original_backup/*/
+app/data_precorrection_backup.zip
+app/input_manuscripts_backup_2026-09-26.zip
+# Backups written by app/scripts/*.py (copies of manuscript data; never commit)
+app/scripts/work/
+newar_sanskrit_dataset/*
 
-# Logs
-app/frontend/npm-debug.log*
-app/tests/ci_eval_*/
-# The recognition logger writes beside whatever directory it was started from,
-# so this appears at the repo root, in app/, in app/recognition/ and in
-# app/tests/. One pattern replaces the four separate rules that used to be here.
+# Logs and run outputs. The recognition logger writes beside whatever directory
+# it was started from (repo root, app/, app/recognition/, app/tests/).
 **/manuscript_recognition.log
+.codex-logs/
+# app/tests/logs/ carries its own .gitignore (everything in it is ignored).
 
-# Legacy verifier-gate datasets. Retained locally so the existing pre-commit
-# gates keep running, but no longer distributed: eval_dataset carries the
-# pre-resize DAV scans, which are not redistributable. New harnesses build on
-# dataset_release/ instead -- see RESEARCH_HARNESS.md, "Evaluation datasets".
+# Former verifier-gate datasets, kept locally only: eval_dataset carries the
+# pre-resize DAV scans, which are not redistributable.
 app/tests/eval_dataset/
 app/tests/eval_dataset_v2/
 
-# Kept from the pre-existing local .gitignore; a leading-slash pattern is
-# relative to this file, so this absolute path is inert. app/input_manuscripts/*/
-# above is the rule that actually applies.
-/mnt/ssd/kartik/gnn_layout_ECCV/app/input_manuscripts
-
-docs/
-
-PAPER_TODO.md
-TOOL_TODO.md
-# Use the /* form, not experiments/: only /* permits re-including a subpath
-# later with a negation such as !experiments/downstream_ocr
-experiments/*
-# Exception: the downstream-OCR experiment harness (runners, CLI, VLM
-# acquisition and cache, reporting, the PAGE-XML evaluation metrics and the
-# vendored OmniDocBench v1.5 code, tests, configs), its scripts (collection,
-# rendering, launchers), its documents (OCTOBER_2026_RUN.md and others), the
-# rendered paper figures and tables (.tex) with Figure 4's page insets (JPEG), and the frozen results bundles
-# (JSON and CSV, under 1 MB each, one per OCR recipe) from which every October
-# figure and table is redrawn. Also the OCR recipe iterations: the LLM + verifier
-# protocol, write-ups and search tools behind Figure 3. See METRICS.md and
-# OCTOBER_2026_RUN.md. Run outputs stay in app/tests/logs/ (untracked).
-# A directory is re-included before its contents are filtered, because git
-# cannot re-include a file whose parent is excluded.
-!experiments/downstream_ocr/
-experiments/downstream_ocr/results/*
-!experiments/downstream_ocr/results/oct2026/
-!experiments/downstream_ocr/results/oct2026_improved_recipe_1/
-!experiments/downstream_ocr/results/oct2026_improved_recipe_2/
-!experiments/downstream_ocr/results/oct2026_improved_recipe_3/
-!experiments/downstream_ocr/results/oct2026_improved_recipe_4/
-!experiments/downstream_ocr/results/oct2026_improved_recipe_5/
-!experiments/downstream_ocr/results/oct2026_improved_recipe_6/
-# the compiled preview of all outputs is regenerated from the .tex files
-experiments/downstream_ocr/figures/*.pdf
-!experiments/ocr_recipe_iterations/
-experiments/ocr_recipe_iterations/**/*.tmp
-newar_sanskrit_dataset/*
-
-# Legacy text-only manuscript annotations, and the conversion of them into the
+# Legacy text-only manuscript annotations and their conversion into the
 # annotation tool's format. The source corpus carries DAV scans on the same
-# rights footing as the withheld moderate_layout rasters, and the review
-# checklist is a working note against a machine-predicted layout rather than a
-# record of the dataset.
+# rights footing as the withheld moderate_layout rasters.
 old_manuscripts_ignore/
 app/old_manuscripts_ignore/
 LEGACY_CONVERSION_REVIEW.md
 scripts/convert_old_manuscript_annotations.py
 
-
+# Local research area, never committed. The ECCV 2026 paper harness and its frozen
+# results (experiments/downstream_ocr, experiments/ocr_recipe_iterations) are kept in
+# the git tag eccv2026-paper; pipeline changes are evaluated on the external
+# method-agnostic benchmark instead.
+experiments/
 MultimodalOCR
-# Backups written by app/scripts/*.py (copies of manuscript data; never commit)
-app/scripts/work/
+
+# Personal working notes, drafts and agent settings (local only)
+.claude
+paper/
+docs/
+EMAILS.md
+PAPER.md
+GPU_ARCHITECTURE.md
+PAPER_TODO.md
+TOOL_TODO.md
+/TODO.md
+/MODEL_TODO.md
+/LLM_VERIFIER_HARNESS.md
