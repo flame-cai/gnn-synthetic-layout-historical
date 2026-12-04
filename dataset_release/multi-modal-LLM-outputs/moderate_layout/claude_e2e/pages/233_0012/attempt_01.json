@@ -1,6 +1,0 @@
-{
-  "attempt": 1,
-  "status": "api_error",
-  "elapsed_seconds": 43.625,
-  "error": "ValueError: vlm_json:233_0012:line_header: TextLine/Coords must contain at least three distinct points."
-}

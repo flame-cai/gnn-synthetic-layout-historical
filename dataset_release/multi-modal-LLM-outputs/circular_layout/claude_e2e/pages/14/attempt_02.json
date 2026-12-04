@@ -1,6 +1,0 @@
-{
-  "attempt": 2,
-  "status": "api_error",
-  "elapsed_seconds": 31.625,
-  "error": "ValueError: vlm_json:14:upper_star_bottom: invalid polygon geometry."
-}

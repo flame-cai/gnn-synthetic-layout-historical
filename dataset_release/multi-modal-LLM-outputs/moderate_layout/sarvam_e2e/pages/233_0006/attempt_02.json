@@ -1,6 +1,0 @@
-{
-  "attempt": 2,
-  "status": "html_parse_error",
-  "elapsed_seconds": 8.75,
-  "error": "AdapterError: html_parse_error"
-}

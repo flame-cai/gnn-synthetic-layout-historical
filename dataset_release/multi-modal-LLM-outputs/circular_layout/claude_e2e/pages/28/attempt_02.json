@@ -1,6 +1,0 @@
-{
-  "attempt": 2,
-  "status": "api_error",
-  "elapsed_seconds": 29.21900000000096,
-  "error": "ValueError: vlm_json:28:line_circular_outer: invalid polygon geometry."
-}
