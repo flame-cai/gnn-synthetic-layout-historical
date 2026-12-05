@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import re
 import shutil
 import sys
@@ -24,20 +23,14 @@ try:
     )
     from .line_segmentation import apply_text_line_segmentation_strategy
     from .line_segmentation.strategy_config import get_production_strategy_name
-    from .line_segmentation.legacy_axis_bound import (
-        build_legacy_axis_bound_polygons,
-        _build_baseline_component_nodes as _strategy_build_baseline_component_nodes,
-    )
     from .line_segmentation.ocr_crops import (
         crop_line_record_for_ocr,
         default_line_segmentation_metadata_path,
         load_line_segmentation_metadata_by_numeric_id,
         load_line_segmentation_strategy_name,
-        masked_line_crop,
     )
     from .line_segmentation.pagexml import (
         count_text_lines_with_text_and_baseline as _strategy_count_text_lines_with_text_and_baseline,
-        load_baseline_records as _strategy_load_baseline_records,
     )
 except ImportError:  # pragma: no cover - script execution fallback
     from auto_orientation import (
@@ -47,20 +40,14 @@ except ImportError:  # pragma: no cover - script execution fallback
     )
     from line_segmentation import apply_text_line_segmentation_strategy
     from line_segmentation.strategy_config import get_production_strategy_name
-    from line_segmentation.legacy_axis_bound import (
-        build_legacy_axis_bound_polygons,
-        _build_baseline_component_nodes as _strategy_build_baseline_component_nodes,
-    )
     from line_segmentation.ocr_crops import (
         crop_line_record_for_ocr,
         default_line_segmentation_metadata_path,
         load_line_segmentation_metadata_by_numeric_id,
         load_line_segmentation_strategy_name,
-        masked_line_crop,
     )
     from line_segmentation.pagexml import (
         count_text_lines_with_text_and_baseline as _strategy_count_text_lines_with_text_and_baseline,
-        load_baseline_records as _strategy_load_baseline_records,
     )
 
 
@@ -181,72 +168,8 @@ def _parse_numeric_suffix(value, prefix, fallback):
     return fallback
 
 
-def _point_segment_distance(point, start, end):
-    px_val, py_val = point
-    ax_val, ay_val = start
-    bx_val, by_val = end
-    vx_val = bx_val - ax_val
-    vy_val = by_val - ay_val
-    wx_val = px_val - ax_val
-    wy_val = py_val - ay_val
-    denom = vx_val * vx_val + vy_val * vy_val
-    if denom == 0:
-        return math.hypot(px_val - ax_val, py_val - ay_val)
-    ratio = max(0.0, min(1.0, (wx_val * vx_val + wy_val * vy_val) / denom))
-    nearest_x = ax_val + ratio * vx_val
-    nearest_y = ay_val + ratio * vy_val
-    return math.hypot(px_val - nearest_x, py_val - nearest_y)
-
-
-def _distance_to_baseline(point, baseline_points):
-    if not baseline_points:
-        return float("inf")
-    if len(baseline_points) == 1:
-        return math.hypot(point[0] - baseline_points[0][0], point[1] - baseline_points[0][1])
-    return min(
-        _point_segment_distance(point, baseline_points[index], baseline_points[index + 1])
-        for index in range(len(baseline_points) - 1)
-    )
-
-
-def _load_pagexml_baseline_records(xml_path: Path):
-    return [
-        {
-            "line_numeric_id": record["line_numeric_id"],
-            "baseline_points": record["baseline_points"],
-        }
-        for record in _strategy_load_baseline_records(xml_path, include_empty_text_lines=False)
-    ]
-
-
 def _count_text_lines_with_text_and_baseline(xml_path: Path):
     return _strategy_count_text_lines_with_text_and_baseline(xml_path)
-
-
-def _build_baseline_component_nodes(xml_path: Path, image_path: Path, heatmap_path: Path, binarize_threshold: float):
-    return _strategy_build_baseline_component_nodes(
-        xml_path,
-        image_path,
-        heatmap_path,
-        binarize_threshold,
-        include_empty_text_lines=False,
-    )
-
-
-def _generate_polygons_from_baselines(
-    xml_path: Path,
-    image_path: Path,
-    heatmap_path: Path,
-    output_root: Path,
-    segmentation_args: dict | None = None,
-):
-    return build_legacy_axis_bound_polygons(
-        xml_path,
-        image_path,
-        heatmap_path,
-        output_root,
-        segmentation_args=segmentation_args,
-    )
 
 
 def load_pagexml_lines(
@@ -341,9 +264,6 @@ def _load_processing_image(image_path: str | Path):
         image = image[:, :, :3]
     image = np.array(image)
     return cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
-
-
-_masked_line_crop = masked_line_crop
 
 
 def _encode_like_app_jpg(image):

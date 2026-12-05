@@ -312,23 +312,24 @@ def _line_kind(points: list[list[float]], closed: bool, straightness_chord_ratio
 
 
 
-def research_topology_kwargs(config) -> dict:
-    """The research topology opt-ins (Experiment C round 4) a crop config asks for, as keyword
-    arguments of ``normalize_baseline_topology``; empty unless one is set, so the line-segmentation
-    strategy and the unwrap normalise every baseline the same way."""
+def topology_repair_kwargs(config) -> dict:
+    """The baseline-topology repairs a strategy or crop config asks for (``baseline_single_pass``,
+    ``ring_close_min_turns``, ``ring_check_closed``), as keyword arguments of
+    ``normalize_baseline_topology``, so the line-segmentation strategy and the unwrap normalise every
+    baseline the same way."""
     config = config or {}
     kwargs = {}
     if config.get("baseline_single_pass"):
-        kwargs["research_single_pass"] = True
+        kwargs["baseline_single_pass"] = True
     if config.get("ring_close_min_turns"):
-        kwargs["research_ring_close_min_turns"] = float(config["ring_close_min_turns"])
+        kwargs["ring_close_min_turns"] = float(config["ring_close_min_turns"])
     if config.get("ring_check_closed"):
-        kwargs["research_ring_check_closed"] = True
+        kwargs["ring_check_closed"] = True
     return kwargs
 
-def _research_ring_fit(points, *, min_points: int = 8, max_residual: float = 0.10, min_turns: float = 0.75,
+def _ring_fit(points, *, min_points: int = 8, max_residual: float = 0.10, min_turns: float = 0.75,
                        max_turns: float = 1.15):
-    """Research helper (Experiment C round 4): a least-squares circle through the points; None
+    """A least-squares circle through the points; None
     unless the radial residual's 90th percentile is at most ``max_residual`` x R, the angle around
     the centre sweeps monotonically (90% of the steps one way) and covers ``min_turns`` to
     ``max_turns`` turns. Returns (unwrapped angles, turns)."""
@@ -354,11 +355,11 @@ def _research_ring_fit(points, *, min_points: int = 8, max_residual: float = 0.1
     return theta, turns
 
 
-def _research_close_ring(points, *, min_turns: float):
-    """Research opt-in ``ring_close_min_turns``: an open walk that is a near-complete ring (see
-    ``_research_ring_fit``, at least 8 points) is closed along its circle (points beyond one full
+def _close_ring(points, *, min_turns: float):
+    """Repair ``ring_close_min_turns``: an open walk that is a near-complete ring (see
+    ``_ring_fit``, at least 8 points) is closed along its circle (points beyond one full
     turn dropped), so the closed-ring code cuts it at the top. None if it does not qualify."""
-    fit = _research_ring_fit(points, min_points=8, min_turns=min_turns)
+    fit = _ring_fit(points, min_points=8, min_turns=min_turns)
     if fit is None:
         return None
     theta, _ = fit
@@ -368,8 +369,8 @@ def _research_close_ring(points, *, min_turns: float):
     return kept + [list(kept[0])]
 
 
-def _research_spine(points, tolerance: float, *, force: bool = False):
-    """Research opt-in ``baseline_single_pass``: a walk that re-traverses itself (the GNN export's
+def _spine(points, tolerance: float, *, force: bool = False):
+    """Repair ``baseline_single_pass``: a walk that re-traverses itself (the GNN export's
     backtracking trace of a line with a spur: near-duplicate vertices, and a walk more than 1.3 x the
     minimum spanning tree of its distinct vertices) is replaced by its longest simple path through
     the walk's own edges (the diameter of their minimum spanning tree). ``force`` skips the
@@ -433,9 +434,9 @@ def normalize_baseline_topology(
     circular_direction: str = "clockwise",
     reading_direction: Iterable[float] | None = None,
     reading_cut_point: Iterable[float] | None = None,
-    research_single_pass: bool = False,
-    research_ring_close_min_turns: float = 0.0,
-    research_ring_check_closed: bool = False,
+    baseline_single_pass: bool = False,
+    ring_close_min_turns: float = 0.0,
+    ring_check_closed: bool = False,
 ) -> BaselineTopology:
     original_points = as_float_points(points)
     normalized_reading_direction = _normalize_optional_vector(reading_direction)
@@ -511,21 +512,21 @@ def normalize_baseline_topology(
     else:
         _, repeated_near_point_count = _near_unique_points(original_points, mirror_match_tolerance)
 
-    # Research opt-ins (Experiment C recipe search, round 4, 2026-11-17); off by default, so the
-    # topology is exactly what it was. Lines with a reading annotation are never touched.
+    # Baseline-topology repairs (see topology_repair_kwargs); off by default. Lines with a reading
+    # annotation are never touched. The action names are part of the stored line metadata.
     if normalized_reading_direction is None:
-        if research_ring_check_closed and is_closed and _research_ring_fit(normalized_points[:-1], min_points=4) is None:
+        if ring_check_closed and is_closed and _ring_fit(normalized_points[:-1], min_points=4) is None:
             # a closed walk that is not ring-like (e.g. a GNN cycle over a few collinear nodes): read it as an open line
-            normalized_points = _research_spine(normalized_points, mirror_match_tolerance, force=True) or normalized_points[:-1]
+            normalized_points = _spine(normalized_points, mirror_match_tolerance, force=True) or normalized_points[:-1]
             is_closed = False
             normalization_actions.append("research_ring_check_opened")
-        if research_single_pass and not is_closed:
-            spine = _research_spine(normalized_points, mirror_match_tolerance)
+        if baseline_single_pass and not is_closed:
+            spine = _spine(normalized_points, mirror_match_tolerance)
             if spine is not None:
                 normalized_points = spine
                 normalization_actions.append("research_single_pass_spine")
-        if research_ring_close_min_turns > 0 and not is_closed:
-            ring = _research_close_ring(normalized_points, min_turns=float(research_ring_close_min_turns))
+        if ring_close_min_turns > 0 and not is_closed:
+            ring = _close_ring(normalized_points, min_turns=float(ring_close_min_turns))
             if ring is not None:
                 normalized_points = ring
                 is_closed = True
@@ -631,7 +632,9 @@ def nearest_point_on_polyline(point: Iterable[float], points: list[list[float]])
         only = points[0]
         return NearestPoint(distance((px_val, py_val), only), (only[0], only[1]), 0, 0.0, (1.0, 0.0), 0.0)
 
-    best: NearestPoint | None = None
+    # The best segment's values are kept as a tuple and its NearestPoint (and tangent) built once at
+    # the end: this loop runs for every contour point of every component, once per segment.
+    best_values = None  # (distance, nearest_x, nearest_y, index, ratio, vx_val, vy_val, arc_length)
     arc_before = 0.0
     for index in range(len(points) - 1):
         start = points[index]
@@ -647,18 +650,22 @@ def nearest_point_on_polyline(point: Iterable[float], points: list[list[float]])
         nearest_x = start[0] + ratio * vx_val
         nearest_y = start[1] + ratio * vy_val
         segment_length = math.sqrt(segment_length_sq)
-        tangent = _unit(vx_val, vy_val)
-        item = NearestPoint(
-            distance=math.hypot(px_val - nearest_x, py_val - nearest_y),
+        item_distance = math.hypot(px_val - nearest_x, py_val - nearest_y)
+        if best_values is None or item_distance < best_values[0]:
+            best_values = (item_distance, nearest_x, nearest_y, index, ratio, vx_val, vy_val,
+                           arc_before + ratio * segment_length)
+        arc_before += segment_length
+    best: NearestPoint | None = None
+    if best_values is not None:
+        item_distance, nearest_x, nearest_y, index, ratio, vx_val, vy_val, arc_length = best_values
+        best = NearestPoint(
+            distance=item_distance,
             point=(nearest_x, nearest_y),
             segment_index=index,
             ratio=ratio,
-            tangent=tangent,
-            arc_length=arc_before + ratio * segment_length,
+            tangent=_unit(vx_val, vy_val),
+            arc_length=arc_length,
         )
-        if best is None or item.distance < best.distance:
-            best = item
-        arc_before += segment_length
     return best if best is not None else NearestPoint(float("inf"), (px_val, py_val), -1, 0.0, (1.0, 0.0), 0.0)
 
 

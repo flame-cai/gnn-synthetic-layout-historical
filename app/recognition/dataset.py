@@ -8,7 +8,6 @@ import lmdb
 import torch
 from pathlib import Path
 
-from natsort import natsorted
 from PIL import Image
 import numpy as np
 from torch.utils.data import Dataset, ConcatDataset, Subset
@@ -22,10 +21,12 @@ except ImportError:  # pragma: no cover - script execution fallback
     from text_alphabet import to_model_alphabet
 
 
-SUPPORTED_WIDTH_POLICIES = {"global_2000_pad", "batch_max_pad"}
+# Each batch is padded to its widest line (at least MIN_CTC_PADDED_WIDTH), in training and
+# recognition.
+SUPPORTED_WIDTH_POLICIES = {"batch_max_pad"}
 MIN_CTC_PADDED_WIDTH = 32
 # Online augmentation of training line crops (opt.online_augmentation), applied per draw.
-SUPPORTED_ONLINE_AUGMENTATIONS = {"none", "random_affine", "random_affine_warp"}
+SUPPORTED_ONLINE_AUGMENTATIONS = {"random_affine_warp"}
 
 
 def compute_resized_width(image_or_size, imgH, imgW):
@@ -86,9 +87,8 @@ class Batch_Balanced_Dataset(object):
             imgH=opt.imgH,
             imgW=opt.imgW,
             keep_ratio_with_pad=opt.PAD,
-            width_policy=getattr(opt, "width_policy", "global_2000_pad"),
-            augment=(RandomLineAffine(seed=int(getattr(opt, "manualSeed", 1111)), warp=online_augmentation == "random_affine_warp")
-                     if online_augmentation != "none" else None),
+            width_policy=getattr(opt, "width_policy", "batch_max_pad"),
+            augment=RandomLineAffine(seed=int(getattr(opt, "manualSeed", 1111))),
         )
         self.shuffle_train_each_epoch = bool(getattr(opt, "shuffle_train_each_epoch", True))
         self.data_loader_list = []
@@ -301,43 +301,6 @@ class LmdbDataset(Dataset):
         return (img, label)
 
 
-class RawDataset(Dataset):
-
-    def __init__(self, root, opt):
-        self.opt = opt
-        self.image_path_list = []
-        for dirpath, dirnames, filenames in os.walk(root):
-            for name in filenames:
-                _, ext = os.path.splitext(name)
-                ext = ext.lower()
-                if ext == '.jpg' or ext == '.jpeg' or ext == '.png':
-                    self.image_path_list.append(os.path.join(dirpath, name))
-
-        self.image_path_list = natsorted(self.image_path_list)
-        self.nSamples = len(self.image_path_list)
-
-    def __len__(self):
-        return self.nSamples
-
-    def __getitem__(self, index):
-
-        try:
-            if self.opt.rgb:
-                img = Image.open(self.image_path_list[index]).convert('RGB')  # for color image
-            else:
-                img = Image.open(self.image_path_list[index]).convert('L')
-
-        except IOError:
-            print(f'Corrupted image for {index}')
-            # make dummy image and dummy label for corrupted image.
-            if self.opt.rgb:
-                img = Image.new('RGB', (self.opt.imgW, self.opt.imgH))
-            else:
-                img = Image.new('L', (self.opt.imgW, self.opt.imgH))
-
-        return (img, self.image_path_list[index])
-
-
 class ResizeNormalize(object):
 
     def __init__(self, size, interpolation=Image.BICUBIC):
@@ -378,14 +341,14 @@ class RandomLineAffine(object):
     `vertical_scale`, horizontal scale within 1 +- `max_horizontal_scale_change`, and a
     shear of up to `max_shear` (x offset per row, relative to the height). The output is
     widened so no character is cut off, and the background is filled with the median of
-    the crop's border pixels. With `warp`, the same augmented draw then gets a random grid
+    the crop's border pixels. The same augmented draw then gets a random grid
     distortion (Wigington et al. 2017): control points every `warp_spacing` x the height,
     each moved by N(0, (`warp_sigma` x height)^2) clipped at `warp_clip` sigma, the
     displacement field upsampled bicubically (output grayscale). The transcription stays
     valid."""
 
     def __init__(self, seed=0, probability=0.8, max_shift=0.04, vertical_scale=(0.88, 1.06),
-                 max_horizontal_scale_change=0.15, max_shear=0.15, warp=False, warp_spacing=0.45,
+                 max_horizontal_scale_change=0.15, max_shear=0.15, warp_spacing=0.45,
                  warp_sigma=0.02, warp_clip=2.5):
         self.rng = random.Random(f"random_affine:{seed}")
         self.probability = probability
@@ -393,7 +356,6 @@ class RandomLineAffine(object):
         self.vertical_scale = vertical_scale
         self.max_horizontal_scale_change = max_horizontal_scale_change
         self.max_shear = max_shear
-        self.warp = warp
         self.warp_spacing = warp_spacing
         self.warp_sigma = warp_sigma
         self.warp_clip = warp_clip
@@ -418,7 +380,7 @@ class RandomLineAffine(object):
         gray_fill = int(np.clip(np.median(border), 0, 255))
         fill = gray_fill if image.mode == "L" else (gray_fill,) * len(image.getbands())
         out = image.transform((out_w, h), Image.AFFINE, (a, b, c, 0.0, e, f), resample=Image.BICUBIC, fillcolor=fill)
-        return self._grid_warp(out, gray_fill) if self.warp else out
+        return self._grid_warp(out, gray_fill)
 
     def _grid_warp(self, image, fill):
         import cv2
@@ -446,7 +408,7 @@ class AlignCollate(object):
         imgH=32,
         imgW=100,
         keep_ratio_with_pad=False,
-        width_policy="global_2000_pad",
+        width_policy="batch_max_pad",
         return_metadata=False,
         augment=None,
     ):
@@ -469,10 +431,7 @@ class AlignCollate(object):
 
         if self.keep_ratio_with_pad:  # same concept with 'Rosetta' paper
             resized_widths = [compute_resized_width(image, self.imgH, self.imgW) for image in images]
-            if self.width_policy == "batch_max_pad":
-                resized_max_w = max(max(resized_widths) if resized_widths else self.imgW, MIN_CTC_PADDED_WIDTH)
-            else:
-                resized_max_w = self.imgW
+            resized_max_w = max(max(resized_widths) if resized_widths else self.imgW, MIN_CTC_PADDED_WIDTH)
             input_channel = 3 if images[0].mode == 'RGB' else 1
             transform = NormalizePAD((input_channel, self.imgH, resized_max_w))
 
@@ -495,16 +454,3 @@ class AlignCollate(object):
             return image_tensors, labels, resize_metadata
 
         return image_tensors, labels
-
-
-def tensor2im(image_tensor, imtype=np.uint8):
-    image_numpy = image_tensor.cpu().float().numpy()
-    if image_numpy.shape[0] == 1:
-        image_numpy = np.tile(image_numpy, (3, 1, 1))
-    image_numpy = (np.transpose(image_numpy, (1, 2, 0)) + 1) / 2.0 * 255.0
-    return image_numpy.astype(imtype)
-
-
-def save_image(image_numpy, image_path):
-    image_pil = Image.fromarray(image_numpy)
-    image_pil.save(image_path)

@@ -1,6 +1,6 @@
 """Production PAGE-XML line-dataset preparation (`recognition/pagexml_line_dataset.py`).
 
-`baseline_heatmap` is the geometry source the production text-line strategies emit:
+`baseline_heatmap` is the geometry source the production text-line strategy emits:
 the line polygons come from the baseline and the CRAFT heatmap, not from PAGE `Coords`.
 """
 import shutil

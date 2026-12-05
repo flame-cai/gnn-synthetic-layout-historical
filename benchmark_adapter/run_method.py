@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Run the production gnn_layout_ECCV app as one method of the msbench benchmark.
 
-Contract (``/mnt/ssd/kartik/manuscript_benchmark``, BENCHMARK.md): read ``task.json`` (test
+Contract (``../manuscript_benchmark``, its BENCHMARK.md): read ``task.json`` (test
 images, and the training pages of learning-curve point k with every label kind), write one
 PAGE-XML per test page into ``--output``, and keep private state in ``--state`` across the k of a
 session.
@@ -58,17 +58,12 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 APP_DIR = REPO / "app"
-CRAFT_RECIPE = "craft_recipe_4"
-OCR_RECIPE = "improved_recipe_6"
 SUPPORTED_SEEDS = {1}
 VARIANTS = ("craft_ft", "no_craft_ft")
 LARGE_FILE_BYTES = 5 * 1024 * 1024
 STATE_SCHEMA = 2
-# Production runtime knobs a benchmark run must leave at their defaults.
-FORBIDDEN_ENV = ("CRAFT_RUNTIME_MAX_TRAINING_PAGES", "LAYOUT_RUNTIME_MAX_AUGMENTATION_REVISIONS",
-                 "OCR_RUNTIME_SIBLING_CHECKPOINT_STRATEGY", "ACTIVE_LEARNING_PROFILE_CUDA",
-                 "CRAFT_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS", "LAYOUT_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS",
-                 "OCR_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS")
+# Opt-in diagnostics a benchmark run must leave off (CUDA profiling synchronizes every timed chunk).
+FORBIDDEN_ENV = ("ACTIVE_LEARNING_PROFILE_CUDA",)
 
 
 def code_hash() -> str:
@@ -105,19 +100,11 @@ def git_head() -> str:
 
 def load_app(upload_root: Path):
     """Import the Flask backend exactly as the app's own tests do, with cwd = app/."""
-    os.environ.setdefault("CRAFT_RUNTIME_RECIPE_REVISION", CRAFT_RECIPE)
-    os.environ.setdefault("OCR_RUNTIME_RECIPE_REVISION", OCR_RECIPE)
     os.environ["APP_PIPELINE_VISUALIZATION"] = "0"
     os.environ["LAYOUT_EFFORT_LOGGING_ENABLED"] = "false"
-    # The production training-start delays (25 s) stay: besides giving interactive work a head
-    # start, they keep a training child from promoting while the save request still updates the
-    # (unlocked) layout and OCR registries.
-    for name in ("CRAFT_RUNTIME_TRAINING_START_DELAY_SECONDS", "LAYOUT_RUNTIME_TRAINING_START_DELAY_SECONDS",
-                 *FORBIDDEN_ENV):
+    for name in FORBIDDEN_ENV:
         if name in os.environ:
-            raise RuntimeError(f"{name} must not be overridden for the benchmarked production app")
-    if os.environ["CRAFT_RUNTIME_RECIPE_REVISION"] != CRAFT_RECIPE or os.environ["OCR_RUNTIME_RECIPE_REVISION"] != OCR_RECIPE:
-        raise RuntimeError("recipe environment overrides are not allowed for the benchmarked production app")
+            raise RuntimeError(f"{name} must not be set for the benchmarked production app")
     # A root handler first, so the recognizer's import-time basicConfig adds no log file in app/.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
                         handlers=[logging.StreamHandler(sys.stdout)])
@@ -499,12 +486,15 @@ def main() -> int:
 
     app_mod = load_app(upload_root)
     client = app_mod.app.test_client()
-    from recognition.line_segmentation.strategy_config import get_production_strategy_name
+    from craft_finetuning.recipes import RUNTIME_CRAFT_RECIPE
+    from recognition.active_learning_recipe import RUNTIME_OCR_RECIPE_NAME
+    from recognition.line_segmentation.strategy_config import PRODUCTION_STRATEGY_NAME
 
+    # The names of the app's one configuration, as its stored state records them.
     report = {"variant": args.variant, "manuscript": manuscript, "k": task["k"], "app_code": git_head(),
-              "text_line_strategy": get_production_strategy_name(),
+              "text_line_strategy": PRODUCTION_STRATEGY_NAME,
               "adapter_code": code_hash(), "continued_state": bool(reusable),
-              "craft_recipe": CRAFT_RECIPE, "ocr_recipe": OCR_RECIPE, "pages": {}, "jobs": []}
+              "craft_recipe": RUNTIME_CRAFT_RECIPE, "ocr_recipe": RUNTIME_OCR_RECIPE_NAME, "pages": {}, "jobs": []}
     seen_jobs: set[str] = set()
 
     if not ms_root.exists():

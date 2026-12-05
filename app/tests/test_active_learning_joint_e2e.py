@@ -5,10 +5,14 @@ exclusive `gpu` lease, so "each works alone" is not evidence that both work at
 once. This drives the real orchestrator -- real queue, real GPU lease, real
 spawned child processes -- with an OCR fine-tune and a layout fine-tune queued
 from the same page, and checks that both promote and that neither writes into
-the other's registry.
+the other's registry. It also checks that a page load never waits on the
+queued training (the promoted-checkpoint lookup and GNN prediction answer at
+once with the base model) and that the next page is predicted and read with
+the promoted checkpoints.
 
-Slow: it trains both models for real. Skips cleanly when the checkpoints or the
-source manuscript are unavailable.
+The pages come from `app/input_manuscripts/toy_dense_layout` (read only: the
+test works on a copy under `app/tests/logs/`). Slow: it trains both models for
+real. Skips cleanly when the checkpoints or the source manuscript are missing.
 """
 from __future__ import annotations
 
@@ -42,8 +46,14 @@ PAGE_NS = {"p": "http://schema.primaresearch.org/PAGE/gts/pagecontent/2013-07-15
 BASE_GNN_CHECKPOINT = APP_ROOT / "pretrained_gnn" / "v2.pt"
 BASE_OCR_CHECKPOINT = APP_ROOT / "recognition" / "pretrained_model" / "vadakautuhala.pth"
 LAYOUT_RECIPE = APP_ROOT / "pretrained_gnn" / "gnn_active_learning.yaml"
-SOURCE_MANUSCRIPT = APP_ROOT / "input_manuscripts" / "dense_layout"
+GNN_PREPROCESSING_CONFIG = APP_ROOT / "pretrained_gnn" / "gnn_preprocessing_v2.yaml"
+SOURCE_MANUSCRIPT = APP_ROOT / "input_manuscripts" / "toy_dense_layout"
 SOURCE_PAGE = "10"
+# A second page, never corrected here: only its raw CRAFT nodes are copied, so
+# opening it runs the GNN (as a page load does) with the active checkpoint.
+NEXT_PAGE = "17"
+# Scratch space on the data disk (fine-tuned checkpoints are large); git-ignored.
+SCRATCH_ROOT = TESTS_ROOT / "logs"
 JOB_TIMEOUT_SECONDS = 900.0
 
 
@@ -53,13 +63,21 @@ class ActiveLearningJointEndToEndTest(unittest.TestCase):
         for required in (BASE_GNN_CHECKPOINT, BASE_OCR_CHECKPOINT):
             if not required.is_file():
                 raise unittest.SkipTest(f"Required checkpoint is missing: {required}")
-        if not (SOURCE_MANUSCRIPT / "layout_analysis_output" / "gnn-format").is_dir():
-            raise unittest.SkipTest(f"Source manuscript is missing: {SOURCE_MANUSCRIPT}")
+        required_sources = [
+            SOURCE_MANUSCRIPT / "layout_analysis_output" / "gnn-format" / f"{SOURCE_PAGE}_edges.txt",
+            SOURCE_MANUSCRIPT / "layout_analysis_output" / "page-xml-format" / f"{SOURCE_PAGE}.xml",
+            SOURCE_MANUSCRIPT / "gnn-dataset" / f"{NEXT_PAGE}_inputs_normalized.txt",
+        ]
+        for required in required_sources:
+            if not required.is_file():
+                raise unittest.SkipTest(f"Source manuscript file is missing: {required}")
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
+        self._tmp = tempfile.TemporaryDirectory(prefix="joint_e2e_", dir=SCRATCH_ROOT)
         self.manuscript_root = Path(self._tmp.name) / "joint"
         self._copy_page(SOURCE_PAGE)
+        self._copy_raw_page(NEXT_PAGE)
         self.orchestrator = JobOrchestrator()
         ocr_runtime.configure_runtime(BASE_OCR_CHECKPOINT, self.orchestrator)
         layout_runtime.configure_runtime(
@@ -96,6 +114,26 @@ class ActiveLearningJointEndToEndTest(unittest.TestCase):
                 source_output / "gnn-format" / f"{page_id}{suffix}",
                 graph_dir / f"{page_id}{suffix}",
             )
+
+    def _copy_raw_page(self, page_id: str) -> None:
+        """An uncorrected page: its raw CRAFT nodes only, as JIT detection leaves them."""
+        raw_dir = self.manuscript_root / "gnn-dataset"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        for suffix in ("_inputs_normalized.txt", "_inputs_unnormalized.txt", "_dims.txt"):
+            shutil.copy2(SOURCE_MANUSCRIPT / "gnn-dataset" / f"{page_id}{suffix}", raw_dir / f"{page_id}{suffix}")
+
+    def _open_page(self, page_id: str) -> tuple[dict, str]:
+        """What page load does for the layout: resolve the promoted checkpoint, predict."""
+        import gnn_inference
+
+        checkpoint_path, checkpoint_id = layout_runtime.active_layout_checkpoint(
+            self.manuscript_root, base_checkpoint_path=BASE_GNN_CHECKPOINT
+        )
+        graph = gnn_inference.run_gnn_prediction_for_page(
+            str(self.manuscript_root), page_id, checkpoint_path, str(GNN_PREPROCESSING_CONFIG)
+        )
+        self.assertEqual(gnn_inference.LOADED_MODEL_KEY[0], str(Path(checkpoint_path).resolve()))
+        return graph, checkpoint_id
 
     def _page_text(self, page_id: str) -> dict:
         xml_path = self.manuscript_root / "layout_analysis_output" / "page-xml-format" / f"{page_id}.xml"
@@ -162,6 +200,22 @@ class ActiveLearningJointEndToEndTest(unittest.TestCase):
         self.assertEqual(len(layout_job_ids), 1)
         self.assertEqual(len(ocr_job_ids), 1)
 
+        # A page load while both jobs are pending returns before they finish, with
+        # the base models: it never waits on training.
+        next_graph, layout_checkpoint_id = self._open_page(NEXT_PAGE)
+        self.assertEqual(layout_checkpoint_id, "base")
+        self.assertFalse(next_graph["from_saved_graph"])
+        self.assertGreater(len(next_graph["edges"]), 0)
+        ocr_state = ocr_runtime.summarize_manuscript_active_learning(
+            self.manuscript_root, base_checkpoint_path=BASE_OCR_CHECKPOINT, orchestrator=self.orchestrator
+        )
+        self.assertEqual(ocr_state["active_checkpoint_id"], "base")
+        pending_states = {
+            str(self.orchestrator.get_job_status(job_id).get("state"))
+            for job_id in layout_job_ids + ocr_job_ids
+        }
+        self.assertLessEqual(pending_states, {"queued", "running", "requeued"})
+
         statuses = self._wait_for_jobs(layout_job_ids + ocr_job_ids)
         for status in statuses:
             self.assertEqual(
@@ -214,6 +268,15 @@ class ActiveLearningJointEndToEndTest(unittest.TestCase):
         )
         self.assertEqual(Path(resolved_path), layout_registry.active_checkpoint().resolve())
         self.assertEqual(resolved_id, layout_registry.active_checkpoint_id())
+
+        # The next page is predicted with the promoted GNN and read with the promoted OCR model.
+        _, next_layout_checkpoint_id = self._open_page(NEXT_PAGE)
+        self.assertEqual(next_layout_checkpoint_id, layout_registry.active_checkpoint_id())
+        ocr_state = ocr_runtime.summarize_manuscript_active_learning(
+            self.manuscript_root, base_checkpoint_path=BASE_OCR_CHECKPOINT, orchestrator=self.orchestrator
+        )
+        self.assertEqual(ocr_state["active_checkpoint_id"], ocr_registry.active_checkpoint_id())
+        self.assertNotEqual(ocr_state["active_checkpoint_id"], "base")
 
         # Job telemetry records both families in one manuscript-level log.
         events_path = layout_registry.telemetry_root / "job_events.jsonl"

@@ -15,8 +15,8 @@ human had to edit it. Re-saving an unchanged graph is deduplicated by content
 hash and queues nothing.
 
 **Training schedule.** A per-save step is genuinely incremental, so it continues
-the active checkpoint on the new page plus a 20% replay of earlier pages --
-exactly the experiment recipe. A backfill or rebase already has every page in
+the active checkpoint on the new page plus a 20% replay of earlier pages. A
+backfill or rebase already has every page in
 hand, so it pools them into one run from the base checkpoint instead of walking
 a ladder. Same hyperparameters either way; only the data schedule changes.
 
@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 import sys
 from datetime import datetime, timedelta, timezone
@@ -68,10 +67,8 @@ _RUNTIME_STATE = {
     "orchestrator": None,
 }
 
-_MAX_AUGMENTATION_REVISIONS_PER_PAGE_ENV = "LAYOUT_RUNTIME_MAX_AUGMENTATION_REVISIONS"
-_RUNTIME_COMPACT_ARTIFACTS_ENV = "LAYOUT_RUNTIME_COMPACT_CHECKPOINT_ARTIFACTS"
-_RUNTIME_PRUNE_CHECKPOINTS_ENV = "LAYOUT_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS"
-_TRAINING_START_DELAY_ENV = "LAYOUT_RUNTIME_TRAINING_START_DELAY_SECONDS"
+# Augmentation revisions kept on disk per page (older ones are pruned).
+MAX_AUGMENTATION_REVISIONS_PER_PAGE = 2
 DEFAULT_TRAINING_START_DELAY_SECONDS = 25.0
 
 
@@ -81,21 +78,14 @@ def training_start_delay_seconds() -> float:
     Saving a layout is very often followed within seconds by switching to Read
     Mode and reading that same page. Inference should win that race, and it
     already does -- interactive OCR preempts a running job -- but preemption
-    throws the partial training away. In the first real GUI session, 5 of 6
-    layout jobs were preempted and restarted from scratch.
+    throws the partial training away.
 
     A short head start removes the race instead of resolving it: the reading
     happens while the job is still merely queued, and every interactive read
     pushes the deadline back again. Preemption stays as the backstop for a job
     that did manage to start.
     """
-    raw = os.environ.get(_TRAINING_START_DELAY_ENV)
-    if raw is None:
-        return DEFAULT_TRAINING_START_DELAY_SECONDS
-    try:
-        return max(0.0, float(raw))
-    except (TypeError, ValueError):
-        return DEFAULT_TRAINING_START_DELAY_SECONDS
+    return DEFAULT_TRAINING_START_DELAY_SECONDS
 
 
 def _deferred_start_timestamp() -> str | None:
@@ -184,13 +174,6 @@ def _load_registry_for_manuscript(
 
 def _safe_slug(value: str) -> str:
     return "".join(char if char.isalnum() or char in {"-", "_"} else "_" for char in str(value))
-
-
-def _env_flag_enabled(name: str, default: bool = True) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return bool(default)
-    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
 
 
 # ---------------------------------------------------------------------------
@@ -358,7 +341,7 @@ def _prune_stale_augmentations(
     registry: ManuscriptLayoutRegistry, page_id: str, keep_revision_numbers: set[int]
 ) -> None:
     """Keep only the augmentations of revisions that can still be replayed."""
-    limit = int(os.environ.get(_MAX_AUGMENTATION_REVISIONS_PER_PAGE_ENV, "2") or 2)
+    limit = MAX_AUGMENTATION_REVISIONS_PER_PAGE
     page_root = registry.runtime_root / "augmentations" / _safe_slug(str(page_id))
     if not page_root.is_dir():
         return
@@ -949,11 +932,10 @@ def _compact_candidate_checkpoint(
     stable_dir.mkdir(parents=True, exist_ok=True)
     stable_path = stable_dir / "model.pt"
     shutil.copy2(trained_checkpoint, stable_path)
-    if _env_flag_enabled(_RUNTIME_COMPACT_ARTIFACTS_ENV, True):
-        try:
-            Path(trained_checkpoint).unlink()
-        except OSError:
-            pass
+    try:
+        Path(trained_checkpoint).unlink()
+    except OSError:
+        pass
     return str(stable_path.resolve())
 
 
@@ -982,14 +964,11 @@ def _prune_obsolete_checkpoints(registry: ManuscriptLayoutRegistry) -> dict:
     Pruned records stay in the registry with `status="pruned"` for lineage.
     """
     summary = {
-        "enabled": _env_flag_enabled(_RUNTIME_PRUNE_CHECKPOINTS_ENV, True),
+        "enabled": True,
         "protected_checkpoint_ids": sorted(_protected_checkpoint_ids(registry)),
         "pruned_checkpoint_ids": [],
         "errors": [],
     }
-    if not summary["enabled"]:
-        return summary
-
     protected = set(summary["protected_checkpoint_ids"])
     checkpoints_root = registry.checkpoints_root.resolve()
     for checkpoint_id, record in list((registry.data.get("checkpoints") or {}).items()):

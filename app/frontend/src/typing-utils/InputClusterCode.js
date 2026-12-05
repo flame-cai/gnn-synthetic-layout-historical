@@ -1,20 +1,5 @@
 // InputClusterCode.js
   
-// not working ऋ
-export function logCharactersBeforeCursor(input) {
-  const cursorPosition = input.selectionStart;
-  const currentValue = input.value;
-  // Log more characters for debugging multi-char sequences
-  console.log({
-    '-5': currentValue[cursorPosition - 5],
-    '-4': currentValue[cursorPosition - 4],
-    '-3': currentValue[cursorPosition - 3],
-    '-2': currentValue[cursorPosition - 2],
-    '-1': currentValue[cursorPosition - 1]
-  });
-  return;
-}
-
 // --- Character Constants ---
 export const HALANT = '\u094D';
 export const ZWNJ = '\u200C'; // Zero-Width Non-Joiner
@@ -231,8 +216,6 @@ export function insertCharacter(input, devanagariRef, charToInsert, cursorPositi
     devanagariRef.value = newValue;
     input.value = newValue;
     input.setSelectionRange(newCursorPosition, newCursorPosition);
-    console.log(`Inserted: ${charToInsert}`);
-    logCharactersBeforeCursor(input);
 }
 
 // Replace Previous Characters (Generic)
@@ -257,8 +240,6 @@ export function replacePreviousChars(input, devanagariRef, charsToRemove, charTo
     devanagariRef.value = newValue;
     input.value = newValue;
     input.setSelectionRange(newCursorPosition, newCursorPosition);
-    console.log(`Replaced ${charsToRemove} chars with ${charToInsert}`);
-    logCharactersBeforeCursor(input);
 }
 
 // Helper to apply Dependent Vowel (Matra)
@@ -271,7 +252,6 @@ export function applyDependentVowel(input, devanagariRef, matra, cursorPosition)
 
     // Use the generic replace function
     replacePreviousChars(input, devanagariRef, charsToRemove, charToInsert, cursorPosition);
-    console.log(`Applied Matra: ${matra} to ${baseConsonant}`);
 }
 
 // Insert Consonant Sequence (Base + Halant + ZWNJ)
@@ -290,8 +270,6 @@ export function insertConsonantSequence(input, devanagariRef, baseChar, cursorPo
     devanagariRef.value = newValue;
     input.value = newValue;
     input.setSelectionRange(newCursorPosition, newCursorPosition);
-    console.log(`Inserted ${baseChar} + Halant + ZWNJ`);
-    logCharactersBeforeCursor(input);
 }
 
 // Replace previous sequence with new Consonant Sequence (Base + Halant + ZWNJ)
@@ -311,8 +289,6 @@ export function replaceConsonantSequence(input, devanagariRef, baseChar, cursorP
     devanagariRef.value = newValue;
     input.value = newValue;
     input.setSelectionRange(newCursorPosition, newCursorPosition);
-    console.log(`Replaced ${charsToRemove} chars with ${baseChar} + Halant + ZWNJ`);
-    logCharactersBeforeCursor(input);
 }
 
 // Handle insertion of a single consonant character
@@ -328,7 +304,6 @@ export function handleSingleConsonant(event, devanagariRef, devanagariChar) {
     // If ZWNJ is just before cursor (e.g., after explicit H+ZWNJ),
     // replace the ZWNJ with the new consonant sequence.
     replacePreviousChars(input, devanagariRef, 1, devanagariChar + HALANT + ZWNJ, cursorPosition);
-    console.log(`Replaced ZWNJ with ${devanagariChar} + Halant + ZWNJ`);
 
   } else {
     // Standard insertion: Append Consonant + Halant + ZWNJ
@@ -351,5 +326,4 @@ export function applyNukta(input, devanagariRef, cursorPosition) {
     const charToInsert = baseConsonant + NUKTA + HALANT + ZWNJ;
 
     replacePreviousChars(input, devanagariRef, charsToRemove, charToInsert, cursorPosition);
-    console.log(`Applied Nukta to ${baseConsonant}`);
 }

@@ -77,12 +77,6 @@ def _character_boxes_by_line_id(gnn_format_dir, page_id, points_unnormalized, st
     return by_line
 
 
-def get_default_text_line_segmentation_strategy() -> str:
-    return get_production_strategy_name()
-
-
-DEFAULT_TEXT_LINE_SEGMENTATION_STRATEGY = get_default_text_line_segmentation_strategy()
-
 def get_device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -239,13 +233,10 @@ def generate_xml_and_images_for_page(
     nodes=None,
     text_content=None,
     reading_direction_annotations=None,
-    strategy_name=None,
 ):
     """
-    ``strategy_name``: the text-line strategy to apply; None (the app) is the production one.
-    Experiment harnesses pin theirs so their baselines stay reproducible.
-
-    Saves user corrections and regenerates XML.
+    Saves user corrections and regenerates the PAGE-XML and line images with the
+    production text-line strategy.
     Handles coordinate scaling: Frontend (Image Space) -> Storage (Heatmap Space).
     """
     base_path = Path(manuscript_path)
@@ -261,8 +252,6 @@ def generate_xml_and_images_for_page(
     with timing.chunk("initialize_output_paths"):
         gnn_format_dir.mkdir(parents=True, exist_ok=True)
     
-    # ... [Loading Heatmap Dimensions and Scaling Logic remains exactly the same] ...
-    # ... (lines 66-136 in original code) ...
     with timing.chunk("load_heatmap_dimensions"):
         raw_dims_path = raw_input_dir / f"{page_id}_dims.txt"
         if not raw_dims_path.exists():
@@ -363,7 +352,7 @@ def generate_xml_and_images_for_page(
             for item in reading_direction_metadata.get("line_annotations", [])
         }
     
-    # --- NEW: Prepare Images Directory ---
+    # Line images directory
     with timing.chunk("prepare_image_output_dir"):
         images_output_dir = output_dir / "image-format" / page_id
         if images_output_dir.exists():
@@ -390,7 +379,7 @@ def generate_xml_and_images_for_page(
             reading_direction_annotations_by_line_id=reading_direction_annotations_by_line_id,
         )
     with timing.chunk("load_production_strategy_config"):
-        strategy_name = strategy_name or get_default_text_line_segmentation_strategy()
+        strategy_name = get_production_strategy_name()
         strategy_config = get_strategy_runtime_config(
             strategy_name,
             overrides=args_dict or {},
@@ -402,8 +391,8 @@ def generate_xml_and_images_for_page(
             )
         strategy_config["reading_direction_annotations_by_line_id"] = reading_direction_annotations_by_line_id
         # The character boxes drawn in Layout Mode, per text line, in page-image pixels: the validated
-        # sidecar this save wrote (or the saved one). A strategy with character_box_mode (v3) builds
-        # the boxed characters' polygons from them; other strategies ignore them.
+        # sidecar this save wrote (or the saved one). The strategy builds the boxed characters'
+        # polygons from them.
         strategy_config["character_boxes_by_line_id"] = _character_boxes_by_line_id(
             gnn_format_dir, page_id, points_unnormalized, final_structural_labels
         )
@@ -1043,12 +1032,11 @@ def create_page_xml(
         tb_id = region_info['id']
         comps = regions[tb_id]
         
-        # --- NEW: Create Directory for this Textbox ---
+        # Directory for this textbox's line images
         current_tb_dir = None
         if images_output_dir:
             current_tb_dir = images_output_dir / f"textbox_label_{tb_id}"
             current_tb_dir.mkdir(exist_ok=True)
-        # ---------------------------------------------
 
         # --- FIXED AREA CALCULATION ---
         region_xs = []
@@ -1057,10 +1045,8 @@ def create_page_xml(
         for comp in comps:
             line_label = pred_node_labels[comp[0]]
             
-            # --- MODIFIED: Access Logic for new Polygons Data Structure ---
             if line_label in polygons_data:
-                # === RED TEAM FIX START ===
-                # We need to extract the raw list of points from the new dictionary structure
+                # A polygon entry is {"points": [...], ...} or a bare point list.
                 data_obj = polygons_data[line_label]
                 poly_pts = []
                 
@@ -1068,8 +1054,7 @@ def create_page_xml(
                 if isinstance(data_obj, dict) and 'points' in data_obj:
                     poly_pts = data_obj['points'] # Extract the list
                 else:
-                    poly_pts = data_obj # Fallback for safety
-                # === RED TEAM FIX END ===
+                    poly_pts = data_obj
                 
                 if len(poly_pts) > 0:
                     for p in poly_pts:
@@ -1107,7 +1092,7 @@ def create_page_xml(
             component = line_info['comp']
             line_label = pred_node_labels[component[0]] 
             
-            # --- MODIFIED: Add 'custom' attribute to store the integer ID ---
+            # 'custom' carries the integer line id
             text_line = ET.SubElement(
                 region_elem, 
                 "TextLine", 
@@ -1159,13 +1144,12 @@ def create_page_xml(
                     polygon_points = data.get('points', [])
                     line_img = data.get('image', None)
                     
-                    # --- NEW: Save Image to Textbox Folder ---
+                    # Save the line image into the textbox folder
                     if current_tb_dir is not None and line_img is not None:
                         # e.g., line_005.jpg
                         # Note: line_label is an integer, typically 0-indexed relative to graph
                         img_save_path = current_tb_dir / f"line_{line_label}.jpg"
                         cv2.imwrite(str(img_save_path), line_img)
-                    # ------------------------------------------
                 else:
                     polygon_points = data # Old format fallback
                 

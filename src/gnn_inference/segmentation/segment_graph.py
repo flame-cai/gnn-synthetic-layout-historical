@@ -4,7 +4,7 @@ import torch
 import cv2
 from scipy.ndimage import maximum_filter
 from scipy.ndimage import label
-from scipy.ndimage import maximum_filter, label
+from scipy.ndimage import maximum_filter, label, find_objects
 from skimage.draw import circle_perimeter
 
 from .craft import CRAFT, copyStateDict, detect
@@ -68,9 +68,19 @@ def heatmap_to_pointcloud(heatmap, min_peak_value=0.3, min_distance=5, max_growt
     else:
         max_r_search = max_growth_radius
 
+    # Each peak's bounding box, found in one pass: a peak's pixels are searched within its box, not
+    # the whole heatmap (the same pixels in the same row-major order).
+    peak_boxes = find_objects(labeled_individual_peaks)
+
     # 4. For each peak, grow a circle to estimate radius
     for peak_idx in range(1, num_individual_peaks + 1):
-        peak_loc_y_arr, peak_loc_x_arr = np.where(labeled_individual_peaks == peak_idx)
+        peak_box = peak_boxes[peak_idx - 1]
+        if peak_box is None:
+            continue
+        rows, cols = peak_box
+        peak_loc_y_arr, peak_loc_x_arr = np.where(labeled_individual_peaks[rows, cols] == peak_idx)
+        peak_loc_y_arr = peak_loc_y_arr + rows.start
+        peak_loc_x_arr = peak_loc_x_arr + cols.start
         
         if peak_loc_y_arr.size == 0:
             continue

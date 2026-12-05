@@ -1,9 +1,9 @@
 """The OCR model's alphabet versus the ground-truth text convention.
 
-Since 2026-11-14 (user decision) the ground truth writes a double danda as ``॥``
-(U+0965). The local OCR character set (``SANSKRIT_CHARACTERS``) has no ``॥``, and
-the training loader deletes every label character outside the set, so without a
-mapping every double danda would silently vanish from the training labels.
+The ground truth writes a double danda as ``॥`` (U+0965). The local OCR character
+set (``ocr_defaults.SANSKRIT_OCR_CHARACTER_SET``) has no ``॥``, and the training
+loader deletes every label character outside the set, so without a mapping every
+double danda would silently vanish from the training labels.
 
 The model therefore keeps its alphabet and learns a double danda as two dandas:
 

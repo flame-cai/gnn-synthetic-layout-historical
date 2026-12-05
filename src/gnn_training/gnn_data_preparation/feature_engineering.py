@@ -56,7 +56,7 @@ def get_edge_features(edge_index: torch.Tensor, node_features: torch.Tensor, heu
         
     if config.use_overlap:
         overlaps = []
-        for u, v in edge_index.T.numpy():
+        for u, v in edge_index.T.tolist():  # Python ints: the same keys, hashed faster than numpy scalars
             edge_key = tuple(sorted((u, v)))
             overlaps.append(heuristic_edge_counts.get(edge_key, 0))
         overlaps = np.array(overlaps)

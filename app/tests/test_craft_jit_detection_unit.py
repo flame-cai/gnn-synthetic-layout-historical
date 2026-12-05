@@ -22,7 +22,6 @@ from tests.craft_test_support import (
     FakeDetector,
     PatchedDetector,
     make_jit_manuscript,
-    make_legacy_manuscript,
     make_temp_dir,
     promote_fake_checkpoint,
     tree_state,
@@ -47,51 +46,46 @@ def _savetxt_bytes(array) -> bytes:
     return handle.getvalue()
 
 
-class LegacyManuscriptIsUntouchedTests(unittest.TestCase):
-    def test_every_entry_point_is_a_strict_no_op_for_a_legacy_manuscript(self):
-        import craft_active_learning_runtime as craft_runtime
-
-        parent = make_temp_dir(self, "legacy")
-        root = make_legacy_manuscript(parent)
-        before = tree_state(parent)
+class ManuscriptWithoutMarkerTests(unittest.TestCase):
+    def test_every_manuscript_is_detected_just_in_time(self):
+        parent = make_temp_dir(self, "no_marker")
+        root = make_jit_manuscript(parent, pages=("p1", "p2"))
+        (root / "processing_settings.json").write_text(json.dumps({"target_longest_side": 3500, "min_distance": 20}))
+        self.assertEqual(list_manuscript_page_ids(root), ["p1", "p2"])
         with PatchedDetector() as detector:
-            self.assertEqual(ensure_page_detected(root, "p1", reason="open").status, "legacy")
-            self.assertEqual(ensure_page_detected(root, "p1", reason="prefetch").status, "legacy")
-            freeze = freeze_page_detection(root, "p1", "anything")
-            self.assertEqual(freeze.status, "legacy")
-            self.assertFalse(revert_page_detection_freeze(root, "p1", freeze))
-            self.assertFalse(craft_detection.queue_prefetch(root, "p2"))
-            self.assertIsNone(craft_detection.queue_prefetch_after(root, "p1"))
-            self.assertEqual(list_manuscript_page_ids(root), ["p1", "p2"])
-            status = craft_runtime.summarize_manuscript_craft_active_learning(root)
-            self.assertFalse(status["available"])
-            saved = craft_runtime.handle_post_craft_save(
-                manuscript=root.name,
-                page="p1",
-                save_intent="commit",
-                save_scope="layout",
-                graph_payload={"nodes": [{"x": 1, "y": 2}], "edges": []},
-                manuscript_root=root,
-            )
-            self.assertFalse(saved["available"])
-            self.assertEqual(saved["queued_job_ids"], [])
-            with self.assertRaises(PermissionError):
-                craft_runtime.set_craft_active_learning_enabled(root.name, root, True)
-            craft_runtime.handle_orchestrator_event(
-                "queued",
-                {"job_id": "j", "job_type": "craft_fine_tune", "payload": {"manuscript_root": str(root)}},
-            )
-        self.assertEqual(detector.calls, [])
-        self.assertEqual(tree_state(parent), before)
+            self.assertEqual(ensure_page_detected(root, "p1", reason="open").status, "detected")
+        self.assertEqual(len(detector.calls), 1)
+        self.assertIsNotNone(read_provenance(root, "p1"))
 
-    def test_missing_or_foreign_marker_means_legacy(self):
-        parent = make_temp_dir(self, "marker")
-        root = make_legacy_manuscript(parent)
-        self.assertEqual(craft_detection.detection_mode(root), "legacy")
-        (root / "processing_settings.json").write_text(json.dumps({"craft_detection": {"mode": "bulk"}}))
-        self.assertEqual(craft_detection.detection_mode(root), "legacy")
-        (root / "processing_settings.json").write_text("not json")
-        self.assertEqual(craft_detection.detection_mode(root), "legacy")
+
+class ModelCacheTests(unittest.TestCase):
+    def test_base_and_fine_tuned_models_have_separate_slots(self):
+        checkpoint = make_temp_dir(self, "cache") / "model.pth"
+        checkpoint.write_bytes(b"fake")
+        loads = []
+
+        def load_craft(path, device):
+            loads.append(Path(path).name)
+            return object()
+
+        with mock.patch.dict(craft_detection._MODEL_CACHE, {"key": None, "model": None}), mock.patch.dict(
+            craft_detection._BASE_MODEL_CACHE, {"key": None, "model": None}
+        ), mock.patch("craft_finetuning.detection.load_craft", side_effect=load_craft):
+            for _ in range(3):  # two manuscripts, one still on the base, opened in turn
+                base = craft_detection._model_for(BASE_CHECKPOINT_PATH, "cpu")
+                tuned = craft_detection._model_for(checkpoint, "cpu")
+            self.assertEqual(loads, ["craft_mlt_25k.pth", "model.pth"])
+            self.assertIsNot(base, tuned)
+            self.assertIs(craft_detection._BASE_MODEL_CACHE["model"], base)
+            self.assertIs(craft_detection._MODEL_CACHE["model"], tuned)
+            self.assertEqual(craft_detection._preferred_device(BASE_CHECKPOINT_PATH), "cpu")
+            self.assertEqual(craft_detection._preferred_device(checkpoint), "cpu")
+            craft_detection._model_for(checkpoint, "cpu", cache=False)  # CPU fallback: never cached
+            self.assertEqual(len(loads), 3)
+            self.assertIs(craft_detection._MODEL_CACHE["model"], tuned)
+            craft_detection._clear_model_cache()
+            self.assertIsNone(craft_detection._MODEL_CACHE["model"])
+            self.assertIsNone(craft_detection._BASE_MODEL_CACHE["model"])
 
 
 class JitDetectionTests(unittest.TestCase):
@@ -358,7 +352,7 @@ class JitDetectionTests(unittest.TestCase):
 
 
 class DetectionInputsTests(unittest.TestCase):
-    """Review fix 3: a detection never outlives the inputs it was made from."""
+    """A detection never outlives the inputs it was made from."""
 
     def setUp(self):
         self.parent = make_temp_dir(self, "inputs")
@@ -395,18 +389,16 @@ class DetectionInputsTests(unittest.TestCase):
                 ensure_page_detected(self.root, "p1", reason="open")
         self._assert_nothing_published()
 
-    def test_changed_min_distance_or_removed_marker_during_detection_is_never_published(self):
-        for mutate in (lambda: self._settings(min_distance=25), lambda: self._settings(craft_detection=None)):
-            self._settings(min_distance=20, craft_detection=craft_detection.jit_marker())
-            with PatchedDetector():
-                craft_detection._detect_fn = self._detector_that_then(mutate)
-                with self.assertRaises(craft_detection.DetectionInputsChanged):
-                    ensure_page_detected(self.root, "p1", reason="open")
-                self._settings(min_distance=20, craft_detection=craft_detection.jit_marker())
-                craft_detection._detect_fn = self._detector_that_then(lambda: self._settings(min_distance=30))
-                self.assertEqual(ensure_page_detected(self.root, "p2", reason="prefetch").status, "skipped")
-            self._assert_nothing_published("p1")
-            self._assert_nothing_published("p2")
+    def test_changed_min_distance_during_detection_is_never_published(self):
+        with PatchedDetector():
+            craft_detection._detect_fn = self._detector_that_then(lambda: self._settings(min_distance=25))
+            with self.assertRaises(craft_detection.DetectionInputsChanged):
+                ensure_page_detected(self.root, "p1", reason="open")
+            self._settings(min_distance=20)
+            craft_detection._detect_fn = self._detector_that_then(lambda: self._settings(min_distance=30))
+            self.assertEqual(ensure_page_detected(self.root, "p2", reason="prefetch").status, "skipped")
+        self._assert_nothing_published("p1")
+        self._assert_nothing_published("p2")
 
     def test_a_detection_from_other_inputs_is_stale_but_frozen_pages_never_are(self):
         with PatchedDetector() as detector:
@@ -460,7 +452,7 @@ class JitRouteTests(unittest.TestCase):
             handle.seek(0)
             return handle, name
 
-        with PatchedDetector() as detector, mock.patch("inference.images2points") as bulk:
+        with PatchedDetector() as detector:
             response = self.client.post(
                 "/upload",
                 data={"manuscriptName": "fresh", "longestSide": "3500", "minDistance": "20",
@@ -473,8 +465,7 @@ class JitRouteTests(unittest.TestCase):
         self.assertEqual(response.get_json()["pages"], ["a", "b"])
         settings = json.loads((root / "processing_settings.json").read_text())
         self.assertEqual(settings["craft_detection"], {"mode": "jit", "schema_version": 1})
-        bulk.assert_not_called()
-        # Only the first page is prefetched; nothing was bulk-detected.
+        # Upload only resizes; the first page alone is prefetched.
         self.assertEqual(len(detector.calls), 1)
         self.assertTrue((root / "gnn-dataset" / "a_dims.txt").is_file())
         self.assertFalse((root / "gnn-dataset" / "b_dims.txt").exists())
@@ -482,21 +473,7 @@ class JitRouteTests(unittest.TestCase):
         listing = self.client.get("/manuscript/fresh/pages").get_json()
         self.assertEqual(listing["pages"], ["a", "b"])
 
-    def test_legacy_page_listing_is_unchanged(self):
-        root = make_legacy_manuscript(self.parent, pages=("p2", "p1"))
-        write_image(root / "images_resized" / "undetected.jpg")
-        listing = self.client.get(f"/manuscript/{root.name}/pages").get_json()
-        self.assertEqual(listing["pages"], ["p1", "p2"])
-
-    def test_craft_status_route_reads_only_and_post_is_409_for_legacy(self):
-        root = make_legacy_manuscript(self.parent)
-        before = tree_state(self.parent)
-        status = self.client.get(f"/manuscript/{root.name}/craft-active-learning").get_json()
-        self.assertFalse(status["available"])
-        response = self.client.post(f"/manuscript/{root.name}/craft-active-learning", json={"enabled": True})
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(tree_state(self.parent), before)
-
+    def test_craft_status_route_reads_only_and_post_toggles(self):
         jit = make_jit_manuscript(self.parent)
         before = tree_state(self.parent)
         status = self.client.get(f"/manuscript/{jit.name}/craft-active-learning").get_json()
@@ -534,16 +511,6 @@ class JitRouteTests(unittest.TestCase):
         self.assertEqual(len(detector.calls), 1)
         prefetch.assert_called_once()
         self.assertEqual(prefetch.call_args.args[1], "p1")
-
-    def test_legacy_page_open_reports_legacy_and_never_detects(self):
-        root = make_legacy_manuscript(self.parent)
-        with PatchedDetector() as detector:
-            response, _ = self._open(root, "p1")
-        body = response.get_json()
-        self.assertEqual(body["craftDetection"]["status"], "legacy")
-        self.assertFalse(body["craftActiveLearning"]["available"])
-        self.assertEqual(detector.calls, [])
-        self.assertFalse((root / "craft_detection").exists())
 
     def _save(self, root, page, detection_id, generate):
         body = {

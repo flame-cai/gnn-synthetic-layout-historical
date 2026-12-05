@@ -68,13 +68,6 @@ def parse_numeric_suffix(value: str | None, prefix: str, fallback: int) -> int:
     return fallback
 
 
-def page_element(root: ET.Element, xml_path: Path) -> ET.Element:
-    for element in root.iter():
-        if local_name(element.tag) == "Page":
-            return element
-    raise ValueError(f"No Page element found in {xml_path}")
-
-
 def textline_text(line: ET.Element) -> str:
     text_equiv = find_child(line, "TextEquiv")
     unicode_elem = find_child(text_equiv, "Unicode") if text_equiv is not None else None

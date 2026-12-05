@@ -1,107 +1,49 @@
+"""Text-line segmentation: PAGE TextLine polygons from a corrected graph's baselines, and the OCR line
+crops cut from them (``ocr_crops.py``)."""
+
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Mapping
 
-from .strategy_config import (
-    get_benchmark_strategy_name,
-    get_proposed_strategy_name,
-    get_production_strategy_name,
-    get_strategy_role_config,
-    validate_strategy_role_config_payload_roles,
-)
-from .types import TextLineSegmentationRequest, TextLineSegmentationResult, TextLineSegmentationStrategy
-
-if TYPE_CHECKING:
-    from .legacy_axis_bound import DEFAULT_LEGACY_AXIS_BOUND_CONFIG, LegacyAxisBoundStrategy
-    from .local_polygons import DEFAULT_LOCAL_POLYGON_CONFIG, LocalPolygonsStrategy
-    from .local_polygons_hstraight_smooth_unwrap import LocalPolygonsHorizontalStraightSmoothUnwrapStrategy
-    from .local_polygons_stable_unwrap import LocalPolygonsStableUnwrapStrategy
-    from .local_tangent_band import DEFAULT_LOCAL_TANGENT_BAND_CONFIG, LocalTangentBandStrategy
+from .local_polygons_stable_unwrap import LocalPolygonsStableUnwrapStrategy
+from .strategy_config import PRODUCTION_STRATEGY_NAME, get_production_strategy_name
+from .types import TextLineSegmentationRequest, TextLineSegmentationResult
 
 
-def apply_text_line_segmentation_strategy(*args: Any, **kwargs: Any):
-    from .registry import apply_text_line_segmentation_strategy as _apply
-
-    return _apply(*args, **kwargs)
-
-
-def get_text_line_segmentation_strategy(*args: Any, **kwargs: Any):
-    from .registry import get_text_line_segmentation_strategy as _get
-
-    return _get(*args, **kwargs)
-
-
-def list_text_line_segmentation_strategies(*args: Any, **kwargs: Any):
-    from .registry import list_text_line_segmentation_strategies as _list
-
-    return _list(*args, **kwargs)
-
-
-def validate_research_role_strategy(*args: Any, **kwargs: Any):
-    from .registry import validate_research_role_strategy as _validate
-
-    return _validate(*args, **kwargs)
-
-
-def validate_production_role_strategy(*args: Any, **kwargs: Any):
-    from .registry import validate_production_role_strategy as _validate
-
-    return _validate(*args, **kwargs)
-
-
-def __getattr__(name: str):
-    if name in {"DEFAULT_LEGACY_AXIS_BOUND_CONFIG", "LegacyAxisBoundStrategy"}:
-        from .legacy_axis_bound import DEFAULT_LEGACY_AXIS_BOUND_CONFIG, LegacyAxisBoundStrategy
-
-        return {
-            "DEFAULT_LEGACY_AXIS_BOUND_CONFIG": DEFAULT_LEGACY_AXIS_BOUND_CONFIG,
-            "LegacyAxisBoundStrategy": LegacyAxisBoundStrategy,
-        }[name]
-    if name in {"DEFAULT_LOCAL_TANGENT_BAND_CONFIG", "LocalTangentBandStrategy"}:
-        from .local_tangent_band import DEFAULT_LOCAL_TANGENT_BAND_CONFIG, LocalTangentBandStrategy
-
-        return {
-            "DEFAULT_LOCAL_TANGENT_BAND_CONFIG": DEFAULT_LOCAL_TANGENT_BAND_CONFIG,
-            "LocalTangentBandStrategy": LocalTangentBandStrategy,
-        }[name]
-    if name in {"DEFAULT_LOCAL_POLYGON_CONFIG", "LocalPolygonsStrategy"}:
-        from .local_polygons import DEFAULT_LOCAL_POLYGON_CONFIG, LocalPolygonsStrategy
-
-        return {
-            "DEFAULT_LOCAL_POLYGON_CONFIG": DEFAULT_LOCAL_POLYGON_CONFIG,
-            "LocalPolygonsStrategy": LocalPolygonsStrategy,
-        }[name]
-    if name == "LocalPolygonsHorizontalStraightSmoothUnwrapStrategy":
-        from .local_polygons_hstraight_smooth_unwrap import LocalPolygonsHorizontalStraightSmoothUnwrapStrategy
-
-        return LocalPolygonsHorizontalStraightSmoothUnwrapStrategy
-    if name == "LocalPolygonsStableUnwrapStrategy":
-        from .local_polygons_stable_unwrap import LocalPolygonsStableUnwrapStrategy
-
-        return LocalPolygonsStableUnwrapStrategy
-    raise AttributeError(name)
+def apply_text_line_segmentation_strategy(
+    page_image_path: Path,
+    heatmap_path: Path,
+    source_pagexml_path: Path,
+    output_pagexml_path: Path,
+    strategy_name: str,
+    strategy_config: Mapping[str, object] | None = None,
+    metadata_path: Path | None = None,
+) -> TextLineSegmentationResult:
+    """Write ``output_pagexml_path`` (the source PAGE-XML with each TextLine's Coords set to its polygon)
+    and, given ``metadata_path``, the per-line metadata the OCR crops need. ``strategy_name`` must be
+    the production strategy's."""
+    if strategy_name != PRODUCTION_STRATEGY_NAME:
+        raise ValueError(
+            f"Unknown text-line segmentation strategy '{strategy_name}'. Available: {PRODUCTION_STRATEGY_NAME}"
+        )
+    request = TextLineSegmentationRequest(
+        page_image_path=Path(page_image_path),
+        heatmap_path=Path(heatmap_path),
+        source_pagexml_path=Path(source_pagexml_path),
+        output_pagexml_path=Path(output_pagexml_path),
+        strategy_name=strategy_name,
+        strategy_config=dict(strategy_config or {}),
+        metadata_path=Path(metadata_path) if metadata_path is not None else None,
+    )
+    return LocalPolygonsStableUnwrapStrategy().apply(request)
 
 
 __all__ = [
-    "DEFAULT_LEGACY_AXIS_BOUND_CONFIG",
-    "DEFAULT_LOCAL_POLYGON_CONFIG",
-    "DEFAULT_LOCAL_TANGENT_BAND_CONFIG",
-    "LegacyAxisBoundStrategy",
-    "LocalPolygonsStrategy",
-    "LocalPolygonsHorizontalStraightSmoothUnwrapStrategy",
     "LocalPolygonsStableUnwrapStrategy",
-    "LocalTangentBandStrategy",
+    "PRODUCTION_STRATEGY_NAME",
     "TextLineSegmentationRequest",
     "TextLineSegmentationResult",
-    "TextLineSegmentationStrategy",
     "apply_text_line_segmentation_strategy",
-    "get_benchmark_strategy_name",
-    "get_proposed_strategy_name",
     "get_production_strategy_name",
-    "get_strategy_role_config",
-    "get_text_line_segmentation_strategy",
-    "list_text_line_segmentation_strategies",
-    "validate_production_role_strategy",
-    "validate_research_role_strategy",
-    "validate_strategy_role_config_payload_roles",
 ]

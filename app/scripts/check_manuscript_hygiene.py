@@ -32,17 +32,18 @@ from text_recovery import build_text_recovery_state, extract_page_xml_lines  # n
 
 
 def _ocr_charset() -> set[str]:
-    """The local OCR model's character list, read from its source without importing it."""
+    """The local OCR model's character set (recognition/ocr_defaults.py), read from its
+    source without importing it (and torch)."""
     import ast
-    source = (APP_ROOT / "recognition" / "recognize_manuscript_text_v2.py").read_text(encoding="utf-8")
+    source = (APP_ROOT / "recognition" / "ocr_defaults.py").read_text(encoding="utf-8")
     for node in ast.parse(source).body:
-        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "SANSKRIT_CHARACTERS" for t in node.targets):
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "SANSKRIT_OCR_CHARACTER_SET" for t in node.targets):
             return set(ast.literal_eval(node.value))
-    raise RuntimeError("SANSKRIT_CHARACTERS not found")
+    raise RuntimeError("SANSKRIT_OCR_CHARACTER_SET not found")
 
 
 CHARSET = _ocr_charset()
-DOUBLE_DANDA = "॥"  # the convention since 2026-11-14; the OCR learns it as ।। (recognition/text_alphabet.py)
+DOUBLE_DANDA = "॥"  # the ground-truth convention; the OCR learns it as ।। (recognition/text_alphabet.py)
 UNPAIRED_DOUBLE = "।।"
 INVISIBLE = {"​": "ZWSP", "‌": "ZWNJ", "‍": "ZWJ", "﻿": "BOM", " ": "NBSP", "­": "SHY"}
 LATIN = re.compile(r"[A-Za-z]")

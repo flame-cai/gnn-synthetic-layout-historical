@@ -154,14 +154,10 @@ class InferenceMappingTest(unittest.TestCase):
     def test_shared_inference_maps_predictions(self):
         import inspect
 
-        from recognition import ocr_defaults, recognize_manuscript_text_v2_pretrained
+        from recognition import recognize_manuscript_text_v2_pretrained
 
-        for module, function in (
-            (ocr_defaults, ocr_defaults.run_line_image_inference_from_loaded_model),
-            (recognize_manuscript_text_v2_pretrained, recognize_manuscript_text_v2_pretrained.process_page_xml),
-        ):
-            source = inspect.getsource(function)
-            self.assertIn("from_model_alphabet(text) for text in preds_str", source, module.__name__)
+        source = inspect.getsource(recognize_manuscript_text_v2_pretrained.process_page_xml)
+        self.assertIn("from_model_alphabet(text) for text in preds_str", source)
 
 
 class SavePayloadTest(unittest.TestCase):

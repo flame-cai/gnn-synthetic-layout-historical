@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 import time
 import xml.etree.ElementTree as ET
-from dataclasses import replace
 from pathlib import Path
 
 from job_orchestrator import JobOrchestrator, JobPriority, JobType, QueuedJob
@@ -22,12 +20,7 @@ from recognition.active_learning import (
     prepare_page_datasets,
 )
 from recognition.line_segmentation.reading_direction import default_reading_direction_metadata_path
-from recognition.active_learning_recipe import (
-    DEFAULT_OCR_ACTIVE_LEARNING_RECIPE,
-    OcrActiveLearningRecipe,
-    apply_ocr_recipe_revision,
-    normalize_sibling_checkpoint_strategy,
-)
+from recognition.active_learning_recipe import RUNTIME_OCR_RECIPE, OcrActiveLearningRecipe
 from recognition.ctc_lm_decoder import CtcCharLmDecoder
 from telemetry import (
     append_jsonl,
@@ -43,15 +36,6 @@ _RUNTIME_STATE = {
     "base_checkpoint_path": None,
     "orchestrator": None,
 }
-_RUNTIME_SIBLING_CHECKPOINT_STRATEGY_ENV = "OCR_RUNTIME_SIBLING_CHECKPOINT_STRATEGY"
-_DEFAULT_RUNTIME_SIBLING_CHECKPOINT_STRATEGY = "best_norm_ed"
-# The GUI fine-tunes and recognises with this OCR recipe revision (OCR_RECIPE_REVISIONS) of
-# the base recipe: the newest recipe the recipe iterations accepted and the paper reran
-# (experiments/ocr_recipe_iterations/README.md). "current_recipe" is the base itself.
-_RUNTIME_OCR_RECIPE_REVISION_ENV = "OCR_RUNTIME_RECIPE_REVISION"
-_DEFAULT_RUNTIME_OCR_RECIPE_REVISION = "improved_recipe_6"
-_RUNTIME_COMPACT_ARTIFACTS_ENV = "OCR_RUNTIME_COMPACT_CHECKPOINT_ARTIFACTS"
-_RUNTIME_PRUNE_CHECKPOINTS_ENV = "OCR_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS"
 
 
 def configure_runtime(base_checkpoint_path: str | Path, orchestrator: JobOrchestrator | None = None) -> None:
@@ -96,40 +80,9 @@ def build_revision_hash(graph_payload: dict | None, text_payload: dict | None, t
     return hashlib.sha1(serialized.encode("utf-8")).hexdigest()
 
 
-def _recipe_from_payload(job_payload: dict | None = None) -> OcrActiveLearningRecipe:
-    payload = dict(job_payload or {})
-    recipe_payload = payload.get("recipe")
-    if not recipe_payload:
-        return DEFAULT_OCR_ACTIVE_LEARNING_RECIPE
-    return OcrActiveLearningRecipe(**recipe_payload)
-
-
-def _base_runtime_recipe() -> OcrActiveLearningRecipe:
-    """The base every OCR recipe revision applies to: the shared default recipe with the GUI's
-    sibling checkpoint strategy. The experiment harness's `current_recipe`."""
-    configured_strategy = os.getenv(
-        _RUNTIME_SIBLING_CHECKPOINT_STRATEGY_ENV,
-        _DEFAULT_RUNTIME_SIBLING_CHECKPOINT_STRATEGY,
-    )
-    return replace(
-        DEFAULT_OCR_ACTIVE_LEARNING_RECIPE,
-        sibling_checkpoint_strategy=normalize_sibling_checkpoint_strategy(configured_strategy),
-    )
-
-
-def _runtime_recipe() -> OcrActiveLearningRecipe:
-    """The recipe the GUI fine-tunes and recognises with: the configured revision of the base
-    (OCR_RUNTIME_RECIPE_REVISION, default improved_recipe_6). Revisions from improved_recipe_4
-    on set their own sibling checkpoint strategy (iterate_average)."""
-    revision = os.getenv(_RUNTIME_OCR_RECIPE_REVISION_ENV) or _DEFAULT_RUNTIME_OCR_RECIPE_REVISION
-    return apply_ocr_recipe_revision(_base_runtime_recipe(), revision)
-
-
-def _env_flag_enabled(name: str, default: bool = True) -> bool:
-    raw_value = os.getenv(name)
-    if raw_value is None:
-        return bool(default)
-    return str(raw_value).strip().lower() not in {"0", "false", "no", "off"}
+def _recipe_from_payload(job_payload: dict) -> OcrActiveLearningRecipe:
+    """The recipe a queued job trains with; the jobs handle_post_save queues carry it."""
+    return OcrActiveLearningRecipe(**job_payload["recipe"])
 
 
 def _is_relative_to(path: Path, root: Path) -> bool:
@@ -226,7 +179,7 @@ def _compact_candidate_artifacts(
     selected_checkpoint_path = Path(selected_checkpoint_path)
     candidate_root = registry.checkpoints_root / candidate_id
     summary = {
-        "enabled": _env_flag_enabled(_RUNTIME_COMPACT_ARTIFACTS_ENV, default=True),
+        "enabled": True,
         "candidate_id": candidate_id,
         "original_checkpoint_path": str(selected_checkpoint_path.resolve()),
         "compacted_checkpoint_path": None,
@@ -236,8 +189,6 @@ def _compact_candidate_artifacts(
         "errors": [],
     }
 
-    if not summary["enabled"]:
-        return str(selected_checkpoint_path.resolve()), summary
     if not selected_checkpoint_path.exists():
         summary["errors"].append(
             {
@@ -337,16 +288,13 @@ def _checkpoint_dir_for_record(registry: ManuscriptOcrRegistry, checkpoint_id: s
 
 def _prune_obsolete_checkpoints(registry: ManuscriptOcrRegistry) -> dict:
     summary = {
-        "enabled": _env_flag_enabled(_RUNTIME_PRUNE_CHECKPOINTS_ENV, default=True),
+        "enabled": True,
         "protected_checkpoint_ids": sorted(_protected_checkpoint_ids(registry)),
         "pruned_checkpoint_ids": [],
         "removed_dirs": [],
         "skipped": [],
         "errors": [],
     }
-    if not summary["enabled"]:
-        return summary
-
     protected = set(summary["protected_checkpoint_ids"])
     for checkpoint_id, record in list((registry.data.get("checkpoints") or {}).items()):
         checkpoint_id = str(checkpoint_id)
@@ -432,11 +380,9 @@ def corrected_text_lines(registry: ManuscriptOcrRegistry) -> list[str]:
 
 
 def recognition_decoder(manuscript_root: str | Path, converter):
-    """The decoder local recognition uses for this manuscript: None (greedy) unless the
-    runtime recipe decodes with a character language model of the corrected text and some
+    """The decoder local recognition uses for this manuscript: beam search with a character
+    language model of the corrected text (the recipe's decoder), or None (greedy) until some
     page has been committed with text."""
-    if _runtime_recipe().decoder != "char_lm_beam":
-        return None
     try:
         registry = load_registry(manuscript_root)
     except FileNotFoundError:  # no OCR active-learning state yet, so no corrected text
@@ -1180,7 +1126,6 @@ def handle_post_save(
 
     entered_active_learning = False
     queued_job_ids = []
-    runtime_recipe = _runtime_recipe()
 
     if bool(supervision_present) and bool(active_learning_enabled) and not revision.is_duplicate:
         if registry.has_consumed_revision(page):
@@ -1194,7 +1139,7 @@ def handle_post_save(
                     manuscript_root=manuscript_root,
                     base_checkpoint_path=_base_checkpoint_path(base_checkpoint_path),
                     approved_revision_refs=approved_refs,
-                    recipe=runtime_recipe,
+                    recipe=RUNTIME_OCR_RECIPE,
                 )
                 queued_job_ids.append(orchestrator_instance.enqueue(rebase_job))
         elif supervision_present and orchestrator_instance is not None:
@@ -1210,7 +1155,7 @@ def handle_post_save(
                 parent_checkpoint_path=str(registry.active_checkpoint()),
                 base_checkpoint_path=_base_checkpoint_path(base_checkpoint_path),
                 history_revision_refs=approved_history_refs,
-                recipe=runtime_recipe,
+                recipe=RUNTIME_OCR_RECIPE,
             )
             queued_job_ids.append(orchestrator_instance.enqueue(fine_tune_job))
             entered_active_learning = True
@@ -1314,7 +1259,6 @@ def _train_candidate_step(job_payload: dict) -> dict:
             oversampling_policy=recipe.oversampling_policy,
             augmentation_policy=recipe.augmentation_policy,
             history_source_pages=history_pages,
-            history_sample_line_count=int(recipe.history_sample_line_count),
             sibling_checkpoint_strategy=recipe.sibling_checkpoint_strategy,
             width_policy=recipe.width_policy,
             lr_scheduler=recipe.lr_scheduler,

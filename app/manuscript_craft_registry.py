@@ -1,9 +1,8 @@
 """Manuscript-local registry for CRAFT (character detector) active learning.
 
 The third lineage, next to OCR (`manuscript_ocr_registry`) and the layout GNN
-(`manuscript_layout_registry`). It exists only for manuscripts uploaded in
-just-in-time detection mode (see `craft_detection.py`); a legacy manuscript
-never gets one.
+(`manuscript_layout_registry`). Just-in-time detection (`craft_detection.py`)
+reads its active checkpoint.
 
     active_learning/craft/registry.json
     active_learning/craft/registry.lock
@@ -13,12 +12,11 @@ never gets one.
     active_learning/craft/training/<candidate_id>/
     active_learning/craft/profiling/
 
-The detection sidecar records the recipe a checkpoint was trained with, how
-JIT detection uses it (anchored detection or not) and the layout geometry of
-its training pages. It lives in the checkpoint's own directory, so promotion
+The detection sidecar records the recipe a checkpoint was trained with, its
+detection settings (no fusion with the base detector) and the layout geometry
+of its training pages. It lives in the checkpoint's own directory, so promotion
 (which only moves registry pointers) keeps it, and pruning removes it together
-with the weights. Checkpoints trained before it existed have none and replace
-the base detector, as before.
+with the weights.
 
 Two rules differ from the other two registries, deliberately:
 
@@ -128,16 +126,6 @@ def write_checkpoint_sidecar(checkpoint_path: str | Path, payload: dict) -> Path
     return path
 
 
-def read_checkpoint_sidecar(checkpoint_path: str | Path) -> dict | None:
-    """A fine-tuned checkpoint's detection sidecar; None if absent or unreadable.
-    Never call it for the pretrained base, which has none."""
-    try:
-        payload = json.loads(checkpoint_sidecar_path(checkpoint_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
 def _initial_payload(manuscript_root: Path) -> dict:
     base_record = {
         "checkpoint_id": BASE_CHECKPOINT_ID,
@@ -162,9 +150,8 @@ def _initial_payload(manuscript_root: Path) -> dict:
 
 
 def training_edit_count(revision: dict) -> int:
-    """Node edits a revision brings to CRAFT training: the edits its targets keep under the runtime
-    recipe (moves resolved; ``effective_edit_count``, recorded since 2026-11-18), else the raw count
-    of added plus deleted nodes for revisions recorded before."""
+    """Node edits a revision brings to CRAFT training: the edits its targets keep under the recipe
+    (``effective_edit_count``), else the raw count of added plus deleted nodes (``node_edit_count``)."""
     value = revision.get("effective_edit_count")
     return int(value if value is not None else (revision.get("node_edit_count") or 0))
 

@@ -1,21 +1,18 @@
 from __future__ import annotations
 
-import argparse
 import logging
 import os
 import sys
 from pathlib import Path
 
-import cv2
 import numpy as np
-import skimage.io as io
 import torch
 import torch.utils.data
 from lxml import etree as ET
 from PIL import Image
 
 try:
-    from .active_learning_recipe import DEFAULT_OCR_ACTIVE_LEARNING_RECIPE
+    from .active_learning_recipe import RUNTIME_OCR_RECIPE
     from .auto_orientation import (
         IDENTITY_TRANSFORM,
         ROTATE_180_TRANSFORM,
@@ -33,7 +30,7 @@ try:
     from .ocr_defaults import build_label_converter, build_ocr_config, create_model, load_state_dict_compat
     from .pagexml_line_dataset import _encode_like_app_jpg, _load_processing_image, load_pagexml_lines
 except ImportError:  # pragma: no cover - script execution fallback
-    from active_learning_recipe import DEFAULT_OCR_ACTIVE_LEARNING_RECIPE
+    from active_learning_recipe import RUNTIME_OCR_RECIPE
     from auto_orientation import (
         IDENTITY_TRANSFORM,
         ROTATE_180_TRANSFORM,
@@ -80,7 +77,7 @@ def get_model_config(saved_model_path):
     # batch_max_pad pads a batch to its widest line.
     return build_ocr_config(
         saved_model_path=saved_model_path,
-        width_policy=DEFAULT_OCR_ACTIVE_LEARNING_RECIPE.width_policy,
+        width_policy=RUNTIME_OCR_RECIPE.width_policy,
         batch_size=1,
     )
 
@@ -98,18 +95,6 @@ def load_ocr_model(config, device):
     model.eval()
     logger.info("Model loaded successfully.")
     return model, converter
-
-
-def parse_coords(coords_str):
-    try:
-        points = []
-        for pair in coords_str.strip().split(" "):
-            x_val, y_val = map(int, pair.split(","))
-            points.append([x_val, y_val])
-        return np.array(points, dtype=np.int32)
-    except Exception as exc:
-        logger.error(f"Error parsing coordinates '{coords_str}': {exc}")
-        return None
 
 
 def _pagexml_namespace_helpers(root):
@@ -289,7 +274,7 @@ def process_page_xml(
             imgH=config.imgH,
             imgW=config.imgW,
             keep_ratio_with_pad=config.PAD,
-            width_policy=getattr(config, "width_policy", "global_2000_pad"),
+            width_policy=getattr(config, "width_policy", "batch_max_pad"),
         )
         data_loader = torch.utils.data.DataLoader(
             dataset,
@@ -390,57 +375,3 @@ def process_page_xml(
         }
     except Exception as exc:
         logger.error(f"Failed to process file {xml_path}: {exc}", exc_info=True)
-
-
-def recognize_manuscript_text(xml_folder, image_folder, model_path="pretrained_model/vadakautuhala.pth"):
-    if not os.path.exists(xml_folder):
-        logger.error(f"XML directory not found: {xml_folder}")
-        return
-    if not os.path.exists(image_folder):
-        logger.error(f"Image directory not found: {image_folder}")
-        return
-    if not os.path.exists(model_path):
-        logger.error(f"Model file not found: {model_path}")
-        return
-
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    logger.info(f"Using device: {device}")
-
-    config = get_model_config(model_path)
-    try:
-        model, converter = load_ocr_model(config, device)
-    except Exception as exc:
-        logger.error(f"Critical error loading model: {exc}")
-        return
-
-    xml_files = sorted(file_name for file_name in os.listdir(xml_folder) if file_name.endswith(".xml"))
-    if not xml_files:
-        logger.warning(f"No XML files found in {xml_folder}")
-        return
-
-    logger.info(f"Found {len(xml_files)} XML files. Starting processing...")
-    logger.info(f"Looking for images in: {image_folder}")
-    image_search_dirs = [image_folder]
-
-    for xml_file in xml_files:
-        process_page_xml(os.path.join(xml_folder, xml_file), image_search_dirs, model, converter, config, device)
-
-    logger.info("Process completed.")
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description="Run OCR on PAGE-XML files using full-page images.")
-    parser.add_argument("--xml_folder", type=str, required=True, help="Path to the folder containing PAGE-XML files.")
-    parser.add_argument("--image_folder", type=str, required=True, help="Path to the folder containing original full-page images.")
-    parser.add_argument(
-        "--model",
-        type=str,
-        default="pretrained_model/vadakautuhala.pth",
-        help="Path to the trained .pth model file.",
-    )
-    args = parser.parse_args(argv)
-    recognize_manuscript_text(args.xml_folder, args.image_folder, args.model)
-
-
-if __name__ == "__main__":
-    main()

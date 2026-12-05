@@ -1,15 +1,17 @@
 """End-to-end verification that layout (GNN) active learning actually learns.
 
 Slow: each test runs real augmentation and real training. Needs the pretrained
-GNN checkpoint and the released ground-truth graphs; skips cleanly without them.
+GNN checkpoint and the corrected pages of `app/input_manuscripts/toy_circular_layout`
+(read only: every test works on a copy under `app/tests/logs/`); skips cleanly
+without them.
 
 Two complementary checks, because either one alone is weak evidence:
 
 * `test_normal_finetuning_improves_held_out_layout` is the realistic case. It
-  trains on the three pages of the released `circular_layout` fold_1 and
-  measures text-line F1 on that fold's six held-out pages. Held-out pages are
-  scored on their ground-truth node set, so predicted and ground-truth edges are
-  directly comparable and the number measures the GNN's actual job.
+  trains on three corrected pages of `toy_circular_layout` and measures text-line
+  F1 on its two other corrected pages. Held-out pages are scored on their
+  corrected node set, so predicted and ground-truth edges are directly
+  comparable and the number measures the GNN's actual job.
 
 * `test_extreme_all_edges_deleted_suppresses_edges_on_later_pages` is the
   falsifiable case. One page is corrected under a deliberately absurd
@@ -43,7 +45,7 @@ for path in (str(APP_ROOT), str(REPO_ROOT), str(REPO_ROOT / "src")):
         sys.path.insert(0, path)
 
 from job_orchestrator import JobType
-from manuscript_layout_registry import GRAPH_FORMAT_SUFFIXES, load_registry
+from manuscript_layout_registry import GRAPH_FORMAT_SUFFIXES, OPTIONAL_GRAPH_FORMAT_SUFFIXES, load_registry
 import layout_active_learning_runtime as runtime
 
 from gnn_training.gnn_finetuning import _process_graph_or_fail, load_gnn_finetuning_recipe
@@ -53,25 +55,18 @@ from torch_geometric.loader import DataLoader
 
 BASE_GNN_CHECKPOINT = APP_ROOT / "pretrained_gnn" / "v2.pt"
 LAYOUT_RECIPE = APP_ROOT / "pretrained_gnn" / "gnn_active_learning.yaml"
-RELEASE_ROOT = REPO_ROOT / "dataset_release"
-RELEASE_MANUSCRIPT = "circular_layout"
-
-
-def _release_graph_dir() -> Path:
-    return RELEASE_ROOT / "manuscripts" / RELEASE_MANUSCRIPT / "labels" / "graph"
-
-
-def _release_fold(fold_id: str = "fold_1") -> tuple[list[str], list[str]]:
-    payload = json.loads((RELEASE_ROOT / "folds" / f"{RELEASE_MANUSCRIPT}.json").read_text())
-    for fold in payload["folds"]:
-        if fold["fold_id"] == fold_id:
-            return list(fold["train_page_ids"]), list(fold["test_page_ids"])
-    raise KeyError(fold_id)
+# The corrected graphs (Layout Mode commits, with drawn node boxes) of a toy
+# manuscript. Never written: setUpClass copies them into a scratch folder.
+TOY_GRAPH_DIR = APP_ROOT / "input_manuscripts" / "toy_circular_layout" / "layout_analysis_output" / "gnn-format"
+TRAIN_PAGE_IDS = ["11", "14", "28"]
+TEST_PAGE_IDS = ["35", "56"]
+# Scratch space on the data disk (checkpoints are ~51 MB each); git-ignored.
+SCRATCH_ROOT = TESTS_ROOT / "logs"
 
 
 def _copy_page_graph(source_dir: Path, target_dir: Path, page_id: str) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
-    for suffix in GRAPH_FORMAT_SUFFIXES:
+    for suffix in (*GRAPH_FORMAT_SUFFIXES, *OPTIONAL_GRAPH_FORMAT_SUFFIXES):
         source = source_dir / f"{page_id}{suffix}"
         if source.is_file():
             shutil.copy2(source, target_dir / source.name)
@@ -115,13 +110,28 @@ class LayoutActiveLearningEndToEndTests(unittest.TestCase):
     def setUpClass(cls):
         if not BASE_GNN_CHECKPOINT.is_file():
             raise unittest.SkipTest(f"Pretrained GNN checkpoint is missing: {BASE_GNN_CHECKPOINT}")
-        if not _release_graph_dir().is_dir():
-            raise unittest.SkipTest(f"Released ground-truth graphs are missing: {_release_graph_dir()}")
+        missing = [
+            f"{page_id}{suffix}"
+            for page_id in TRAIN_PAGE_IDS + TEST_PAGE_IDS
+            for suffix in GRAPH_FORMAT_SUFFIXES
+            if not (TOY_GRAPH_DIR / f"{page_id}{suffix}").is_file()
+        ]
+        if missing:
+            raise unittest.SkipTest(f"Corrected toy graphs are missing in {TOY_GRAPH_DIR}: {missing[:6]}")
         cls.recipe = load_gnn_finetuning_recipe(LAYOUT_RECIPE)
-        cls.train_pages, cls.test_pages = _release_fold("fold_1")
+        cls.train_pages, cls.test_pages = list(TRAIN_PAGE_IDS), list(TEST_PAGE_IDS)
+        SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
+        cls._source_tmp = tempfile.TemporaryDirectory(prefix="layout_e2e_source_", dir=SCRATCH_ROOT)
+        cls.source_graph_dir = Path(cls._source_tmp.name)
+        for page_id in cls.train_pages + cls.test_pages:
+            _copy_page_graph(TOY_GRAPH_DIR, cls.source_graph_dir, page_id)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._source_tmp.cleanup()
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(prefix="layout_e2e_", dir=SCRATCH_ROOT)
         self.root = Path(self._tmp.name)
         self.manuscript_root = self.root / "manuscript"
         self.live_graph_dir = self.manuscript_root / "layout_analysis_output" / "gnn-format"
@@ -141,7 +151,7 @@ class LayoutActiveLearningEndToEndTests(unittest.TestCase):
 
     def _correct_page(self, page_id: str, orchestrator, *, isolate_nodes: bool = False):
         """Simulate one Layout Mode commit save of an already-corrected page."""
-        _copy_page_graph(_release_graph_dir(), self.live_graph_dir, page_id)
+        _copy_page_graph(self.source_graph_dir, self.live_graph_dir, page_id)
         if isolate_nodes:
             _isolate_every_node(self.live_graph_dir, page_id)
         nodes = np.loadtxt(self.live_graph_dir / f"{page_id}_inputs_unnormalized.txt").reshape(-1, 3)
@@ -154,7 +164,7 @@ class LayoutActiveLearningEndToEndTests(unittest.TestCase):
             "edges": edges,
         }
         return runtime.handle_post_layout_save(
-            manuscript="release",
+            manuscript="toy_circular_layout",
             page=page_id,
             save_intent="commit",
             save_scope="layout",
@@ -173,7 +183,7 @@ class LayoutActiveLearningEndToEndTests(unittest.TestCase):
         and the comparison would be meaningless.
         """
         graphs = [
-            _process_graph_or_fail(page_id, _release_graph_dir(), self.recipe.preprocessing_config)
+            _process_graph_or_fail(page_id, self.source_graph_dir, self.recipe.preprocessing_config)
             for page_id in page_ids
         ]
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -222,7 +232,7 @@ class LayoutActiveLearningEndToEndTests(unittest.TestCase):
             f"{before['f1_score_macro']:.4f} -> {after['f1_score_macro']:.4f}"
         )
 
-        # Three corrected pages of a hard circular manuscript should move
+        # Three corrected pages of a circular-layout manuscript should move
         # held-out layout quality up, not merely leave it unchanged.
         self.assertGreater(after["textline_f1_score"], before["textline_f1_score"])
         self.assertGreaterEqual(after["f1_score_macro"], before["f1_score_macro"] - 0.01)
@@ -292,7 +302,7 @@ class LayoutActiveLearningEndToEndTests(unittest.TestCase):
         from gnn_inference import run_gnn_prediction_for_page
 
         page_id = self.train_pages[0]
-        _copy_page_graph(_release_graph_dir(), self.live_graph_dir, page_id)
+        _copy_page_graph(self.source_graph_dir, self.live_graph_dir, page_id)
         graph_dir = self.live_graph_dir
         saved_edges_before = (graph_dir / f"{page_id}_edges.txt").read_text(encoding="utf-8")
         config_path = APP_ROOT / "pretrained_gnn" / "gnn_preprocessing_v2.yaml"
@@ -339,10 +349,10 @@ class LayoutActiveLearningEndToEndTests(unittest.TestCase):
     def test_pooled_backfill_trains_one_checkpoint_from_every_corrected_page(self):
         orchestrator = _DirectOrchestrator()
         for page_id in self.train_pages:
-            _copy_page_graph(_release_graph_dir(), self.live_graph_dir, page_id)
+            _copy_page_graph(self.source_graph_dir, self.live_graph_dir, page_id)
 
         result = runtime.queue_layout_backfill(
-            manuscript="release",
+            manuscript="toy_circular_layout",
             manuscript_root=self.manuscript_root,
             base_checkpoint_path=BASE_GNN_CHECKPOINT,
             orchestrator=orchestrator,

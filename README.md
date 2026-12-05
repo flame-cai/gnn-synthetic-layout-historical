@@ -16,11 +16,11 @@ Once digitized, the manuscripts can be exported in the standard [PAGE-XML](https
 ## Active Learning
 Corrections made by the human in step 1 (layout corrections) and step 2 (unicode corrections) can be used to iteratively fine-tune all three models and adapt them to the target manuscript, each with its own opt-in in the GUI:
 
-- the CRAFT character detector, from added and deleted nodes (step 1; manuscripts uploaded with just-in-time character detection);
+- the CRAFT character detector, from the character boxes drawn and the nodes deleted in step 1;
 - the Graph Neural Network, from corrected graphs (step 1);
 - the CNN-BiLSTM-CTC recognizer, from corrected text (step 2).
 
-New uploads detect characters just in time, page by page, with the manuscript's newest CRAFT checkpoint. See [`PRODUCTION.md`](./PRODUCTION.md) for the runtime contract.
+Characters are detected just in time, page by page, when a page is first opened or prefetched, with the manuscript's active CRAFT checkpoint. See [`PRODUCTION.md`](./PRODUCTION.md) for the runtime contract.
 
 
 
@@ -236,13 +236,16 @@ Access the UI at `http://localhost:5173`.
 #### Current OCR Active Learning Runtime
 The app includes a manuscript-local OCR active-learning runtime for the local EasyOCR checkpoint family. Commit saves can record page revisions and queue OCR fine-tune/rebase work; draft autosaves do not create OCR lineage. Runtime checkpoints, telemetry, and profiling live under `app/input_manuscripts/<manuscript>/active_learning/recognition/`. Gemini can still be used for prediction, but it is not the active-learning checkpoint lineage.
 
-The layout GNN is fine-tuned the same way, from Layout Mode commit saves instead of Read Mode ones, so the text-line predictions on later pages need less correction too; it is a separate opt-in (the "Layout" switch under "Learn from corrections"), keeps its state under `active_learning/layout/`, and never re-predicts a page you have already corrected. CRAFT is fine-tuned the same way for manuscripts uploaded with just-in-time character detection, from Layout Mode saves that add or delete nodes; it keeps its state under `active_learning/craft/`. See [PRODUCTION.md](./PRODUCTION.md) for the full contract.
+The layout GNN is fine-tuned the same way, from Layout Mode commit saves instead of Read Mode ones, so the text-line predictions on later pages need less correction too; it is a separate opt-in (the "Layout" switch under "Learn from corrections"), keeps its state under `active_learning/layout/`, and never re-predicts a page you have already corrected. CRAFT is fine-tuned the same way (the "Characters" switch), from Layout Mode saves that add nodes (by dragging a box around a character) or delete them; it keeps its state under `active_learning/craft/`. See [PRODUCTION.md](./PRODUCTION.md) for the full contract.
 
 
 #### Text-Line Strategy
-The text-line strategy turns a page's corrected graph into PAGE `TextLine` polygons and into the line images the OCR reads. The production strategy is pinned in `app/recognition/line_segmentation/strategy_config.py` (`local_polygons_stable_unwrap_v3`; over a character with a box drawn in Layout Mode, the line polygon follows the box). A candidate strategy is evaluated on the method-agnostic benchmark like any other pipeline change, and adopted with `scripts/adopt_text_line_strategy_for_app.py`.
+The text-line strategy turns a page's corrected graph into PAGE `TextLine` polygons and into the line images the OCR reads. The app runs one strategy, `local_polygons_stable_unwrap_v3` (`app/recognition/line_segmentation/strategy_config.py`, with its runtime config in `runtime_config.py`); over a character with a box drawn in Layout Mode, the line polygon follows the box.
 
-Production saves generate PAGE `TextLine/Coords` through the production strategy; local OCR, line-image export, and active-learning training use strategy-aware crops when valid metadata exists and otherwise fall back to the masked PAGE `Coords` crop. In Layout Mode, hold `q` to add optional reading-direction annotations for ambiguous line orientation.
+Layout saves generate PAGE `TextLine/Coords` through the strategy; local OCR, line-image export, and active-learning training use strategy-aware crops when valid metadata exists and otherwise fall back to the masked PAGE `Coords` crop. In Layout Mode, hold `q` to add optional reading-direction annotations for ambiguous line orientation.
+
+#### The App As A Benchmark Method
+The app is one *method* of the method-agnostic benchmark `manuscript_benchmark`, and it is one fixed configuration: the text-line strategy `local_polygons_stable_unwrap_v3`, the CRAFT fine-tuning recipe `craft_recipe_4` (`src/craft_finetuning/recipes.py`), the OCR fine-tuning recipe `improved_recipe_6` (`app/recognition/active_learning_recipe.py`), and the GNN fine-tuning settings in `app/pretrained_gnn/gnn_active_learning.yaml`. These names identify the configuration in saved state and in benchmark results. A different recipe or strategy is a different candidate method: it lives on its own branch and is compared with the app on the benchmark, as [`benchmark_adapter/README.md`](./benchmark_adapter/README.md) describes.
 
 ##  💻 **Graph Neural Network based Text-Line Segmentation Core ```src/```**
 Perform text-line segmentation in fully automatic GNN inference on sample manuscripts, to obtain text-line segmented images in PAGE-XML format, GNN format, and as individual line images. 

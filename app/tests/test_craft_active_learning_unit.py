@@ -10,6 +10,7 @@ keys, failure path), routing and deferral. No GPU. Run from app/:
 from __future__ import annotations
 
 import hashlib
+import json
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -32,7 +33,8 @@ from craft_detection import ensure_page_detected, freeze_page_detection, read_pr
 from job_orchestrator import JobOrchestrator, JobPriority, JobType, QueuedJob
 from layout_active_learning_runtime import defer_layout_training_for_interactive_work
 from manuscript_craft_registry import BASE_CHECKPOINT_PATH, read_registry, update_registry
-from tests.craft_test_support import env_without
+from craft_finetuning import recipes
+from craft_finetuning.geometry import layout_geometry
 
 
 class _StubOrchestrator:
@@ -65,9 +67,6 @@ class _Base(unittest.TestCase):
         self.detector_patch = PatchedDetector()
         self.detector = self.detector_patch.__enter__()
         self.addCleanup(self.detector_patch.__exit__, None, None, None)
-        self.env = mock.patch.dict("os.environ", {"CRAFT_RUNTIME_TRAINING_START_DELAY_SECONDS": "25"})
-        self.env.start()
-        self.addCleanup(self.env.stop)
         # Never fall back to an app-wide orchestrator another test configured:
         # a job queued there would really train.
         state = mock.patch.dict(runtime._RUNTIME_STATE, {"orchestrator": None})
@@ -75,7 +74,7 @@ class _Base(unittest.TestCase):
         self.addCleanup(state.stop)
 
     def corrected_page(self, page, *, delete_raw=(0,), add_nodes=((60.0, 60.0),), client_id="live", boxes=None):
-        """Open, correct and freeze a page as a Layout Mode save would."""
+        """Open, correct and freeze a page as a Layout Mode save would (added nodes get drawn boxes)."""
         detection_id = ensure_page_detected(self.root, page, reason="open").detection_id
         freeze_page_detection(self.root, page, detection_id if client_id == "live" else client_id)
         return write_corrected_graph(self.root, page, delete_raw=delete_raw, add_nodes=add_nodes, boxes=boxes)
@@ -158,13 +157,13 @@ class CraftSaveHookTests(_Base):
         self.assertEqual(orchestrator.jobs, [])
         self.assertEqual(len(read_registry(self.root).page_revisions("p1")), 1)
 
-    def test_a_move_alone_is_recorded_but_queues_no_training(self):
+    def test_an_added_node_without_a_box_is_recorded_but_queues_no_training(self):
         orchestrator = _StubOrchestrator()
         self.enable(orchestrator)
-        # delete the raw node at (40, 40) and click 3 px away: the runtime recipe sees one move
-        nodes = self.corrected_page("p1", delete_raw=(0,), add_nodes=((43.0, 40.0),))
+        # an added node without a drawn box is no training signal
+        nodes = self.corrected_page("p1", delete_raw=(), add_nodes=((60.0, 60.0),), boxes={})
         result = self.save("p1", nodes, orchestrator)
-        self.assertEqual(result["revision"]["node_edit_count"], 2)
+        self.assertEqual(result["revision"]["node_edit_count"], 1)
         self.assertEqual(result["revision"]["effective_edit_count"], 0)
         self.assertEqual(result["reason"], "no_node_edits")
         self.assertEqual(orchestrator.jobs, [])
@@ -173,9 +172,8 @@ class CraftSaveHookTests(_Base):
     def test_a_box_drawn_on_missed_ink_next_to_a_deleted_node_trains(self):
         orchestrator = _StubOrchestrator()
         self.enable(orchestrator)
-        # the same pair, but the user boxes ink 7 px below, where the base score is 0. The runtime
-        # recipe (craft_recipe_4, 2026-11-19) treats the box as a gold label and the re-boxed deleted
-        # node as contributing nothing: one edit, and training is queued.
+        # delete the raw node at (40, 40) and box ink 7 px below: the box is a gold label and the
+        # re-boxed deleted node contributes nothing: one edit, and training is queued.
         nodes = self.corrected_page("p1", delete_raw=(0,), add_nodes=((40.0, 47.0),),
                                     boxes={"3": [36.0, 43.0, 44.0, 51.0]})
         result = self.save("p1", nodes, orchestrator)
@@ -253,9 +251,7 @@ class CraftTrainingJobTests(_Base):
         self.calls = []
         patches = [
             mock.patch.object(runtime, "_finetune", side_effect=self._fake_finetune),
-            mock.patch.object(runtime, "_recipe_config", side_effect=lambda name: {"recipe": name}),
             mock.patch.object(runtime, "_training_device", return_value="cpu"),
-            mock.patch.object(runtime, "runtime_recipe_name", return_value="craft_recipe_1"),
         ]
         for patch in patches:
             patch.start()
@@ -290,7 +286,7 @@ class CraftTrainingJobTests(_Base):
         call = self.calls[0]
         self.assertIsNone(call["init_checkpoint"])  # base: load_craft(None)
         self.assertIsNone(call["teacher_checkpoint"])
-        self.assertEqual(call["cfg"], {"recipe": "craft_recipe_1"})
+        self.assertEqual(call["cfg"], recipes.recipe_config())
         self.assertIsNone(call["log"])
         self.assertEqual([page.manuscript for page in call["pages"]], [self.root.name])
         self.assertEqual(set(call["detection_maps"]), {f"{self.root.name}/p1"})
@@ -305,6 +301,19 @@ class CraftTrainingJobTests(_Base):
         checkpoint = self.root / "active_learning" / "craft" / "checkpoints" / "cand1" / "model.pth"
         self.assertTrue(checkpoint.is_file())
         self.assertEqual(set(torch.load(checkpoint, weights_only=True)), {"weight"})
+        # The detection sidecar and the training report sit next to the checkpoint.
+        sidecar_path = checkpoint.parent / "detection.json"
+        sidecar = json.loads(sidecar_path.read_text())
+        self.assertEqual(sidecar["schema_version"], 1)
+        self.assertEqual((sidecar["checkpoint_id"], sidecar["parent_checkpoint_id"]), ("cand1", "base"))
+        self.assertEqual(sidecar["recipe"], "craft_recipe_4")
+        self.assertEqual(sidecar["fusion"], recipes.SIDECAR_FUSION)
+        self.assertEqual(sidecar["geometry"], layout_geometry(call["pages"]))
+        self.assertEqual(sidecar["geometry_pages"], ["p1"])
+        record = registry.checkpoint_record("cand1")
+        self.assertEqual((record["recipe"], record["detection_sidecar_path"]), ("craft_recipe_4", str(sidecar_path)))
+        report = json.loads(Path(record["report_path"]).read_text())
+        self.assertEqual((report["recipe"], report["report"]), ("craft_recipe_4", {"steps": 1}))
         self.assertEqual(registry.latest_revision("p1")["consumed_into_checkpoint_id"], "cand1")
         self.assertIsNone(registry.latest_revision("p2")["consumed_into_checkpoint_id"])
         self.assertEqual(craft_detection.resolve_active_checkpoint(self.root), ("cand1", checkpoint.resolve()))
@@ -328,9 +337,11 @@ class CraftTrainingJobTests(_Base):
         checkpoints = self.root / "active_learning" / "craft" / "checkpoints"
         for candidate_id in ("cand1", "cand2", "cand3"):
             runtime.run_craft_finetune_job(self._payload(candidate_id))
-        self.assertFalse((checkpoints / "cand1").exists())
-        self.assertTrue((checkpoints / "cand2" / "model.pth").is_file())
-        self.assertTrue((checkpoints / "cand3" / "model.pth").is_file())
+        self.assertFalse((checkpoints / "cand1").exists())  # weights and sidecar
+        for kept in ("cand2", "cand3"):
+            self.assertTrue((checkpoints / kept / "model.pth").is_file())
+            self.assertEqual(json.loads((checkpoints / kept / "detection.json").read_text())["checkpoint_id"], kept)
+        self.assertEqual(json.loads((checkpoints / "cand3" / "detection.json").read_text())["parent_checkpoint_id"], "cand2")
         registry = read_registry(self.root)
         self.assertEqual(registry.checkpoint_record("cand1")["status"], "pruned")
         self.assertEqual(registry.active_checkpoint_id(), "cand3")
@@ -378,14 +389,15 @@ class CraftTrainingJobTests(_Base):
     def test_training_page_cap_keeps_the_most_recent_pages(self):
         for page in ("p1", "p2", "p3"):
             self.save(page, self.corrected_page(page))
-        with mock.patch.dict("os.environ", {"CRAFT_RUNTIME_MAX_TRAINING_PAGES": "2"}):
+        self.assertEqual(self._payload("cand1")["max_pages"], runtime.MAX_TRAINING_PAGES)
+        with mock.patch.object(runtime, "MAX_TRAINING_PAGES", 2):
             payload = self._payload("cand1")
         runtime.run_craft_finetune_job(payload)
         self.assertEqual(sorted(page.page_id for page in self.calls[0]["pages"]), ["p2", "p3"])
 
 
 class CraftReviewFixTests(_Base):
-    """Review fixes (2026-11-11): toggle-off, snapshot pruning, status labels, recipe."""
+    """Toggle-off, snapshot pruning and status labels."""
 
     def _real_orchestrator(self):
         orchestrator = JobOrchestrator()  # workers never started: jobs stay queued
@@ -421,8 +433,8 @@ class CraftReviewFixTests(_Base):
         payload = dict(runtime._build_job(self.root.name, self.root, {"page_id": "p1", "revision_number": 1}).payload)
         payload["candidate_id"] = "cand_off"
         with mock.patch.object(runtime, "_finetune", side_effect=fake_finetune), mock.patch.object(
-            runtime, "_recipe_config", side_effect=lambda name: {"recipe": name}
-        ), mock.patch.object(runtime, "_training_device", return_value="cpu"):
+            runtime, "_training_device", return_value="cpu"
+        ):
             return runtime.run_craft_finetune_job(payload), calls
 
     def test_job_does_nothing_when_learning_is_off_when_it_starts(self):
@@ -523,17 +535,6 @@ class CraftReviewFixTests(_Base):
         self._status_event("started", "job-b", "running")
         after_b = self._status_event("completed", "job-b", "completed", result={"promoted": True, "page_ids": ["p1", "p2"]})
         self.assertEqual((after_b["code"], after_b["label"]), ("idle", "Character detector improved from 2 pages"))
-
-    # ---- recipe ---------------------------------------------------------------
-
-    def test_runtime_recipe_is_the_accepted_runtime_recipe_unless_overridden(self):
-        from craft_finetuning import recipes
-
-        with mock.patch.dict("os.environ", env_without("CRAFT_RUNTIME_RECIPE_REVISION"), clear=True):
-            self.assertEqual(runtime.runtime_recipe_name(), recipes.RUNTIME_CRAFT_RECIPE)
-        with mock.patch.dict("os.environ", {"CRAFT_RUNTIME_RECIPE_REVISION": "an_explicit_override"}):
-            self.assertEqual(runtime.runtime_recipe_name(), "an_explicit_override")
-        self.assertIn(runtime.runtime_recipe_name(), recipes.CRAFT_RECIPE_REVISIONS)
 
 
 class CraftRoutingAndEventTests(_Base):

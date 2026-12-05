@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 import sys
 import tempfile
@@ -104,23 +103,6 @@ def make_jit_manuscript(parent: Path, name: str = "jit_ms", pages=("p1", "p2", "
     return root
 
 
-def make_legacy_manuscript(parent: Path, name: str = "legacy_ms", pages=("p1", "p2")) -> Path:
-    root = parent / name
-    for page in pages:
-        write_image(root / "images_resized" / f"{page}.jpg")
-        (root / "heatmaps").mkdir(parents=True, exist_ok=True)
-        (root / "heatmaps" / f"{page}.jpg").write_bytes(b"legacy heatmap")
-        data = root / "gnn-dataset"
-        data.mkdir(parents=True, exist_ok=True)
-        (data / f"{page}_inputs_normalized.txt").write_text("0.100000 0.100000 0.000000\n")
-        (data / f"{page}_inputs_unnormalized.txt").write_text("16.000000 16.000000 0.000000\n")
-        (data / f"{page}_dims.txt").write_text("320.0 240.0")
-    (root / "processing_settings.json").write_text(
-        json.dumps({"target_longest_side": 3500, "min_distance": 20}), encoding="utf-8"
-    )
-    return root
-
-
 def promote_fake_checkpoint(root: Path, checkpoint_id: str) -> Path:
     path = craft_runtime_root(root) / "checkpoints" / checkpoint_id / "model.pth"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -134,12 +116,16 @@ def promote_fake_checkpoint(root: Path, checkpoint_id: str) -> Path:
 def write_corrected_graph(root: Path, page: str, *, delete_raw=(), add_nodes=(), boxes=None) -> list[dict]:
     """Write gnn-format files as a layout save would, from the live raw nodes.
 
-    Returns the GUI graph nodes (image px) that were saved.
+    ``boxes`` maps corrected-node indices to drawn boxes (heatmap px). By default
+    every added node gets an 8 px box centred on it, as Layout Mode adds nodes;
+    ``boxes={}`` saves no boxes. Returns the GUI graph nodes (image px) that were saved.
     """
     raw = np.loadtxt(root / "gnn-dataset" / f"{page}_inputs_unnormalized.txt", ndmin=2)
     dims = np.loadtxt(root / "gnn-dataset" / f"{page}_dims.txt")
     longest = float(max(dims))
     kept = [row[:2] for index, row in enumerate(raw) if index not in set(delete_raw)]
+    if boxes is None:
+        boxes = {str(len(kept) + i): [x - 4.0, y - 4.0, x + 4.0, y + 4.0] for i, (x, y) in enumerate(add_nodes)}
     heatmap_xy = [list(map(float, xy)) for xy in kept] + [list(map(float, xy)) for xy in add_nodes]
     gnn_format = root / "layout_analysis_output" / "gnn-format"
     gnn_format.mkdir(parents=True, exist_ok=True)
@@ -177,6 +163,3 @@ class PatchedDetector:
         craft_detection._detect_fn, craft_detection._preferred_device = self._saved
         return False
 
-
-def env_without(*names):
-    return {key: value for key, value in os.environ.items() if key not in names}

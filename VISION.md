@@ -51,9 +51,9 @@ The loop is:
 2. An LLM-assisted agent proposes and implements a candidate change.
 3. The candidate runs on the benchmark from its own copy of the code, next to the current production app.
 4. The decision rests on TextEdit and Page CER against the ground-truth transcriptions (with the benchmark's folds and paired bootstrap intervals), not on proxies such as line counts or node sets.
-5. A candidate that wins is adopted into production explicitly, in reviewed code or config (for text-line strategies, with `scripts/adopt_text_line_strategy_for_app.py`).
+5. A candidate that wins replaces the production configuration explicitly, in reviewed code. The app stays one fixed configuration; alternatives live on their own branches, not as switchable options in production code.
 
-This loop has already improved the text-line unwrapping algorithm and the OCR fine-tuning hyperparameters (the research behind the ECCV 2026 workshop paper, preserved in the git tag `eccv2026-paper`). The same discipline should extend to other stages:
+The same discipline applies to every stage of the pipeline, for example:
 
 - character detection (CRAFT) fine-tuning
 - GNN text-line segmentation and its pre-training

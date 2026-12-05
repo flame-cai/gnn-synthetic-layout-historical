@@ -6,9 +6,7 @@ language model's only data, so it costs nothing before the first correction (gre
 decoding is used then) and learns the manuscript's spelling as pages are corrected.
 Duplicate classes of the character set are merged. The space is an ordinary symbol, so the
 language model learns whether and where the corrected text divides words; the result's
-spaces are normalized as greedy decoding's are (runs collapsed, ends trimmed). Until
-2026-11-13 the space was folded into the blank and every space dropped. From
-experiments/ocr_recipe_iterations iteration 5.
+spaces are normalized as greedy decoding's are (runs collapsed, ends trimmed).
 """
 from __future__ import annotations
 

@@ -46,28 +46,30 @@ def create_heuristic_graph(points: np.ndarray, page_dims: dict, config: InputGra
     
     kdtree = KDTree(normalized_points[:, :2])
     heuristic_directed_edges = []
+    # The k for the query must be less than or equal to n_points.
+    # We query for min(config_k, potential_neighbors) + 1 (for the point itself),
+    # for every point in one call (the same neighbours as one query per point).
+    k_for_query = min(params.k, n_points - 1)
+    _, all_neighbor_indices = kdtree.query(normalized_points[:, :2], k=k_for_query + 1)
     
     for i in range(n_points):
         num_potential_neighbors = n_points - 1
         # We need at least 2 neighbors to form a pair.
         if num_potential_neighbors < 2:
             continue
-        # The k for the query must be less than or equal to n_points.
-        # We query for min(config_k, potential_neighbors) + 1 (for the point itself)
-        k_for_query = min(params.k, num_potential_neighbors)
-        _, neighbor_indices = kdtree.query(normalized_points[i, :2].reshape(1, -1), k=k_for_query + 1)
-        
-        # # Query k+1 to exclude the point itself
-        # _, neighbor_indices = kdtree.query(normalized_points[i, :2].reshape(1, -1), k=params.k + 1)
-        neighbor_indices = neighbor_indices[0][1:]
+        # Exclude the point itself
+        neighbor_indices = all_neighbor_indices[i][1:]
+        # Each neighbour's offset and norm, computed once per neighbour rather than once per pair.
+        neighbor_vectors = [normalized_points[n_idx, :2] - normalized_points[i, :2] for n_idx in neighbor_indices]
+        neighbor_norms = [np.linalg.norm(vec) for vec in neighbor_vectors]
         
         best_pair, min_dist_sum = None, float('inf')
         
         # Find two neighbors that are most collinear and opposite to the current point
-        for n1_idx, n2_idx in combinations(neighbor_indices, 2):
-            vec1 = normalized_points[n1_idx, :2] - normalized_points[i, :2]
-            vec2 = normalized_points[n2_idx, :2] - normalized_points[i, :2]
-            norm1, norm2 = np.linalg.norm(vec1), np.linalg.norm(vec2)
+        for pos1, pos2 in combinations(range(len(neighbor_indices)), 2):
+            n1_idx, n2_idx = neighbor_indices[pos1], neighbor_indices[pos2]
+            vec1, vec2 = neighbor_vectors[pos1], neighbor_vectors[pos2]
+            norm1, norm2 = neighbor_norms[pos1], neighbor_norms[pos2]
             
             if norm1 == 0 or norm2 == 0: continue
             
@@ -154,15 +156,17 @@ def add_angular_knn_edges(points: np.ndarray, existing_edges: set, params: Angul
     # 1. Build a spatial index (KDTree) for all points. This is the crucial
     #    first step for achieving high performance.
     kdtree = KDTree(points[:, :2])
+    # 3. Fast Pre-selection: Query the KDTree for a set of candidate neighbors.
+    #    This is vastly more efficient than checking all N-1 other points.
+    #    We query for k+1 because the point itself is always the first neighbor.
+    #    One call for every point (the same candidates as one query per point).
+    _, all_candidate_indices = kdtree.query(points[:, :2], k=k_for_query + 1)
     
     new_edges = set()
 
     # 2. Iterate through each point to find its angular neighbors.
     for i in range(n_points):
-        # 3. Fast Pre-selection: Query the KDTree for a set of candidate neighbors.
-        #    This is vastly more efficient than checking all N-1 other points.
-        #    We query for k+1 because the point itself is always the first neighbor.
-        _, candidate_indices = kdtree.query(points[i, :2], k=k_for_query + 1)
+        candidate_indices = all_candidate_indices[i]
         
         # Exclude the point itself (which is always at index 0)
         candidate_indices = candidate_indices[1:]
@@ -192,13 +196,17 @@ def add_angular_knn_edges(points: np.ndarray, existing_edges: set, params: Angul
         best_neighbor_in_sector = np.full(num_sectors, -1, dtype=int)
         
         # This loop is fast as it only iterates over the small set of 'k candidates'.
-        for j in range(len(candidate_indices)):
-            sector_idx = sector_indices[j]
-            dist = distances[j]
+        # (It reads Python lists of the same values: indexing numpy scalars one by one is slow.)
+        sector_list, distance_list, candidate_list = sector_indices.tolist(), distances.tolist(), candidate_indices.tolist()
+        min_dists_list = min_dists_in_sector.tolist()
+        for j in range(len(candidate_list)):
+            sector_idx = sector_list[j]
+            dist = distance_list[j]
             
-            if dist < min_dists_in_sector[sector_idx]:
+            if dist < min_dists_list[sector_idx]:
+                min_dists_list[sector_idx] = dist
                 min_dists_in_sector[sector_idx] = dist
-                best_neighbor_in_sector[sector_idx] = candidate_indices[j]
+                best_neighbor_in_sector[sector_idx] = candidate_list[j]
 
         # 9. Create new edges from the results.
         for neighbor_idx in best_neighbor_in_sector:

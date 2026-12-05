@@ -23,10 +23,11 @@ if str(REPO_ROOT) not in sys.path:
 from recognition.line_segmentation import (
     apply_text_line_segmentation_strategy,
     get_production_strategy_name,
-    get_text_line_segmentation_strategy,
-    list_text_line_segmentation_strategies,
 )
-from recognition.line_segmentation.runtime_config import get_strategy_runtime_config
+from recognition.line_segmentation.runtime_config import (
+    PRODUCTION_STRATEGY_RUNTIME_CONFIG,
+    get_strategy_runtime_config,
+)
 from recognition.pagexml_line_dataset import prepare_page_line_dataset
 from gnn_inference import create_page_xml
 
@@ -111,41 +112,22 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
         self.assertEqual([region.get("custom") for region in regions], ["textbox_label_0", "textbox_label_1"])
         self.assertEqual([len(region.findall("./p:TextLine", ns)) for region in regions], [1, 1])
 
-    def test_registry_returns_legacy_strategy(self):
-        strategy = get_text_line_segmentation_strategy("legacy_axis_bound_v1")
-
-        self.assertEqual(strategy.name, "legacy_axis_bound_v1")
-        self.assertIn("legacy_axis_bound_v1", list_text_line_segmentation_strategies())
-        self.assertIn("local_tangent_band_v1", list_text_line_segmentation_strategies())
-        self.assertIn("local_polygons_v1", list_text_line_segmentation_strategies())
-        self.assertIn("local_polygons_hstraight_smooth_unwrap_v1", list_text_line_segmentation_strategies())
-        self.assertIn("local_polygons_stable_unwrap_v1", list_text_line_segmentation_strategies())
-
-    def test_registry_returns_local_tangent_strategy(self):
-        strategy = get_text_line_segmentation_strategy("local_tangent_band_v1")
-
-        self.assertEqual(strategy.name, "local_tangent_band_v1")
-
-    def test_registry_returns_local_polygons_strategy(self):
-        strategy = get_text_line_segmentation_strategy("local_polygons_v1")
-
-        self.assertEqual(strategy.name, "local_polygons_v1")
-
-    def test_registry_returns_horizontal_straight_smooth_unwrap_strategy(self):
-        strategy = get_text_line_segmentation_strategy("local_polygons_hstraight_smooth_unwrap_v1")
-
-        self.assertEqual(strategy.name, "local_polygons_hstraight_smooth_unwrap_v1")
-
-    def test_registry_returns_stable_unwrap_strategy(self):
-        strategy = get_text_line_segmentation_strategy("local_polygons_stable_unwrap_v1")
-
-        self.assertEqual(strategy.name, "local_polygons_stable_unwrap_v1")
-
     def test_unknown_strategy_error_names_request(self):
-        with self.assertRaisesRegex(ValueError, "does_not_exist"):
-            get_text_line_segmentation_strategy("does_not_exist")
+        tmp_root, _, xml_path, image_path, heatmap_path = self._make_synthetic_page("unknown_strategy")
+        for name in ("does_not_exist", "local_polygons_stable_unwrap_v2"):
+            with self.assertRaisesRegex(ValueError, name):
+                apply_text_line_segmentation_strategy(
+                    page_image_path=image_path,
+                    heatmap_path=heatmap_path,
+                    source_pagexml_path=xml_path,
+                    output_pagexml_path=tmp_root / "out" / "unit_page.xml",
+                    strategy_name=name,
+                )
+            with self.assertRaisesRegex(ValueError, name):
+                get_strategy_runtime_config(name)
+        self.assertFalse((tmp_root / "out").exists())
 
-    def test_legacy_strategy_writes_coords_without_reading_pagexml_coords(self):
+    def test_strategy_writes_coords_without_reading_pagexml_coords(self):
         tmp_root, _, xml_path, image_path, heatmap_path = self._make_synthetic_page("direct_apply")
         output_xml_path = tmp_root / "out" / "unit_page.xml"
         metadata_path = tmp_root / "out" / "metadata.json"
@@ -155,11 +137,11 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=output_xml_path,
-            strategy_name="legacy_axis_bound_v1",
+            strategy_name=get_production_strategy_name(),
             metadata_path=metadata_path,
         )
 
-        self.assertEqual(result.strategy_name, "legacy_axis_bound_v1")
+        self.assertEqual(result.strategy_name, "local_polygons_stable_unwrap_v3")
         self.assertEqual(result.line_count, 1)
         self.assertEqual(result.prepared_line_count, 1)
         self.assertTrue(output_xml_path.exists())
@@ -200,12 +182,12 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             tmp_root / "explicit",
             heatmap_path=heatmap_path,
             geometry_source="baseline_heatmap",
-            line_segmentation_strategy_name="local_polygons_v1",
+            line_segmentation_strategy_name="local_polygons_stable_unwrap_v3",
         )
 
         self.assertEqual(implicit.line_segmentation_strategy_name, get_production_strategy_name())
         self.assertEqual(implicit.line_segmentation_strategy_name, "local_polygons_stable_unwrap_v3")
-        self.assertEqual(explicit.line_segmentation_strategy_name, "local_polygons_v1")
+        self.assertEqual(explicit.line_segmentation_strategy_name, "local_polygons_stable_unwrap_v3")
         self.assertEqual(len(implicit.records), len(explicit.records))
         self.assertEqual(
             implicit.geometry_summary["heatmap_box_assignment_rate"],
@@ -217,21 +199,31 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
         )
         self.assertEqual(implicit.records[0].crop_metadata["crop_model"], "local_polygon_stable_unwrap")
 
-    def test_app_save_module_uses_named_strategy_registry(self):
+    def test_app_save_module_uses_the_production_strategy(self):
         source = (APP_ROOT / "gnn_inference.py").read_text(encoding="utf-8")
         pagexml_source = (APP_ROOT / "recognition" / "pagexml_line_dataset.py").read_text(encoding="utf-8")
 
         self.assertIn("get_production_strategy_name", source)
-        self.assertNotIn("get_benchmark_strategy_name", source)
         self.assertIn("get_production_strategy_name", pagexml_source)
-        self.assertNotIn("get_benchmark_strategy_name", pagexml_source)
         self.assertIn("apply_text_line_segmentation_strategy", source)
         self.assertIn("get_strategy_runtime_config", source)
         self.assertNotIn("graph_nodes_by_line_id", source)
         self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v3")
 
-    def test_production_stable_unwrap_runtime_config_uses_benchmark_threshold(self):
+    def test_production_runtime_config(self):
         config = get_strategy_runtime_config(get_production_strategy_name(), include_empty_text_lines=True)
+        self.assertEqual(get_strategy_runtime_config(), PRODUCTION_STRATEGY_RUNTIME_CONFIG)
+        self.assertIsNot(get_strategy_runtime_config(), PRODUCTION_STRATEGY_RUNTIME_CONFIG)
+        self.assertFalse(PRODUCTION_STRATEGY_RUNTIME_CONFIG["include_empty_text_lines"])
+        overridden = get_strategy_runtime_config(overrides={"BINARIZE_THRESHOLD": 0.3, "bridge_gap_px": None})
+        self.assertEqual(overridden["BINARIZE_THRESHOLD"], 0.3)
+        self.assertEqual(overridden["bridge_gap_px"], PRODUCTION_STRATEGY_RUNTIME_CONFIG["bridge_gap_px"])
+        self.assertEqual(config["ink_completion_px"], 10.0)
+        self.assertEqual(config["character_box_mode"], "replace")
+        self.assertEqual(
+            {key: config[key] for key in ("baseline_single_pass", "ring_close_min_turns", "ring_check_closed")},
+            {"baseline_single_pass": True, "ring_close_min_turns": 0.875, "ring_check_closed": True},
+        )
 
         self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v3")
         self.assertEqual(float(config["BINARIZE_THRESHOLD"]), 0.45)
@@ -278,225 +270,28 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
         )
         return tmp_root, xml_path, image_path, heatmap_path
 
-    def test_local_tangent_vertical_line_unwraps_to_horizontal_crop(self):
-        tmp_root, xml_path, image_path, heatmap_path = self._make_single_line_page(
-            "local_vertical",
-            "48,18 48,78",
-            [(42, 18, 12, 60)],
-        )
-
-        prepared = prepare_page_line_dataset(
-            xml_path,
-            image_path,
-            tmp_root / "prepared",
-            heatmap_path=heatmap_path,
-            geometry_source="baseline_heatmap",
-            line_segmentation_strategy_name="local_tangent_band_v1",
-        )
-
-        self.assertEqual(prepared.line_segmentation_strategy_name, "local_tangent_band_v1")
-        self.assertEqual(len(prepared.records), 1)
-        crop = cv2.imread(str(Path(prepared.finetune_dataset_dir) / prepared.records[0].flat_image_rel_path), cv2.IMREAD_GRAYSCALE)
-        self.assertGreater(crop.shape[1], crop.shape[0])
-        self.assertEqual(prepared.records[0].crop_metadata["topology"]["line_kind"], "vertical_straight")
-        self.assertEqual(prepared.records[0].crop_metadata["orientation"]["selected_transform"], "identity")
-
-    def test_local_tangent_curved_line_writes_band_metadata(self):
-        tmp_root, xml_path, image_path, heatmap_path = self._make_single_line_page(
-            "local_curved",
-            "18,70 32,44 48,30 64,44 78,70",
-            [(18, 64, 60, 12), (30, 42, 36, 12)],
-        )
-        metadata_path = tmp_root / "out" / "metadata.json"
-
-        result = apply_text_line_segmentation_strategy(
-            page_image_path=image_path,
-            heatmap_path=heatmap_path,
-            source_pagexml_path=xml_path,
-            output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_tangent_band_v1",
-            metadata_path=metadata_path,
-        )
-
-        self.assertEqual(result.strategy_name, "local_tangent_band_v1")
-        self.assertEqual(result.prepared_line_count, 1)
-        payload = json.loads(metadata_path.read_text(encoding="utf-8"))
-        line = payload["line_metadata"][0]
-        self.assertEqual(line["line_kind"], "curved_open")
-        self.assertEqual(line["crop_model"], "local_tangent_band")
-        self.assertGreater(len(line["coords_points"]), 4)
-
-    def test_local_tangent_circular_out_and_back_normalizes_topology(self):
-        tmp_root, xml_path, image_path, heatmap_path = self._make_single_line_page(
-            "local_circular",
-            "48,16 78,48 48,80 18,48 48,16 18,48 48,80 78,48",
-            [(16, 16, 64, 64)],
-        )
-        metadata_path = tmp_root / "out" / "metadata.json"
-
-        apply_text_line_segmentation_strategy(
-            page_image_path=image_path,
-            heatmap_path=heatmap_path,
-            source_pagexml_path=xml_path,
-            output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_tangent_band_v1",
-            metadata_path=metadata_path,
-        )
-
-        payload = json.loads(metadata_path.read_text(encoding="utf-8"))
-        topology = payload["line_metadata"][0]["topology"]
-        self.assertTrue(topology["was_out_and_back"])
-        self.assertTrue(topology["is_closed"])
-        self.assertEqual(payload["line_metadata"][0]["line_kind"], "closed_circular")
-        self.assertEqual(payload["line_metadata"][0]["crop_model"], "local_tangent_band")
-
-    def test_local_polygons_page_preparation_and_ocr_unwrap_are_separate(self):
-        tmp_root, xml_path, image_path, heatmap_path = self._make_single_line_page(
-            "local_polygons_horizontal",
-            "18,48 78,48",
-            [(18, 42, 60, 12)],
-        )
-        metadata_path = tmp_root / "out" / "metadata.json"
-
-        result = apply_text_line_segmentation_strategy(
-            page_image_path=image_path,
-            heatmap_path=heatmap_path,
-            source_pagexml_path=xml_path,
-            output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_v1",
-            metadata_path=metadata_path,
-        )
-
-        self.assertEqual(result.strategy_name, "local_polygons_v1")
-        self.assertEqual(result.prepared_line_count, 1)
-        payload = json.loads(metadata_path.read_text(encoding="utf-8"))
-        line = payload["line_metadata"][0]
-        self.assertEqual(line["crop_model"], "local_polygon_unwrap")
-        self.assertEqual(line["component_projection_model"], "heatmap_component_contour_mask")
-        self.assertEqual(line["local_cleanup_model"], "legacy_remap_top_bottom_cc")
-        self.assertEqual(line["final_mask_normal_pad_px"], 0.0)
-        self.assertEqual(line["final_mask_station_pad_px"], 1.0)
-        self.assertFalse(payload["geometry_summary"]["used_legacy_axis_bound_delegate"])
-        self.assertEqual(payload["geometry_summary"]["local_cleanup_model"], "legacy_remap_top_bottom_cc")
-        self.assertNotIn("unwrap_strategy", line)
-
-        prepared = prepare_page_line_dataset(
-            xml_path,
-            image_path,
-            tmp_root / "prepared",
-            heatmap_path=heatmap_path,
-            geometry_source="baseline_heatmap",
-            line_segmentation_strategy_name="local_polygons_v1",
-        )
-
-        self.assertEqual(prepared.line_segmentation_strategy_name, "local_polygons_v1")
-        self.assertEqual(len(prepared.records), 1)
-        crop_metadata = prepared.records[0].crop_metadata
-        self.assertTrue(crop_metadata["used_unwrap"])
-        self.assertEqual(crop_metadata["crop_model"], "local_polygon_unwrap")
-        self.assertEqual(crop_metadata["unwrap_strategy"], "baseline_local_tangent")
-        self.assertEqual(
-            crop_metadata["strategy_line_metadata"]["component_projection_model"],
-            "heatmap_component_contour_mask",
-        )
-        self.assertEqual(
-            crop_metadata["strategy_line_metadata"]["local_cleanup_model"],
-            "legacy_remap_top_bottom_cc",
-        )
-
-    def test_horizontal_straight_smooth_unwrap_strategy_changes_only_horizontal_crop_model(self):
-        tmp_root, xml_path, image_path, heatmap_path = self._make_single_line_page(
-            "hstraight_smooth_unwrap",
-            "18,48 48,47 78,48",
-            [(18, 42, 60, 12)],
-        )
-        benchmark_metadata_path = tmp_root / "benchmark" / "metadata.json"
-        proposed_metadata_path = tmp_root / "proposed" / "metadata.json"
-        benchmark = apply_text_line_segmentation_strategy(
-            page_image_path=image_path,
-            heatmap_path=heatmap_path,
-            source_pagexml_path=xml_path,
-            output_pagexml_path=tmp_root / "benchmark" / "unit_page.xml",
-            strategy_name="local_polygons_v1",
-            metadata_path=benchmark_metadata_path,
-        )
-        proposed = apply_text_line_segmentation_strategy(
-            page_image_path=image_path,
-            heatmap_path=heatmap_path,
-            source_pagexml_path=xml_path,
-            output_pagexml_path=tmp_root / "proposed" / "unit_page.xml",
-            strategy_name="local_polygons_hstraight_smooth_unwrap_v1",
-            metadata_path=proposed_metadata_path,
-        )
-
-        self.assertEqual(proposed.strategy_name, "local_polygons_hstraight_smooth_unwrap_v1")
-        self.assertEqual(
-            proposed.geometry_summary["geometry_delegate_strategy_name"],
-            "local_polygons_v1",
-        )
-        self.assertEqual(
-            benchmark.line_metadata[0]["coords_points"],
-            proposed.line_metadata[0]["coords_points"],
-        )
-        self.assertEqual(
-            proposed.line_metadata[0]["crop_model"],
-            "local_polygon_horizontal_straight_fit_unwrap",
-        )
-
-        prepared = prepare_page_line_dataset(
-            xml_path,
-            image_path,
-            tmp_root / "prepared",
-            heatmap_path=heatmap_path,
-            geometry_source="baseline_heatmap",
-            line_segmentation_strategy_name="local_polygons_hstraight_smooth_unwrap_v1",
-        )
-        crop_metadata = prepared.records[0].crop_metadata
-        self.assertTrue(crop_metadata["used_unwrap"])
-        self.assertEqual(crop_metadata["crop_model"], "local_polygon_horizontal_straight_fit_unwrap")
-        self.assertEqual(crop_metadata["unwrap_strategy"], "horizontal_straight_fit_tangent")
-        self.assertTrue(crop_metadata["horizontal_straight_fit"]["eligible"])
-
-    def test_stable_unwrap_strategy_is_independent_and_adds_unwrap_crops(self):
+    def test_stable_unwrap_strategy_adds_unwrap_crops(self):
         tmp_root, xml_path, image_path, heatmap_path = self._make_single_line_page(
             "stable_unwrap_circular",
             "48,16 78,48 48,80 18,48 48,16 18,48 48,80 78,48",
             [(16, 16, 64, 64)],
         )
-        benchmark = apply_text_line_segmentation_strategy(
-            page_image_path=image_path,
-            heatmap_path=heatmap_path,
-            source_pagexml_path=xml_path,
-            output_pagexml_path=tmp_root / "benchmark" / "unit_page.xml",
-            strategy_name="local_polygons_v1",
-            metadata_path=tmp_root / "benchmark" / "metadata.json",
-        )
         proposed = apply_text_line_segmentation_strategy(
             page_image_path=image_path,
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "proposed" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             metadata_path=tmp_root / "proposed" / "metadata.json",
         )
 
-        self.assertEqual(proposed.strategy_name, "local_polygons_stable_unwrap_v1")
-
-        # This used to assert the two strategies emit identical Coords, which
-        # was true when local_polygons_stable_unwrap_v1 was frozen out of
-        # local_polygons_v1 on 2026-05-30. It stopped being true once the
-        # frozen copy took geometry fixes that local_polygons_v1 never got
-        # (f3bf6c5 heatmap assignment, f11af33 heatmap/baseline interception).
-        # The freeze is a provenance statement, not a promise of ongoing
-        # equality, so assert what still has to hold: both build a real polygon
-        # from the same inputs, and the frozen copy is nobody's delegate.
-        benchmark_coords = benchmark.line_metadata[0]["coords_points"]
+        self.assertEqual(proposed.strategy_name, "local_polygons_stable_unwrap_v3")
         proposed_coords = proposed.line_metadata[0]["coords_points"]
-        for coords in (benchmark_coords, proposed_coords):
-            self.assertGreaterEqual(len(coords), 4)
-            self.assertTrue(all(len(point) == 2 for point in coords))
+        self.assertGreaterEqual(len(proposed_coords), 4)
+        self.assertTrue(all(len(point) == 2 for point in proposed_coords))
         self.assertEqual(proposed.line_metadata[0]["crop_model"], "local_polygon_stable_unwrap")
         self.assertNotIn("geometry_delegate_strategy_name", proposed.geometry_summary)
+        # constant fields of the stored metadata format
         self.assertFalse(proposed.geometry_summary["production_coupled"])
         self.assertEqual(
             proposed.geometry_summary["implementation_lineage"],
@@ -509,7 +304,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             tmp_root / "prepared",
             heatmap_path=heatmap_path,
             geometry_source="baseline_heatmap",
-            line_segmentation_strategy_name="local_polygons_stable_unwrap_v1",
+            line_segmentation_strategy_name="local_polygons_stable_unwrap_v3",
         )
         crop_metadata = prepared.records[0].crop_metadata
         self.assertTrue(crop_metadata["used_unwrap"])
@@ -518,15 +313,6 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
         self.assertTrue(crop_metadata["stable_unwrap"]["used_stable_path"])
         self.assertTrue(crop_metadata["stable_unwrap"]["vectorized_station_sampling"])
         self.assertEqual(crop_metadata["stable_unwrap"]["station_sampling"], "endpoint_exclusive_closed")
-
-    def test_stable_unwrap_benchmark_does_not_import_production_strategy(self):
-        source = (APP_ROOT / "recognition" / "line_segmentation" / "local_polygons_stable_unwrap.py").read_text(
-            encoding="utf-8"
-        )
-
-        self.assertNotIn("from .local_polygons", source)
-        self.assertNotIn("LocalPolygonsStrategy", source)
-        self.assertNotIn("geometry_delegate_strategy_name", source)
 
     def test_stable_unwrap_splits_ambiguous_heatmap_component_by_baselines(self):
         tmp_root = TESTS_ROOT / "_tmp_line_segmentation_strategy_unit" / "stable_split_ambiguous_component"
@@ -572,7 +358,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_config={
                 "include_empty_text_lines": True,
             },
@@ -603,7 +389,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_config={
                 "include_empty_text_lines": True,
             },
@@ -635,7 +421,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_config={
                 "image_fallback_when_no_heatmap_components": True,
                 "include_empty_text_lines": True,
@@ -670,7 +456,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_config={
                 "include_empty_text_lines": True,
                 "debug_point_baseline_coords_enabled": True,
@@ -718,7 +504,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_config=strategy_config,
             metadata_path=metadata_path,
         )
@@ -738,7 +524,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             tmp_root / "prepared",
             heatmap_path=heatmap_path,
             geometry_source="baseline_heatmap",
-            line_segmentation_strategy_name="local_polygons_stable_unwrap_v1",
+            line_segmentation_strategy_name="local_polygons_stable_unwrap_v3",
             segmentation_args=strategy_config,
         )
         crop_metadata = prepared.records[0].crop_metadata
@@ -760,7 +546,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_config={
                 "anchor_window_clip_enabled": True,
                 "include_empty_text_lines": True,
@@ -796,7 +582,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_config={
                 "image_fallback_when_no_heatmap_components": True,
                 "anchor_window_clip_enabled": True,
@@ -837,7 +623,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_config={
                 "image_fallback_when_no_heatmap_components": True,
                 "anchor_window_clip_enabled": True,
@@ -878,7 +664,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_config={
                 "image_fallback_when_no_heatmap_components": True,
                 "anchor_window_clip_enabled": True,
@@ -916,7 +702,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_config={
                 "image_fallback_when_no_heatmap_components": True,
                 "anchor_window_clip_enabled": True,
@@ -957,7 +743,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_config={
                 "anchor_window_clip_enabled": True,
                 "anchor_window_station_half_width_px": 12.0,
@@ -994,7 +780,7 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
             heatmap_path=heatmap_path,
             source_pagexml_path=xml_path,
             output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_config={
                 "image_fallback_when_no_heatmap_components": True,
                 "anchor_window_clip_enabled": True,
@@ -1012,243 +798,23 @@ class LineSegmentationStrategyUnitTest(unittest.TestCase):
         self.assertLessEqual(line["anchor_window_max_used_normal_half_width_px"], 13.5)
         self.assertLessEqual(line["local_n_max"] - line["local_n_min"], 30.0)
 
-    def test_local_polygons_vertical_line_keeps_open_final_mask_tight(self):
-        tmp_root, xml_path, image_path, heatmap_path = self._make_single_line_page(
-            "local_polygons_vertical",
-            "48,18 48,78",
-            [(42, 18, 12, 60)],
-        )
-        metadata_path = tmp_root / "out" / "metadata.json"
+class StableUnwrapTopologyAndInkTest(unittest.TestCase):
+    """The baseline-topology repairs and ink completion of the production runtime config, and the
+    crops of pages saved under local_polygons_stable_unwrap_v2 (the same code without drawn boxes)."""
 
-        apply_text_line_segmentation_strategy(
-            page_image_path=image_path,
-            heatmap_path=heatmap_path,
-            source_pagexml_path=xml_path,
-            output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_v1",
-            metadata_path=metadata_path,
-        )
-
-        line = json.loads(metadata_path.read_text(encoding="utf-8"))["line_metadata"][0]
-        self.assertEqual(line["line_kind"], "vertical_straight")
-        self.assertEqual(line["crop_model"], "local_polygon_unwrap")
-        self.assertEqual(line["final_mask_normal_pad_px"], 0.0)
-
-    def test_local_polygons_remapped_local_cleanup_trims_top_boundary_noise(self):
-        tmp_root, xml_path, image_path, heatmap_path = self._make_single_line_page(
-            "local_polygons_cleanup",
-            "18,48 78,48",
-            [(18, 42, 60, 12)],
-        )
-        image = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
-        image[32:36, 18:78] = 20
-        cv2.imwrite(str(image_path), image)
-        metadata_path = tmp_root / "out" / "metadata.json"
-
-        apply_text_line_segmentation_strategy(
-            page_image_path=image_path,
-            heatmap_path=heatmap_path,
-            source_pagexml_path=xml_path,
-            output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_v1",
-            metadata_path=metadata_path,
-        )
-
-        payload = json.loads(metadata_path.read_text(encoding="utf-8"))
-        line = payload["line_metadata"][0]
-        self.assertEqual(line["local_cleanup_model"], "legacy_remap_top_bottom_cc")
-        self.assertGreater(line["local_cleanup_removed_boundary_component_count"], 0)
-        self.assertGreater(line["local_cleanup_top_trim_px_total"], 0)
-        self.assertEqual(line["crop_model"], "local_polygon_unwrap")
-
-    def test_local_polygons_open_baseline_projects_beyond_short_endpoints(self):
-        tmp_root, xml_path, image_path, heatmap_path = self._make_single_line_page(
-            "local_polygons_short_baseline",
-            "40,48 60,48",
-            [(18, 42, 14, 12), (68, 42, 16, 12)],
-        )
-        metadata_path = tmp_root / "out" / "metadata.json"
-
-        apply_text_line_segmentation_strategy(
-            page_image_path=image_path,
-            heatmap_path=heatmap_path,
-            source_pagexml_path=xml_path,
-            output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_v1",
-            metadata_path=metadata_path,
-        )
-
-        payload = json.loads(metadata_path.read_text(encoding="utf-8"))
-        coords = payload["line_metadata"][0]["coords_points"]
-        x_values = [point[0] for point in coords]
-        self.assertLessEqual(min(x_values), 20)
-        self.assertGreaterEqual(max(x_values), 80)
-        self.assertEqual(payload["line_metadata"][0]["crop_model"], "local_polygon_unwrap")
-
-        prepared = prepare_page_line_dataset(
-            xml_path,
-            image_path,
-            tmp_root / "prepared",
-            heatmap_path=heatmap_path,
-            geometry_source="baseline_heatmap",
-            line_segmentation_strategy_name="local_polygons_v1",
-        )
-        crop_metadata = prepared.records[0].crop_metadata
-        self.assertLess(crop_metadata["station_min_px"], 0.0)
-        self.assertGreater(crop_metadata["station_max_px"], 20.0)
-        self.assertGreater(crop_metadata["output_width_px"], 40)
-
-    def test_local_polygons_point_baseline_preserves_component_width(self):
-        tmp_root, xml_path, image_path, heatmap_path = self._make_single_line_page(
-            "local_polygons_point_baseline",
-            "48,48",
-            [(30, 40, 36, 16)],
-        )
-        metadata_path = tmp_root / "out" / "metadata.json"
-
-        apply_text_line_segmentation_strategy(
-            page_image_path=image_path,
-            heatmap_path=heatmap_path,
-            source_pagexml_path=xml_path,
-            output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_v1",
-            metadata_path=metadata_path,
-        )
-
-        payload = json.loads(metadata_path.read_text(encoding="utf-8"))
-        line_metadata = payload["line_metadata"][0]
-        coords = line_metadata["coords_points"]
-        x_values = [point[0] for point in coords]
-        y_values = [point[1] for point in coords]
-        self.assertEqual(line_metadata["line_kind"], "point")
-        self.assertGreater(max(x_values) - min(x_values), 25)
-        self.assertGreater(max(y_values) - min(y_values), 12)
-        self.assertLess(line_metadata["local_s_min"], 0.0)
-        self.assertGreater(line_metadata["local_s_max"], 0.0)
-
-        prepared = prepare_page_line_dataset(
-            xml_path,
-            image_path,
-            tmp_root / "prepared",
-            heatmap_path=heatmap_path,
-            geometry_source="baseline_heatmap",
-            line_segmentation_strategy_name="local_polygons_v1",
-        )
-        crop_metadata = prepared.records[0].crop_metadata
-        crop = cv2.imread(
-            str(Path(prepared.finetune_dataset_dir) / prepared.records[0].flat_image_rel_path),
-            cv2.IMREAD_GRAYSCALE,
-        )
-        self.assertTrue(crop_metadata["used_unwrap"])
-        self.assertIsNone(crop_metadata["fallback_reason"])
-        self.assertEqual(crop_metadata["topology"]["line_kind"], "point")
-        self.assertGreater(crop_metadata["output_width_px"], 25)
-        self.assertGreater(crop.shape[1], 25)
-        self.assertGreater(crop.shape[0], 12)
-
-    def test_local_polygons_circular_line_uses_normalized_closed_baseline(self):
-        tmp_root, xml_path, image_path, heatmap_path = self._make_single_line_page(
-            "local_polygons_circular",
-            "48,16 78,48 48,80 18,48 48,16 18,48 48,80 78,48",
-            [(16, 16, 64, 64)],
-        )
-
-        prepared = prepare_page_line_dataset(
-            xml_path,
-            image_path,
-            tmp_root / "prepared",
-            heatmap_path=heatmap_path,
-            geometry_source="baseline_heatmap",
-            line_segmentation_strategy_name="local_polygons_v1",
-        )
-
-        self.assertEqual(prepared.line_segmentation_strategy_name, "local_polygons_v1")
-        self.assertEqual(len(prepared.records), 1)
-        crop_metadata = prepared.records[0].crop_metadata
-        self.assertTrue(crop_metadata["used_unwrap"])
-        self.assertEqual(crop_metadata["crop_model"], "local_polygon_unwrap")
-        self.assertEqual(crop_metadata["topology"]["line_kind"], "closed_circular")
-        self.assertTrue(crop_metadata["strategy_line_metadata"]["topology"]["is_closed"])
-        self.assertGreater(crop_metadata["output_width_px"], crop_metadata["output_height_px"])
-
-    def test_local_polygons_circular_line_uses_heatmap_contour_not_axis_bbox_height(self):
-        tmp_root, xml_path, image_path, heatmap_path = self._make_single_line_page(
-            "local_polygons_circular_contour_bounds",
-            "64,24 104,64 64,104 24,64 64,24 24,64 64,104 104,64",
-            [],
-        )
-        image = np.full((128, 128), 240, dtype=np.uint8)
-        heatmap = np.zeros((128, 128), dtype=np.uint8)
-        cv2.line(image, (78, 22), (110, 54), 20, thickness=5)
-        cv2.line(heatmap, (78, 22), (110, 54), 255, thickness=5)
-        cv2.imwrite(str(image_path), image)
-        cv2.imwrite(str(heatmap_path), heatmap)
-
-        metadata_path = tmp_root / "out" / "metadata.json"
-        apply_text_line_segmentation_strategy(
-            page_image_path=image_path,
-            heatmap_path=heatmap_path,
-            source_pagexml_path=xml_path,
-            output_pagexml_path=tmp_root / "out" / "unit_page.xml",
-            strategy_name="local_polygons_v1",
-            metadata_path=metadata_path,
-        )
-
-        line = json.loads(metadata_path.read_text(encoding="utf-8"))["line_metadata"][0]
-        self.assertEqual(line["component_projection_model"], "heatmap_component_contour_mask")
-        self.assertEqual(line["line_kind"], "closed_circular")
-        self.assertEqual(line["final_mask_normal_pad_px"], 10.0)
-        self.assertLess(line["local_n_max"] - line["local_n_min"], 55.0)
-
-
-class StableUnwrapResearchOptInTest(unittest.TestCase):
-    """Experiment C recipe search (2026-11-16): research keys of the stable-unwrap strategy
-    are absent from every production config and change nothing unless set."""
-
-    def test_research_keys_are_absent_from_production_configs(self):
-        """Only v2 and v3 carry research keys: exactly the four adopted on 2026-11-18."""
-        from recognition.line_segmentation.local_polygons_stable_unwrap import (
-            DEFAULT_LOCAL_POLYGON_CONFIG,
-            RESEARCH_OPT_IN_KEYS,
-            STABLE_UNWRAP_V2_CONFIG,
-            _normalise_config,
-        )
-        from recognition.line_segmentation.runtime_config import PRODUCTION_STRATEGY_RUNTIME_CONFIGS
-
-        for key in RESEARCH_OPT_IN_KEYS:
-            self.assertNotIn(key, DEFAULT_LOCAL_POLYGON_CONFIG)
-            self.assertNotIn(key, _normalise_config({}))
-            for name, config in PRODUCTION_STRATEGY_RUNTIME_CONFIGS.items():
-                if name in ("local_polygons_stable_unwrap_v2", "local_polygons_stable_unwrap_v3") \
-                        and key in STABLE_UNWRAP_V2_CONFIG:
-                    self.assertEqual(config[key], STABLE_UNWRAP_V2_CONFIG[key])
-                else:
-                    self.assertNotIn(key, config, name)
-
-    def test_v2_is_v1_with_the_adopted_keys_and_stays_registered(self):
-        from recognition.line_segmentation.local_polygons_stable_unwrap import (
-            STABLE_UNWRAP_V2_CONFIG,
-            LocalPolygonsStableUnwrapV2Strategy,
-        )
-        from recognition.line_segmentation.registry import validate_production_role_strategy
-        from recognition.line_segmentation.runtime_config import PRODUCTION_STRATEGY_RUNTIME_CONFIGS
-        from recognition.line_segmentation.strategy_config import get_production_strategy_name
+    def test_stored_strategy_names_that_unwrap(self):
         from recognition.line_segmentation.unwrap import should_unwrap_strategy
 
-        configs = PRODUCTION_STRATEGY_RUNTIME_CONFIGS
-        self.assertEqual(configs["local_polygons_stable_unwrap_v2"],
-                         {**configs["local_polygons_stable_unwrap_v1"], **STABLE_UNWRAP_V2_CONFIG})
-        strategy = get_text_line_segmentation_strategy("local_polygons_stable_unwrap_v2")
-        self.assertIsInstance(strategy, LocalPolygonsStableUnwrapV2Strategy)
-        self.assertEqual(strategy.name, "local_polygons_stable_unwrap_v2")
-        validate_production_role_strategy("local_polygons_stable_unwrap_v2")
+        self.assertTrue(should_unwrap_strategy("local_polygons_stable_unwrap_v3"))
         self.assertTrue(should_unwrap_strategy("local_polygons_stable_unwrap_v2"))
-        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v3")  # since 2026-12-01
+        for name in (None, "", "local_polygons_stable_unwrap_v1", "local_polygons_v1", "legacy_axis_bound_v1"):
+            self.assertFalse(should_unwrap_strategy(name), name)
 
-    def test_v2_read_mode_crops_follow_the_repaired_baseline(self):
-        """A curved line the GNN export walked twice (backtracking from a spur): v2 records the
-        topology repairs per line, so a crop cut without the strategy config (Read Mode, OCR
-        training) unwraps the same repaired baseline the polygon and stations were built on."""
+    def test_read_mode_crops_follow_the_repaired_baseline(self):
+        """A curved line the GNN export walked twice (backtracking from a spur): the strategy records
+        the topology repairs per line, so a crop cut without the strategy config (Read Mode, OCR
+        training) unwraps the same repaired baseline the polygon and stations were built on, under
+        the production name and under the v2 name of pages saved before drawn boxes."""
         import math
 
         from recognition.line_segmentation.ocr_crops import (
@@ -1293,10 +859,10 @@ class StableUnwrapResearchOptInTest(unittest.TestCase):
             encoding="utf-8",
         )
         out_xml, metadata_path = tmp_root / "out" / "page.xml", tmp_root / "out" / "page_meta.json"
-        config = get_strategy_runtime_config("local_polygons_stable_unwrap_v2", include_empty_text_lines=True)
+        config = get_strategy_runtime_config(include_empty_text_lines=True)
         apply_text_line_segmentation_strategy(
             page_image_path=image_path, heatmap_path=heatmap_path, source_pagexml_path=xml_path,
-            output_pagexml_path=out_xml, strategy_name="local_polygons_stable_unwrap_v2",
+            output_pagexml_path=out_xml, strategy_name=get_production_strategy_name(),
             strategy_config=config, metadata_path=metadata_path,
         )
         line_meta = load_line_segmentation_metadata_by_numeric_id(metadata_path)[0]
@@ -1306,13 +872,14 @@ class StableUnwrapResearchOptInTest(unittest.TestCase):
         record = load_baseline_records(out_xml, include_empty_text_lines=True)[0]
         processing_image = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
 
-        def unwrap_topology(metadata):
-            crop = crop_line_record_for_ocr(processing_image, record, strategy_name="local_polygons_stable_unwrap_v2",
+        def unwrap_topology(metadata, strategy_name="local_polygons_stable_unwrap_v3"):
+            crop = crop_line_record_for_ocr(processing_image, record, strategy_name=strategy_name,
                                             strategy_line_metadata=metadata, crop_config=None)
             self.assertTrue(crop.metadata.get("used_unwrap"), crop.metadata.get("fallback_reason"))
             return crop.metadata["topology"]
 
         read_mode = unwrap_topology(line_meta)
+        self.assertEqual(unwrap_topology(line_meta, "local_polygons_stable_unwrap_v2"), read_mode)
         for key in ("normalization_actions", "normalized_point_count", "line_kind", "is_closed"):
             self.assertEqual(read_mode[key], line_meta["topology"][key], key)
         self.assertAlmostEqual(read_mode["baseline_length"], line_meta["topology"]["baseline_length"], places=3)
@@ -1320,45 +887,11 @@ class StableUnwrapResearchOptInTest(unittest.TestCase):
         stripped = {k: v for k, v in line_meta.items() if k != "baseline_topology_repairs"}
         self.assertGreater(unwrap_topology(stripped)["baseline_length"], read_mode["baseline_length"] * 1.3)
 
-    def test_non_horizontal_final_pad_applies_to_open_non_horizontal_kinds_only(self):
-        from types import SimpleNamespace
-
-        from recognition.line_segmentation.local_polygons_stable_unwrap import _final_mask_padding_px, _normalise_config
-
-        kinds = ("horizontal_straight", "vertical_straight", "curved_open", "point", "closed_circular")
-        default = _normalise_config({})
-        for kind in kinds:  # unset: the production values
-            expected = default["closed_circular_final_mask_normal_pad_px"] if kind == "closed_circular" else default["final_mask_normal_pad_px"]
-            self.assertEqual(_final_mask_padding_px(default, SimpleNamespace(line_kind=kind)),
-                             (expected, default["final_mask_station_pad_px"]))
-        research = _normalise_config({"non_horizontal_final_mask_normal_pad_px": 7.0})
-        got = {kind: _final_mask_padding_px(research, SimpleNamespace(line_kind=kind))[0] for kind in kinds}
-        self.assertEqual(got, {"horizontal_straight": default["final_mask_normal_pad_px"], "vertical_straight": 7.0,
-                               "curved_open": 7.0, "point": 7.0,
-                               "closed_circular": default["closed_circular_final_mask_normal_pad_px"]})
-
-
-    def test_cleanup_ownership_gate_only_trims_components_owned_elsewhere(self):
-        from recognition.line_segmentation.local_polygons_stable_unwrap import _clean_local_remap_crop, _normalise_config
-
-        crop = np.full((40, 60), 220, np.uint8)
-        crop[12:28, 5:55] = 20  # the line's own ink
-        crop[0:6, 20:26] = 20  # a small component touching the top edge
-        config = _normalise_config({})
-        default = _clean_local_remap_crop(crop, config)
-        self.assertEqual(default[0][0], 6)  # production trims the top past it
-        self.assertEqual(_clean_local_remap_crop(crop, config, owned_elsewhere=None), default)
-        self.assertEqual(_clean_local_remap_crop(crop, config, owned_elsewhere=lambda x, y: True), default)
-        kept = _clean_local_remap_crop(crop, config, owned_elsewhere=lambda x, y: False)
-        self.assertEqual(kept[0][0], 0)  # the line's own mark: no trim
-        self.assertEqual(kept[1]["removed_boundary_component_count"], 0)
-
-
     def test_ink_completion_adds_touching_ink_of_this_line_only(self):
         from recognition.line_segmentation.geometry import normalize_baseline_topology
         from recognition.line_segmentation.local_polygons_stable_unwrap import (
-            _RESEARCH_BRIGHT_IMAGE,
-            _research_ink_completion,
+            _BRIGHT_IMAGE,
+            _ink_completion,
         )
 
         bright = np.full((200, 300), 230, np.uint8)
@@ -1369,8 +902,8 @@ class StableUnwrapResearchOptInTest(unittest.TestCase):
         topology = normalize_baseline_topology([[50.0, 100.0], [250.0, 100.0]])
         mask = np.zeros((14, 200), np.uint8)  # local canvas: s 50..250, n -7..+7
         mask[2:12, :] = 255
-        config = {_RESEARCH_BRIGHT_IMAGE: bright}
-        out, origin_n, summary = _research_ink_completion(
+        config = {_BRIGHT_IMAGE: bright}
+        out, origin_n, summary = _ink_completion(
             mask, origin_s=0.0, origin_n=-7.0, topology=topology, config=config, extent_px=12.0,
             image_width=300, image_height=200)
         self.assertEqual(origin_n, -19.0)
@@ -1382,26 +915,26 @@ class StableUnwrapResearchOptInTest(unittest.TestCase):
         self.assertFalse(out[26:, 30:36].any())  # the stroke that reaches the canvas edge is not added
         self.assertTrue(out[24, 30:36].all())  # while the line's own ink below the band (page y 105) is
         self.assertEqual(summary["ink_completion_added_components"], 1)
-        unchanged, same_origin, _ = _research_ink_completion(
+        unchanged, same_origin, _ = _ink_completion(
             mask, origin_s=0.0, origin_n=-7.0, topology=topology, config={}, extent_px=12.0,
             image_width=300, image_height=200)  # no image: nothing changes
         self.assertIs(unchanged, mask)
         self.assertEqual(same_origin, -7.0)
 
 
-    def test_topology_research_repairs_are_off_by_default_and_fix_rewalks_and_rings(self):
+    def test_topology_repairs_are_off_by_default_and_fix_rewalks_and_rings(self):
         import math
 
-        from recognition.line_segmentation.geometry import normalize_baseline_topology, research_topology_kwargs
+        from recognition.line_segmentation.geometry import normalize_baseline_topology, topology_repair_kwargs
 
-        self.assertEqual(research_topology_kwargs({}), {})
+        self.assertEqual(topology_repair_kwargs({}), {})
         # (1) a curved line traced by the GNN export's backtracking walk from a one-node spur at its
         # middle: spur, junction, out to one end, back over that arm, then out to the other end
         arc = [[300 + 200 * math.cos(math.radians(a)), 300 + 200 * math.sin(math.radians(a))] for a in range(200, 345, 15)]
         spur = [arc[5][0], arc[5][1] - 30.0]
         walk = [spur] + arc[5:] + arc[8:4:-1] + arc[4::-1]
         plain = normalize_baseline_topology(walk)
-        spine = normalize_baseline_topology(walk, research_single_pass=True)
+        spine = normalize_baseline_topology(walk, baseline_single_pass=True)
         self.assertNotIn("research_single_pass_spine", plain.normalization_actions)
         self.assertIn("research_single_pass_spine", spine.normalization_actions)
         self.assertEqual(len(spine.normalized_points), len(arc))  # the arc once, the spur dropped
@@ -1410,210 +943,34 @@ class StableUnwrapResearchOptInTest(unittest.TestCase):
         # (2) an open walk around 0.93 of a circle: closed and cut at its top
         ring = [[300 + 150 * math.cos(math.radians(a)), 300 + 150 * math.sin(math.radians(a))] for a in range(40, 375, 21)]
         open_arc = normalize_baseline_topology(ring)
-        closed = normalize_baseline_topology(ring, research_ring_close_min_turns=0.875)
+        closed = normalize_baseline_topology(ring, ring_close_min_turns=0.875)
         self.assertFalse(open_arc.is_closed)
         self.assertTrue(closed.is_closed)
         self.assertIn("research_ring_closed", closed.normalization_actions)
         top_y = min(p[1] for p in ring)
         self.assertAlmostEqual(closed.normalized_points[0][1], top_y, places=6)
-        half = normalize_baseline_topology(ring[:9], research_ring_close_min_turns=0.875)  # about half a turn
+        half = normalize_baseline_topology(ring[:9], ring_close_min_turns=0.875)  # about half a turn
         self.assertFalse(half.is_closed)
         # an annotated line is never touched
-        annotated = normalize_baseline_topology(ring, research_ring_close_min_turns=0.875, reading_direction=[1.0, 0.0])
+        annotated = normalize_baseline_topology(ring, ring_close_min_turns=0.875, reading_direction=[1.0, 0.0])
         self.assertFalse(annotated.is_closed)
         # (3) a "ring" over four collinear nodes is read as an open line; a real ring stays closed
         cycle = [[100.0, 100.0], [120.0, 100.0], [140.0, 100.0], [160.0, 100.0], [100.0, 100.0]]
         self.assertTrue(normalize_baseline_topology(cycle).is_closed)
-        opened = normalize_baseline_topology(cycle, research_ring_check_closed=True)
+        opened = normalize_baseline_topology(cycle, ring_check_closed=True)
         self.assertFalse(opened.is_closed)
         self.assertIn("research_ring_check_opened", opened.normalization_actions)
         self.assertAlmostEqual(opened.baseline_length, 60.0, places=6)
         real = ring + [ring[0]]
         full = [[300 + 150 * math.cos(math.radians(a)), 300 + 150 * math.sin(math.radians(a))] for a in range(0, 360, 30)]
-        kept = normalize_baseline_topology(full + [full[0]], research_ring_check_closed=True)
+        kept = normalize_baseline_topology(full + [full[0]], ring_check_closed=True)
         self.assertTrue(kept.is_closed)
         self.assertNotIn("research_ring_check_opened", kept.normalization_actions)
         self.assertTrue(normalize_baseline_topology(real).is_closed)
 
-    def test_native_scale_frames_strips_to_the_pretraining_band_ratio(self):
-        from recognition.line_segmentation.unwrap import _research_native_scale
-
-        fill = 200
-        strip = np.full((20, 400), fill, np.uint8)
-        strip[5:15, 20:380] = 30  # 10 ink rows; the core band (central 60% of the ink) is 7 rows
-        mask = np.full(strip.shape, 255, np.uint8)
-        padded, padded_mask, meta = _research_native_scale(strip, mask, fill, 3.79)
-        self.assertEqual(meta["native_scale_band_px"], 7)
-        self.assertEqual(meta["native_scale_action"], "pad")
-        self.assertEqual(padded.shape, (27, 400))  # round(3.79 x 7)
-        self.assertTrue((padded[:3] == fill).all() and (padded[-4:] == fill).all())
-        self.assertTrue((padded_mask[:3] == 0).all())
-        self.assertTrue((padded[8:18, 20:380] == 30).all())  # the ink is untouched, centred
-        tall = np.full((60, 400), fill, np.uint8)
-        tall[20:30, 20:380] = 30
-        trimmed, _, meta = _research_native_scale(tall, np.full(tall.shape, 255, np.uint8), fill, 3.79)
-        self.assertEqual(meta["native_scale_action"], "trim")
-        self.assertEqual(trimmed.shape[0], 27)
-        self.assertEqual(int((trimmed == 30).sum()), 10 * 360)  # only ink-free rows were dropped
-        short = np.full((30, 60), fill, np.uint8)
-        short[10:20, 5:55] = 30
-        same, _, meta = _research_native_scale(short, np.full(short.shape, 255, np.uint8), fill, 3.79)
-        self.assertIs(same, short)
-        self.assertEqual(meta["native_scale_action"], "skip_shape")
-
-    def test_ink_completion_clip_adds_this_lines_side_of_joined_ink(self):
-        from recognition.line_segmentation.geometry import normalize_baseline_topology
-        from recognition.line_segmentation.local_polygons_stable_unwrap import (
-            _RESEARCH_BRIGHT_IMAGE,
-            _RESEARCH_OWNER_LABEL,
-            _RESEARCH_OWNER_MAP,
-            _research_ink_completion,
-            _research_owner_map,
-        )
-
-        bright = np.full((200, 300), 230, np.uint8)
-        bright[95:106, 50:250] = 20  # this line's ink around its baseline y=100
-        bright[125:136, 50:250] = 20  # the next line's ink around y=130
-        bright[105:126, 80:87] = 20  # a stroke joining the two: one component reaching past the canvas
-        own = normalize_baseline_topology([[50.0, 100.0], [250.0, 100.0]])
-        neighbour = normalize_baseline_topology([[50.0, 130.0], [250.0, 130.0]])
-        owner_map, labels = _research_owner_map({0: own, 1: neighbour}, bright.shape)
-        mask = np.zeros((14, 200), np.uint8)  # local canvas: s 50..250, n -7..+6
-        mask[2:12, :] = 255  # page y 95..104
-        base = {_RESEARCH_BRIGHT_IMAGE: bright, _RESEARCH_OWNER_MAP: owner_map, _RESEARCH_OWNER_LABEL: labels}
-        kwargs = dict(origin_s=0.0, origin_n=-7.0, topology=own, extent_px=12.0, image_width=300, image_height=200)
-        plain, _, plain_summary = _research_ink_completion(mask, config=base, **kwargs)
-        clipped, origin_n, summary = _research_ink_completion(mask, config={**base, "ink_completion_clip": True}, **kwargs)
-        row = lambda y: int(y - 100 - origin_n)  # canvas rows: page y 81..118
-        self.assertEqual(plain_summary["ink_completion_added_components"], 0)  # the joined component is skipped
-        self.assertFalse(plain[row(105):, :].any())
-        self.assertEqual(summary["ink_completion_clipped_components"], 1)
-        self.assertTrue(clipped[row(105), :].all())  # this line's own ink at y=105
-        self.assertTrue(clipped[row(106):row(115), 30:37].all())  # the stroke on this line's side of y=115
-        self.assertFalse(clipped[row(116):, :].any())  # nothing on the neighbour's side
-        self.assertFalse(clipped[row(106):, :30].any())
-        self.assertTrue((clipped[:row(105)] == plain[:row(105)]).all())  # above: as without the clip
-
-    def test_column_envelope_keeps_own_marks_and_stops_at_neighbours(self):
-        from recognition.line_segmentation.geometry import normalize_baseline_topology
-        from recognition.line_segmentation.local_polygons_stable_unwrap import (
-            _RESEARCH_BRIGHT_IMAGE,
-            _RESEARCH_OWNER_LABEL,
-            _RESEARCH_OWNER_MAP,
-            _research_column_envelope,
-            _research_owner_map,
-        )
-
-        bright = np.full((260, 420), 230, np.uint8)
-        bright[85:116, 50:350] = 20  # this line's body, baseline y=100
-        bright[73:85, 120:126] = 20  # its matra, 12 px above the body (attached)
-        bright[165:196, 50:350] = 20  # the next line's body, baseline y=180
-        bright[125:165, 200:206] = 20  # the next line's tall matra rising towards this line (attached to it)
-        bright[115:165, 300:305] = 20  # a stroke that touches both lines
-        own = normalize_baseline_topology([[50.0, 100.0], [350.0, 100.0]])
-        neighbour = normalize_baseline_topology([[50.0, 180.0], [350.0, 180.0]])
-        owner_map, labels = _research_owner_map({0: own, 1: neighbour}, bright.shape)
-        config = {_RESEARCH_BRIGHT_IMAGE: bright, _RESEARCH_OWNER_MAP: owner_map, _RESEARCH_OWNER_LABEL: labels}
-        # the CRAFT core: one blob per 50 px, n from -13 to +13 around the baseline (s = x - 50)
-        rects = [{"s_min": float(s0), "s_max": float(s0 + 46), "n_min": -13.0, "n_max": 13.0, "station_pad": 0.0,
-                  "normal_pad": 0.0, "local_outline_points": [[s0, -13.0], [s0 + 46, -13.0], [s0 + 46, 13.0], [s0, 13.0]]}
-                 for s0 in range(0, 300, 50)]
-        mask, origin_n, summary = _research_column_envelope(rects, origin_s=0.0, width=300, topology=own,
-                                                            baseline_length=300.0, config=config)
-        self.assertTrue(summary["column_envelope_used"])
-        n_of = lambda row: origin_n + row
-        top = {s_: n_of(int(np.argmax(mask[:, s_] > 0))) for s_ in (72, 100, 152, 252)}
-        bottom = {s_: n_of(mask.shape[0] - 1 - int(np.argmax(mask[::-1, s_] > 0))) for s_ in (100, 152, 252)}
-        self.assertLessEqual(top[72], -26.0)  # the own matra (y 73-85 -> n -27..-16) is inside
-        self.assertGreater(top[100], -20.0)  # elsewhere the top stays near the body
-        self.assertLess(bottom[152], 25.0)  # the neighbour's matra (from n=+25) stays out
-        cap = 13.0 + 0.6 * 26.0 + 2 + 2  # core edge + line-statistics cap + widening + margin
-        self.assertLessEqual(bottom[252], cap)  # touching ink is cut within the cap
-        self.assertGreater(summary["column_envelope_cut_down_columns"], 0)
-        none, _, unused = _research_column_envelope(rects, origin_s=0.0, width=300, topology=own,
-                                                    baseline_length=300.0, config={})
-        self.assertIsNone(none)  # no colour image: no envelope, the strategy keeps its own mask
-        self.assertFalse(unused["column_envelope_used"])
-        # a line whose rects carry no CRAFT outline (anchor-window clip, image fallback) keeps
-        # the strategy's own mask: a clip window is not a character core
-        bare = [{k: v for k, v in rect.items() if k != "local_outline_points"} for rect in rects]
-        skipped, _, info = _research_column_envelope(bare, origin_s=0.0, width=300, topology=own,
-                                                     baseline_length=300.0, config=config)
-        self.assertIsNone(skipped)
-        self.assertEqual(info["column_envelope_skipped"], "no_craft_outline")
-        # an outline-less rect inside an outlined line (an endpoint anchor, here a tall one at the
-        # line end) contributes only the line's median core band
-        anchor_rect = {"s_min": 290.0, "s_max": 300.0, "n_min": -60.0, "n_max": 60.0, "station_pad": 0.0, "normal_pad": 0.0}
-        mixed, mixed_origin, _ = _research_column_envelope(rects + [anchor_rect], origin_s=0.0, width=300, topology=own,
-                                                           baseline_length=300.0, config=config)
-        self.assertIsNotNone(mixed)
-        column = mixed[:, 295] > 0
-        top_n = mixed_origin + int(np.argmax(column))
-        self.assertGreater(top_n, -13.0 - 0.6 * 26.0 - 6)  # not the anchor's -60
-
-
-    def test_ink_end_adds_missed_end_characters_of_this_line_only(self):
-        from recognition.line_segmentation.geometry import normalize_baseline_topology
-        from recognition.line_segmentation.local_polygons_stable_unwrap import (
-            _RESEARCH_BRIGHT_IMAGE,
-            _RESEARCH_OTHER_POLYLINES,
-            _research_ink_end,
-        )
-
-        bright = np.full((200, 400), 230, np.uint8)
-        bright[95:106, 50:250] = 20  # the detected part of the line (baseline y=100, s = x - 50)
-        bright[96:105, 250:263] = 20  # a character CRAFT missed, attached to the last one
-        bright[95:106, 268:271] = 20  # a danda after a space
-        bright[95:106, 274:277] = 20  # the second danda
-        bright[96:105, 300:306] = 20  # a mark 23 px further on: beyond half a pitch
-        bright[96:105, 33:38] = 20  # before the start, but nearer the line that ends at x=30
-        bright[60:104, 120:123] = 20  # a tall stroke inside the span: ink completion's business
-        bright[80:106, 285:288] = 20  # a tall stroke after the dandas: leaves the line's rows
-        topology = normalize_baseline_topology([[50.0, 100.0], [250.0, 100.0]])
-        others = {id(topology): [[[0.0, 100.0], [30.0, 100.0]]]}
-        config = {_RESEARCH_BRIGHT_IMAGE: bright, _RESEARCH_OTHER_POLYLINES: others}
-        rects = [{"s_min": float(c - 15), "s_max": float(c + 15)} for c in (20, 60, 100, 140, 180)]  # pitch 40
-        mask = np.zeros((14, 208), np.uint8)  # canvas: s -4..203, n -7..+6 (page y 93..106)
-        mask[2:13, 4:204] = 255  # s 0..199, i.e. page x 50..249, y 95..105
-        out, origin_s, summary = _research_ink_end(
-            mask, rects=rects, origin_s=-4.0, origin_n=-7.0, topology=topology, config=config,
-            pitch_ratio=1.5, image_width=400, image_height=200)
-        self.assertEqual(origin_s, -60.0)  # reach = 1.5 x 40 px before the mask's first column
-        self.assertEqual(out.shape, (14, 200 + 2 * 60))
-        col = lambda x: x - 50 - int(origin_s)  # canvas column of page x
-        row = lambda y: y - 93
-        self.assertTrue(out[row(96):row(105), col(250):col(263)].all())  # the missed character
-        self.assertTrue(out[row(95):row(106), col(268):col(271)].all())  # both dandas,
-        self.assertTrue(out[row(95):row(106), col(274):col(277)].all())
-        self.assertTrue(out[row(96):row(105), col(263):col(268)].all())  # bridged over the shared rows
-        self.assertFalse(out[:, col(278):].any())  # nothing past the second danda
-        self.assertFalse(out[:, :col(50)].any())  # the other line's character stays out
-        self.assertEqual(summary["ink_end_added_components"], 3)
-        self.assertEqual(summary["ink_end_bridged_components"], 2)
-        self.assertTrue((out[:, col(50):col(250)] == mask[:, 4:204]).all())  # the span is unchanged
-        # without the other line, the character before the start is this line's (gap 12 < 20 px)
-        alone, _, alone_summary = _research_ink_end(
-            mask, rects=rects, origin_s=-4.0, origin_n=-7.0, topology=topology,
-            config={_RESEARCH_BRIGHT_IMAGE: bright}, pitch_ratio=1.5, image_width=400, image_height=200)
-        self.assertTrue(alone[row(96):row(105), col(33):col(38)].all())
-        self.assertEqual(alone_summary["ink_end_added_components"], 4)
-        # no image, a closed ring, or too few rects: the mask and its origin are returned unchanged
-        for kwargs, reason in (({"config": {}}, "no_image_or_mask"),
-                               ({"rects": rects[:2]}, "too_few_rects"),
-                               ({"topology": normalize_baseline_topology(
-                                   [[50.0, 100.0], [150.0, 50.0], [250.0, 100.0], [150.0, 150.0], [50.0, 100.0]])},
-                                "no_open_ends")):
-            call = {"rects": rects, "topology": topology, "config": config, **kwargs}
-            same, same_origin, info = _research_ink_end(
-                mask, origin_s=-4.0, origin_n=-7.0, pitch_ratio=1.5, image_width=400, image_height=200, **call)
-            self.assertIs(same, mask)
-            self.assertEqual(same_origin, -4.0)
-            self.assertEqual(info["ink_end_skipped"], reason)
-
-
-class StableUnwrapV3CharacterBoxTest(unittest.TestCase):
-    """local_polygons_stable_unwrap_v3 (2026-12-01): the annotator's drawn character boxes define the
-    polygon over a boxed character's span; every other line, and v1/v2, are unchanged."""
+class StableUnwrapCharacterBoxTest(unittest.TestCase):
+    """character_box_mode "replace": the annotator's drawn character boxes define the polygon over a
+    boxed character's span; every other line, and the strategy without the mode ("v2"), are unchanged."""
 
     PAGE_NS = "http://schema.primaresearch.org/PAGE/gts/pagecontent/2013-07-15"
 
@@ -1663,16 +1020,19 @@ class StableUnwrapV3CharacterBoxTest(unittest.TestCase):
         )
         return root, image_path, heatmap_path, xml_path
 
-    def _run(self, root, image_path, heatmap_path, xml_path, strategy_name, boxes, tag):
+    def _run(self, root, image_path, heatmap_path, xml_path, variant, boxes, tag):
+        """``variant`` "v3" is the production runtime config; "v2" is it without character_box_mode."""
         from recognition.line_segmentation.pagexml import load_baseline_records
 
-        config = get_strategy_runtime_config(strategy_name, include_empty_text_lines=True)
+        config = get_strategy_runtime_config(include_empty_text_lines=True)
+        if variant == "v2":
+            del config["character_box_mode"]
         if boxes is not None:
             config["character_boxes_by_line_id"] = boxes
         out_xml, metadata_path = root / tag / "page.xml", root / tag / "meta.json"
         result = apply_text_line_segmentation_strategy(
             page_image_path=image_path, heatmap_path=heatmap_path, source_pagexml_path=xml_path,
-            output_pagexml_path=out_xml, strategy_name=strategy_name, strategy_config=config,
+            output_pagexml_path=out_xml, strategy_name=get_production_strategy_name(), strategy_config=config,
             metadata_path=metadata_path,
         )
         records = {int(r["line_numeric_id"]): r for r in load_baseline_records(out_xml, include_empty_text_lines=True)}
@@ -1683,35 +1043,15 @@ class StableUnwrapV3CharacterBoxTest(unittest.TestCase):
             polygons[numeric] = [tuple(int(v) for v in point.split(",")) for point in coords.split()]
         return result, polygons, records
 
-    def test_v3_is_registered_and_is_production(self):
-        from recognition.line_segmentation.local_polygons_stable_unwrap import (
-            STABLE_UNWRAP_V3_CONFIG,
-            LocalPolygonsStableUnwrapV3Strategy,
-        )
-        from recognition.line_segmentation.registry import validate_production_role_strategy
-        from recognition.line_segmentation.runtime_config import PRODUCTION_STRATEGY_RUNTIME_CONFIGS
-        from recognition.line_segmentation.strategy_config import get_production_strategy_name
-        from recognition.line_segmentation.unwrap import should_unwrap_strategy
-
-        configs = PRODUCTION_STRATEGY_RUNTIME_CONFIGS
-        self.assertEqual(configs["local_polygons_stable_unwrap_v3"],
-                         {**configs["local_polygons_stable_unwrap_v2"], "character_box_mode": "replace"})
-        self.assertEqual(STABLE_UNWRAP_V3_CONFIG["character_box_mode"], "replace")
-        self.assertIsInstance(get_text_line_segmentation_strategy("local_polygons_stable_unwrap_v3"),
-                              LocalPolygonsStableUnwrapV3Strategy)
-        validate_production_role_strategy("local_polygons_stable_unwrap_v3")
-        self.assertTrue(should_unwrap_strategy("local_polygons_stable_unwrap_v3"))
-        self.assertEqual(get_production_strategy_name(), "local_polygons_stable_unwrap_v3")
-
     def test_box_defines_the_boxed_character_and_nothing_else_changes(self):
         from shapely.geometry import Polygon, box as shapely_box
 
         page = self._page()
         box = [303.0, 48.0, 337.0, 172.0]
-        v2_plain, v2_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v2", None, "v2")
-        _, v2_boxed_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v2", {0: [box]}, "v2_boxes")
-        v3_result, v3_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", {0: [box]}, "v3")
-        _, v3_plain_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", None, "v3_plain")
+        v2_plain, v2_polygons, _ = self._run(*page, "v2", None, "v2")
+        _, v2_boxed_polygons, _ = self._run(*page, "v2", {0: [box]}, "v2_boxes")
+        v3_result, v3_polygons, _ = self._run(*page, "v3", {0: [box]}, "v3")
+        _, v3_plain_polygons, _ = self._run(*page, "v3", None, "v3_plain")
 
         # v2 ignores boxes; v3 without boxes is v2
         self.assertEqual(v2_boxed_polygons, v2_polygons)
@@ -1735,7 +1075,7 @@ class StableUnwrapV3CharacterBoxTest(unittest.TestCase):
         self.assertEqual(line0["character_box_mode"], "replace")
         self.assertEqual(v3_result.geometry_summary["character_box_line_count"], 1)
 
-    # ---- the box changes the polygon over its own span only (pre-merge review, 2026-12-01) ----------
+    # ---- the box changes the polygon over its own span only ----------
     def _synthetic(self, width, height, lines, glyphs, blobs, ellipses=()):
         import tempfile
 
@@ -1783,8 +1123,8 @@ class StableUnwrapV3CharacterBoxTest(unittest.TestCase):
         xs = [140, 220, 260, 380, 460, 540]
         glyphs = [(x - 15, 100, x + 15, 140) for x in xs if x != 260] + [(245, 90, 275, 190)]
         page = self._synthetic(700, 260, {0: [(x, 120) for x in xs]}, glyphs, [(x, 120, 9) for x in xs if x != 260])
-        v2, v2_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v2", None, "v2")
-        v3, v3_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", {0: [[243, 88, 277, 192]]}, "v3")
+        v2, v2_polygons, _ = self._run(*page, "v2", None, "v2")
+        v3, v3_polygons, _ = self._run(*page, "v3", {0: [[243, 88, 277, 192]]}, "v3")
         for x in (380, 460, 540):
             self.assertEqual(self._rows_at(v3_polygons[0], x), self._rows_at(v2_polygons[0], x), x)
         self.assertEqual(v3.line_metadata[0]["line_half_width_px"], v2.line_metadata[0]["line_half_width_px"])
@@ -1795,8 +1135,8 @@ class StableUnwrapV3CharacterBoxTest(unittest.TestCase):
         glyphs = [(x - 15, 115, x + 15, 185) for x in xs]
         page = self._synthetic(600, 300, {0: [(x, 150) for x in xs]}, glyphs, [],
                                ellipses=[(170, 150, 90, 30), (345, 150, 50, 30)])  # one blob over three characters
-        _, v2_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v2", None, "v2")
-        v3, v3_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", {0: [[153, 113, 187, 187]]}, "v3")
+        _, v2_polygons, _ = self._run(*page, "v2", None, "v2")
+        v3, v3_polygons, _ = self._run(*page, "v3", {0: [[153, 113, 187, 187]]}, "v3")
         self.assertEqual(v3.line_metadata[0]["character_box_superseded_component_count"], 0)
         for glyph in (glyphs[0], glyphs[2]):  # the unboxed neighbours under the same blob
             self.assertGreaterEqual(self._cover(v3_polygons[0], glyph), self._cover(v2_polygons[0], glyph) - 0.01)
@@ -1811,9 +1151,9 @@ class StableUnwrapV3CharacterBoxTest(unittest.TestCase):
         points = [(cx + radius * math.cos(a), cy + radius * math.sin(a)) for a in angles]
         page = self._synthetic(600, 600, {0: points + [points[0]]},
                                [(x - 12, y - 12, x + 12, y + 12) for x, y in points], [(x, y, 7) for x, y in points])
-        _, v2_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v2", None, "v2")
+        _, v2_polygons, _ = self._run(*page, "v2", None, "v2")
         x, y = points[0]  # the top character: the ring is cut there
-        _, v3_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", {0: [[x - 14, y - 59, x + 14, y + 14]]}, "v3")
+        _, v3_polygons, _ = self._run(*page, "v3", {0: [[x - 14, y - 59, x + 14, y + 14]]}, "v3")
         area_v2, area_v3 = (Polygon(p).buffer(0).area for p in (v2_polygons[0], v3_polygons[0]))
         self.assertLess(area_v3, area_v2 * 1.1)  # the box adds its own area, not a band round the ring
         # far from the box only the polygon simplification (a fixed point budget) can move the outline
@@ -1824,8 +1164,8 @@ class StableUnwrapV3CharacterBoxTest(unittest.TestCase):
         xs = [100, 170, 240, 310]
         glyphs = [(x - 15, 130, x + 15, 170) for x in xs]
         page = self._synthetic(600, 300, {0: [(x, 150) for x in xs]}, glyphs, [])  # CRAFT found nothing on the line
-        v2, v2_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v2", None, "v2")
-        v3, v3_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", {0: [[154, 128, 186, 172]]}, "v3")
+        v2, v2_polygons, _ = self._run(*page, "v2", None, "v2")
+        v3, v3_polygons, _ = self._run(*page, "v3", {0: [[154, 128, 186, 172]]}, "v3")
         self.assertTrue(v2.line_metadata[0]["image_fallback_used"])
         self.assertTrue(v3.line_metadata[0]["image_fallback_used"])
         for glyph in glyphs:
@@ -1834,7 +1174,7 @@ class StableUnwrapV3CharacterBoxTest(unittest.TestCase):
     def test_a_one_character_line_whose_blob_the_box_replaced_is_the_box(self):
         page = self._synthetic(400, 300, {0: [(200, 150)]}, [(170, 110, 230, 190), (232, 140, 330, 160)],
                                [(200, 150, 12)])  # a long ink stroke touches the character
-        v3, v3_polygons, _ = self._run(*page, "local_polygons_stable_unwrap_v3", {0: [[168, 108, 232, 192]]}, "v3")
+        v3, v3_polygons, _ = self._run(*page, "v3", {0: [[168, 108, 232, 192]]}, "v3")
         self.assertFalse(v3.line_metadata[0]["image_fallback_used"])
         self.assertGreater(self._cover(v3_polygons[0], (168, 108, 232, 192)), 0.97)
         self.assertLess(self._cover(v3_polygons[0], (240, 140, 330, 160)), 0.05)  # the stroke is not grown in

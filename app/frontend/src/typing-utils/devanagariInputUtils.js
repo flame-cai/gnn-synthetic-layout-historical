@@ -4,9 +4,8 @@ import {
     potentialVowelKeys, vowelReplacementMap, sequencePrefixes,
     miscMap, simpleInsertMap, // Import new maps
     handleSingleConsonant, insertCharacter, replacePreviousChars,
-    applyDependentVowel, insertConsonantSequence, replaceConsonantSequence,
+    applyDependentVowel, replaceConsonantSequence,
     applyNukta, // Import new helper
-    logCharactersBeforeCursor,
     HALANT, ZWNJ, ZWJ, NUKTA, ANUSVARA, VISARGA, CANDRABINDU, DANDA, DOUBLE_DANDA, OM // Import constants
   } from './InputClusterCode.js'
   
@@ -130,18 +129,15 @@ import {
                 ZWNJ +
                 newValue.slice(newCursorPosition);
             newCursorPosition += 1;
-            console.log('Backspace: inserted ZWNJ to keep the edit boundary from forming a new conjunct');
         }
 
         devanagariRef.value = newValue;
         input.value = newValue;
         input.setSelectionRange(newCursorPosition, newCursorPosition);
-        logCharactersBeforeCursor(input);
     };
   
     // --- Basic Filtering ---
     if (event.metaKey || event.ctrlKey || event.altKey) {
-        console.log("Ignoring Ctrl/Meta/Alt key press");
         return;
     }
   
@@ -150,16 +146,12 @@ import {
           // Allow Shift + '.' for Nukta trigger? Or other specific combos?
           // For now, treat Shift + non-letter as potentially ignorable or map explicitly
           if (key === '.') { // Allow Shift + '.' if needed later for something else?
-               // effectiveKey = '>'; // Example if Shift+. has meaning
-               console.log("Shift + . detected, treating as '.' for now");
                effectiveKey = '.'; // Treat as period for now, can change if needed
           } else {
-              console.log("Ignoring Shift + Symbol key press:", key);
               lastEffectiveKey = null;
               return;
           }
      } else if (key.length > 1 && key !== 'Backspace') {
-         console.log(`Ignoring functional key: ${key}`);
          lastEffectiveKey = null;
          return;
      } else if (event.shiftKey && key.length === 1 && key.match(/[A-Z]/)) {
@@ -175,20 +167,8 @@ import {
      } else if (key === '.') { // Allow period
           effectiveKey = '.';
      } else {
-          console.log(`Key "${key}" might pass to fallback or be ignored`);
-          // Decide whether to ignore unmapped symbols or let them pass
-          // Let's ignore unmapped symbols for now to avoid unexpected chars
-          // You can remove this 'return' to allow them.
-          // lastEffectiveKey = null; // Reset if ignoring
-          // return;
-          effectiveKey = key; // Allow pass-through for now
+          effectiveKey = key; // Any other key passes through to the fallback below
      }
-  
-  
-    console.log("-------------------------");
-    console.log(`Effective Key: ${effectiveKey} (at pos ${cursorPosition}) | Last Key: ${lastEffectiveKey}`);
-    console.log("State BEFORE processing:");
-    logCharactersBeforeCursor(input);
   
     const charM1 = currentValue[cursorPosition - 1];
     const charM2 = currentValue[cursorPosition - 2];
@@ -202,7 +182,6 @@ import {
         event.preventDefault();
         const sequence = HALANT + ZWNJ;
         insertCharacter(input, devanagariRef, sequence, cursorPosition);
-        console.log('Inserted explicit halant + ZWNJ');
         lastEffectiveKey = effectiveKey;
         return;
     }
@@ -212,30 +191,25 @@ import {
         lastEffectiveKey = null; // Reset sequence tracking
         pendingVowelPrefix = null;
         if (dependentVowelSigns.has(charM1)) {
-            console.log('Backspace: reopening consonant after removing dependent vowel');
             if (reopenConsonantClusterBeforeMark()) return;
         }
         if (vowelModifierSigns.has(charM1) && consonantClusterBefore(cursorPosition - 1)) {
-            console.log('Backspace: reopening bare consonant after removing vowel modifier');
             if (reopenConsonantClusterBeforeMark()) return;
         }
         if (charM1 === ZWNJ && charM2 === HALANT && cursorPosition >=3 ) {
             event.preventDefault();
-            console.log('Backspace: removing Base/Modifier + Halant + ZWNJ'); // Nukta case C+Nukta+H+ZWNJ needs different handling? No, 3 chars works.
             const newValue = currentValue.slice(0, cursorPosition - 3) + currentValue.slice(cursorPosition);
             commitBackspaceEdit(newValue, cursorPosition - 3);
             return;
         }
          else if (charM2 === HALANT && cursorPosition >= 2) {
              event.preventDefault();
-             console.log('Backspace: Removed last char, Inserted ZWNJ after halant (original logic)');
              const newValue = currentValue.slice(0, cursorPosition - 1) + currentValue.slice(cursorPosition);
              commitBackspaceEdit(newValue, cursorPosition - 1, { protectTrailingHalant: true });
              return;
          }
         else {
-            console.log('Backspace: Default behavior');
-            queueMicrotask(() => { devanagariRef.value = input.value; logCharactersBeforeCursor(input); });
+            queueMicrotask(() => { devanagariRef.value = input.value; });
             return;
         }
     }
@@ -281,7 +255,6 @@ import {
                         vowel,
                         cursorPosition,
                     );
-                    console.log(`Applied ${rule.context} vowel alias ${vowelKey}: ${vowel}`);
                     lastEffectiveKey = effectiveKey;
                     return;
                 }
@@ -323,7 +296,6 @@ import {
     ) {
         event.preventDefault();
         replacePreviousChars(input, devanagariRef, 4, charM4 + dependentVowelMap['Ru'], cursorPosition);
-        console.log(`Applied vocalic R matra via R+u: ${charM4}${dependentVowelMap['Ru']}`);
         lastEffectiveKey = effectiveKey;
         return;
     }
@@ -347,7 +319,6 @@ import {
     let miscSequenceHandled = false;
     if (lastEffectiveKey && sequencePrefixes[lastEffectiveKey]?.includes(effectiveKey)) {
           potentialMiscSequence = lastEffectiveKey + effectiveKey;
-          console.log("Potential Misc sequence:", potentialMiscSequence);
   
           // Check for MM (Chandrabindu)
           if (potentialMiscSequence === 'MM' && charM1 === ANUSVARA) {
@@ -370,7 +341,6 @@ import {
                    applyNukta(input, devanagariRef, cursorPosition); // Use helper
                    miscSequenceHandled = true;
               } else {
-                  console.log("Nukta (.N) sequence detected but invalid context.");
                   // Prevent default insertion of 'N'? Or allow 'N'? Let's prevent.
                   event.preventDefault();
                   // Don't set miscSequenceHandled = true, let 'N' be potentially handled later if needed
@@ -400,16 +370,13 @@ import {
         if (charM1 === ZWNJ && charM2 === HALANT) {
             // We are after C + H + ZWNJ. Replace ZWNJ with H. Net effect: remove ZWNJ.
              replacePreviousChars(input, devanagariRef, 1, '', cursorPosition); // Remove ZWNJ
-             console.log("Applied explicit halant (q): Removed ZWNJ after existing Halant.");
         } else if (charM1 === ZWNJ) {
              // After explicit HALANT+ZWNJ (` key). Replace ZWNJ with just HALANT.
              replacePreviousChars(input, devanagariRef, 1, HALANT, cursorPosition);
-             console.log("Applied explicit halant (q): Replaced ZWNJ with Halant.");
         }
         else {
             // Insert HALANT after a vowel or a consonant+matra
             insertCharacter(input, devanagariRef, HALANT, cursorPosition);
-            console.log("Applied explicit halant (q): Inserted Halant.");
         }
         lastEffectiveKey = effectiveKey;
         return;
@@ -423,10 +390,7 @@ import {
     let aaMatra = null;
     if (effectiveKey === 'a' || effectiveKey === 'A') {
         aaMatra = dependentVowelMap['a']; // Should be 'ा'
-    } else if (effectiveKey === 'aa' || effectiveKey === 'AA') { // If you have 'aa'/'AA' mapping
-        aaMatra = dependentVowelMap['aa']; // Should also be 'ा'
     }
-    // Add more else if for other 'a'-like keys if necessary
 
     // 1. Handle Schwa Deletion: C + Halant + ZWNJ + 'a'/'A'  --->  C
     if (isSchwaDeletionKey && cursorPosition >= 2 && charM1 === ZWNJ && charM2 === HALANT) {
@@ -434,19 +398,17 @@ import {
         // Action: Pressing 'a' or 'A' removes Halant + ZWNJ, leaving just charM3.
         event.preventDefault();
         replacePreviousChars(input, devanagariRef, 2, '', cursorPosition); // Removes the last 2 chars (Halant + ZWNJ)
-        console.log(`Schwa Deletion by '${effectiveKey}': Removed H+ZWNJ after '${charM3}' to form full consonant.`);
         lastEffectiveKey = effectiveKey; // Update last key
         return; // Crucial: exit after handling
     }
 
-    // 2. Handle 'aa' Matra Application: C + 'a'/'A'/'aa'/'AA'  --->  C + ा
+    // 2. Handle 'aa' Matra Application: C + 'a'/'A'  --->  C + ा
     // This executes if the schwa deletion didn't happen (e.g., cursor is after a full consonant).
     if (aaMatra === 'ा' && charM1 && isBareDevanagariConsonant(charM1)) {
         // Context: charM1 is a bare consonant (e.g., 'क', 'ख')
         // Action: Pressing an 'a'-like key appends the 'ा' matra.
         event.preventDefault();
         replacePreviousChars(input, devanagariRef, 1, charM1 + aaMatra, cursorPosition); // Replaces charM1 with charM1 + 'ा'
-        console.log(`'${effectiveKey}' applied Matra '${aaMatra}' to bare consonant '${charM1}'.`);
         lastEffectiveKey = effectiveKey; // Update last key
         return; // Crucial: exit after handling
     }
@@ -460,18 +422,12 @@ import {
   
         if (cursorPosition >= 3 && charM1 === ZWNJ && charM2 === HALANT) {
             // Preceded by C + H + ZWNJ. Replace H+ZWNJ with modifier.
-            // Base char is charM3
-            const baseChar = charM3;
             replacePreviousChars(input, devanagariRef, 2, modifier, cursorPosition); // Remove H+ZWNJ, add modifier
-            console.log(`Applied modifier ${modifier} after ${baseChar} (replacing H+ZWNJ)`);
         } else if (cursorPosition > 0 && charM1 !== HALANT) {
              // Preceded by a full character (Vowel or C+Matra). Append modifier.
              insertCharacter(input, devanagariRef, modifier, cursorPosition);
-             console.log(`Appended modifier ${modifier} after ${charM1}`);
         } else {
             // Context not suitable (e.g., start of input, after halant without ZWNJ)
-            console.log(`Cannot apply modifier ${modifier} in current context.`);
-            // Optionally insert with dotted circle: insertCharacter(input, devanagariRef, '\u25CC' + modifier, cursorPosition);
         }
         lastEffectiveKey = effectiveKey;
         return;
@@ -490,19 +446,17 @@ import {
           if (!isConsonantContext && !isConsonantReplacementContext) {
               event.preventDefault();
               insertCharacter(input, devanagariRef, DANDA, cursorPosition);
-              console.log("Inserted Danda (|)");
               lastEffectiveKey = effectiveKey; // Treat as sequence starter for 'ff'
               return;
           }
           // Otherwise, let it fall through to consonant handling below.
-          console.log("'f' key pressed in consonant context, will be handled as 'फ'");
       }
   
   
     // --- Consonant Sequence Completion (Triples, Doubles) ---
     // Keep this logic exactly as it was
     const tripleMappings = tripleCharMap[effectiveKey];
-    if (tripleMappings && cursorPosition >= 5) { /* ... triple check logic ... */
+    if (tripleMappings && cursorPosition >= 5) {
         if (charM1 === ZWNJ && charM2 === HALANT && charM4 === HALANT) {
             const precedingSequence = charM5 + charM3;
             if (tripleMappings[precedingSequence]) {
@@ -520,7 +474,7 @@ import {
          }
     }
     const doubleMappings = doubleCharMap[effectiveKey];
-    if (doubleMappings && cursorPosition >= 3) { /* ... double check logic ... */
+    if (doubleMappings && cursorPosition >= 3) {
          if (charM1 === ZWNJ && charM2 === HALANT) {
             const precedingBase = charM3;
             if (doubleMappings[precedingBase]) {
@@ -536,7 +490,6 @@ import {
     let potentialVowelSequence = '';
     if (lastEffectiveKey && sequencePrefixes[lastEffectiveKey]?.includes(effectiveKey) && potentialVowelKeys.has(effectiveKey[0])) {
          potentialVowelSequence = lastEffectiveKey + effectiveKey;
-          console.log("Potential Vowel sequence:", potentialVowelSequence);
           if (combinedVowelMap[potentialVowelSequence]) {
               const isDependentContext = charM1 === ZWNJ && charM2 === HALANT && cursorPosition >= 3;
               const isVowelReplacementContext = vowelReplacementMap[charM1]?.[effectiveKey];
@@ -545,20 +498,15 @@ import {
                   event.preventDefault();
                   const replacementChar = vowelReplacementMap[charM1][effectiveKey];
                   replacePreviousChars(input, devanagariRef, 1, replacementChar, cursorPosition);
-                  console.log(`Vowel Replacement: ${charM1} + ${effectiveKey} -> ${replacementChar}`);
                   lastEffectiveKey = effectiveKey; return;
               } else if (isDependentContext && dependentVowelMap[potentialVowelSequence]) {
                   event.preventDefault();
                   applyDependentVowel(input, devanagariRef, dependentVowelMap[potentialVowelSequence], cursorPosition);
-                  console.log(`Applied complex matra: ${dependentVowelMap[potentialVowelSequence]}`);
                   lastEffectiveKey = effectiveKey; return;
               } else if (!isDependentContext && independentVowelMap[potentialVowelSequence]) {
                   event.preventDefault();
                   insertCharacter(input, devanagariRef, independentVowelMap[potentialVowelSequence], cursorPosition);
-                  console.log(`Inserted complex independent vowel: ${independentVowelMap[potentialVowelSequence]}`);
                   lastEffectiveKey = effectiveKey; return;
-              } else {
-                   console.log(`Sequence ${potentialVowelSequence} valid but context mismatch?`);
               }
         }
     }
@@ -567,7 +515,6 @@ import {
           event.preventDefault();
           const replacementChar = vowelReplacementMap[charM1][effectiveKey];
           replacePreviousChars(input, devanagariRef, 1, replacementChar, cursorPosition);
-          console.log(`Vowel Replacement (single key): ${charM1} + ${effectiveKey} -> ${replacementChar}`);
           lastEffectiveKey = effectiveKey; return;
      }
      // Single Vowel / Single Consonant Handling
@@ -583,12 +530,10 @@ import {
         } else if (devCons) {
             event.preventDefault();
             replacePreviousChars(input, devanagariRef, 1, devCons + HALANT + ZWNJ, cursorPosition);
-            console.log(`Forming conjunct: Removed ZWNJ, added ${devCons}+H+ZWNJ`);
             lastEffectiveKey = effectiveKey; return;
         } else if (devIndep) {
              event.preventDefault();
              replacePreviousChars(input, devanagariRef, 2, devIndep, cursorPosition);
-             console.log(`WARN: Independent vowel after C+H+ZWNJ. Replaced H+ZWNJ with ${devIndep}`);
              lastEffectiveKey = effectiveKey; return;
         }
     } else {
@@ -611,7 +556,6 @@ import {
             event.preventDefault();
             const standaloneMatra = '\u25CC' + devDep;
             insertCharacter(input, devanagariRef, standaloneMatra, cursorPosition);
-            console.log(`WARN: Dependent vowel in independent context. Inserted ${standaloneMatra}`);
             lastEffectiveKey = effectiveKey; return;
         }
     }
@@ -626,10 +570,8 @@ import {
   
   
     // --- Fallback ---
-    console.log(`Key "${effectiveKey}" not handled by custom logic. Default behavior might occur.`);
     lastEffectiveKey = effectiveKey; // Update last key even if default occurs
     queueMicrotask(() => {
         devanagariRef.value = input.value;
-        logCharactersBeforeCursor(input);
     });
   }

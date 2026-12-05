@@ -4,8 +4,7 @@ import sys
 import torch
 import hashlib
 
-# --- NEW IMPORTS FOR LOCAL OCR ---
-# Ensure we can import from the recognition folder
+# Local OCR: make the recognition folder importable.
 sys.path.append(os.path.join(os.path.dirname(__file__), 'recognition'))
 
 try:
@@ -47,21 +46,16 @@ from dotenv import load_dotenv
 import concurrent.futures
 load_dotenv() 
 import traceback
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageOps
 from urllib.parse import quote
 
 from google.api_core import retry
 from google.genai import types
 
 
-# from recognition.recognize_manuscript_text import recognize_manuscript_text
-# cd recognition
-# python recognize_manuscript_text.py complex_layout
-
-
 
 # Import your existing pipelines
-from inference import process_new_manuscript
+from inference import resize_manuscript_images
 from gnn_inference import run_gnn_prediction_for_page, generate_xml_and_images_for_page
 from recognition.line_segmentation.reading_direction import (
     default_reading_direction_metadata_path,
@@ -80,7 +74,6 @@ from recognition.auto_orientation import (
     auto_orientation_transform_from_custom,
     has_explicit_reading_direction_annotation,
 )
-from segmentation.utils import load_images_from_folder
 from job_orchestrator import JobOrchestrator
 from ocr_active_learning_runtime import (
     configure_runtime,
@@ -105,7 +98,6 @@ from craft_detection import (
     add_detection_listener as add_craft_detection_listener,
     ensure_page_detected as ensure_craft_page_detected,
     freeze_page_detection as freeze_craft_page_detection,
-    is_jit_manuscript,
     jit_marker as craft_jit_marker,
     list_manuscript_page_ids,
     queue_prefetch as queue_craft_prefetch,
@@ -204,8 +196,7 @@ def _write_manuscript_processing_settings(
         },
     }
     if craft_detection is not None:
-        # Marks a just-in-time detection manuscript (craft_detection.py);
-        # manuscripts without it keep the legacy upload-time artifacts.
+        # The just-in-time detection marker (craft_detection.jit_marker()).
         settings["craft_detection"] = dict(craft_detection)
     settings_path = _manuscript_processing_settings_path(manuscript_path)
     settings_path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
@@ -1021,7 +1012,6 @@ def get_ocr_context():
         return OCR_GLOBAL_CONTEXT
     except Exception as e:
         print(f"Failed to load OCR model: {e}")
-        import traceback
         traceback.print_exc()
         return None
 
@@ -1114,7 +1104,6 @@ def _run_local_recognition_internal(manuscript, page, checkpoint_path=None, chec
         return result
 
     except Exception as e:
-        import traceback
         traceback.print_exc()
         print(f"Local Recognition Error: {e}")
         return {}
@@ -1157,15 +1146,10 @@ def upload_manuscript():
             file.save(os.path.join(images_path, file.filename))
 
     try:
-        # Resize only: no bulk CRAFT pass. Each page is detected when it is
-        # first opened or prefetched, and its pipeline-visualization stages 1-3
-        # are queued after that detection instead of here.
-        process_new_manuscript(
-            manuscript_path,
-            target_longest_side=longest_side,
-            min_distance=min_distance,
-            run_detection=False,
-        )
+        # Resize only. Each page is detected when it is first opened or
+        # prefetched, and its pipeline-visualization stages 1-3 are queued
+        # after that detection.
+        resize_manuscript_images(manuscript_path, target_longest_side=longest_side)
         processed_pages = list_manuscript_page_ids(manuscript_path) or []
         if processed_pages:
             # The GUI opens the first page next; start detecting it now.
@@ -1173,7 +1157,6 @@ def upload_manuscript():
 
         return jsonify({"message": "Processed successfully", "pages": processed_pages})
     except Exception as e:
-        import traceback
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
@@ -1183,8 +1166,7 @@ def get_pages(name):
     Returns list of pages and the ID of the most recently edited page based on XML mtime.
     """
     manuscript_path = Path(UPLOAD_FOLDER) / name
-    # Legacy manuscripts list their upload-time detections (gnn-dataset dims
-    # files); JIT manuscripts list every resized image, detected or not.
+    # Every resized image, detected or not.
     pages = list_manuscript_page_ids(manuscript_path)
     if pages is None:
         return jsonify({"pages": [], "last_edited": None}), 404
@@ -1258,7 +1240,7 @@ def start_manuscript_layout_backfill(name):
 
 @app.route('/manuscript/<name>/craft-active-learning', methods=['GET'])
 def get_manuscript_craft_active_learning(name):
-    """CRAFT learning status; reads only (legacy manuscripts: available=false)."""
+    """CRAFT learning status; reads only."""
     manuscript_path = Path(UPLOAD_FOLDER) / name
     if not manuscript_path.exists():
         return jsonify({"error": "Manuscript not found"}), 404
@@ -1274,18 +1256,10 @@ def get_manuscript_craft_active_learning(name):
 
 @app.route('/manuscript/<name>/craft-active-learning', methods=['POST'])
 def set_manuscript_craft_active_learning(name):
-    """Turn CRAFT learning on or off for a JIT manuscript (stored server-side)."""
+    """Turn CRAFT learning on or off for a manuscript (stored server-side)."""
     manuscript_path = Path(UPLOAD_FOLDER) / name
     if not manuscript_path.exists():
         return jsonify({"error": "Manuscript not found"}), 404
-    if not is_jit_manuscript(manuscript_path):
-        return jsonify(
-            {
-                "error": "Character detection learning is only available for manuscripts "
-                "uploaded with just-in-time detection.",
-                "craft_active_learning": summarize_manuscript_craft_active_learning(manuscript_path),
-            }
-        ), 409
     try:
         _configure_active_learning_runtime()
         enabled = bool((request.get_json(silent=True) or {}).get("enabled", False))
@@ -1307,11 +1281,9 @@ def get_recognition_readers():
 def get_page_prediction(manuscript, page):
     manuscript_path = Path(UPLOAD_FOLDER) / manuscript
     try:
-        # JIT manuscripts: make sure this page has raw CRAFT artifacts from the
-        # manuscript's active CRAFT checkpoint (detect on first open, re-detect
-        # an unsaved page after a promotion). Legacy manuscripts: a no-op.
-        # Deliberately here and not inside run_gnn_prediction_for_page, which
-        # experiment code runs on manuscript copies.
+        # Make sure this page has raw CRAFT artifacts from the manuscript's
+        # active CRAFT checkpoint (detect on first open, re-detect an unsaved
+        # page after a promotion) before the GNN reads them.
         craft_detection_result = ensure_craft_page_detected(
             manuscript_path, page, reason="open", orchestrator=JOB_ORCHESTRATOR
         )
@@ -1382,12 +1354,11 @@ def get_page_prediction(manuscript, page):
                 textbox_labels=graph_data.get('textbox_labels', []),
             ),
         }
-        # The likely next page is detected in the background (JIT only).
+        # The likely next page is detected in the background.
         queue_craft_prefetch_after(manuscript_path, page, orchestrator=JOB_ORCHESTRATOR)
         return jsonify(response)
         
     except Exception as e:
-        import traceback
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
@@ -1848,7 +1819,6 @@ def _run_gemini_recognition_internal(
         return { "text": final_map, "confidences": final_confidences }
 
     except Exception as e:
-        import traceback
         traceback.print_exc()
         print(f"Internal Recognition Error: {e}")
         return {"error": str(e)}
@@ -1924,8 +1894,8 @@ def save_correction(manuscript, page):
         data.get('textboxLabels'),
         len(nodes_data),
     )
-    # Ground-truth convention since 2026-11-14: a double danda is ॥; a typed ।। is
-    # paired on save (recognition/text_alphabet.py). Nothing else in the text changes.
+    # Ground-truth convention: a double danda is ॥; a typed ।। is paired on save
+    # (recognition/text_alphabet.py). Nothing else in the text changes.
     text_content = _pair_dandas_in_text_content(data.get('textContent'))
     reading_direction_annotations = data.get('readingDirectionAnnotations') or []
     
@@ -1994,10 +1964,10 @@ def save_correction(manuscript, page):
                     traceback.print_exc()
             line_segmentation_args = _load_manuscript_line_segmentation_args(manuscript_path)
             layout_artifacts_regenerated = True
-            # JIT manuscripts: the page's raw CRAFT detection freezes here, at
-            # the first save that writes its corrected graph, restoring the
-            # detection this client loaded if it was replaced since. A no-op
-            # for legacy manuscripts; a failure costs CRAFT supervision only.
+            # The page's raw CRAFT detection freezes here, at the first save
+            # that writes its corrected graph, restoring the detection this
+            # client loaded if it was replaced since. A failure costs CRAFT
+            # supervision only.
             craft_freeze = None
             try:
                 craft_freeze = freeze_craft_page_detection(
@@ -2058,8 +2028,8 @@ def save_correction(manuscript, page):
             save_scope=save_scope,
             orchestrator=JOB_ORCHESTRATOR,
         )
-        # CRAFT learning (JIT manuscripts only) records its revision and, when
-        # enabled, queues its job before the GNN job, so the character detector
+        # CRAFT learning records its revision and, when enabled, queues its
+        # job before the GNN job, so the character detector
         # is updated first. Like layout learning it never fails the save.
         try:
             craft_active_learning_result = handle_post_craft_save(
@@ -2161,7 +2131,6 @@ def save_correction(manuscript, page):
             )
 
         if run_recognition: 
-            # --- MODIFIED: Robust background task with engine switch & logging ---
             checkpoint_path, checkpoint_id, _ = _get_manuscript_local_checkpoint(manuscript)
 
             def background_task(m, p, engine, local_checkpoint_path, local_checkpoint_id):
@@ -2223,7 +2192,6 @@ def save_correction(manuscript, page):
         return jsonify(result)
 
     except Exception as e:
-        import traceback
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
@@ -2381,11 +2349,6 @@ def answer_text_recovery_prompt(manuscript, page):
         "answer": answer,
         "textRecovery": build_text_recovery_state(manuscript_root, page, current_xml_path=xml_path),
     })
-
-
-@app.route('/save-graph/<manuscript>/<page>', methods=['POST'])
-def save_generated_graph(manuscript, page):
-    return jsonify({"status": "ok"})
 
 
 def _zip_directory(zf, source_dir, archive_root):
@@ -2611,87 +2574,5 @@ def download_results(manuscript):
         download_name=f'{manuscript}_results.zip'
     )
 
-@app.route('/save-overlay/<manuscript>/<page>', methods=['POST'])
-def save_overlay(manuscript, page):
-    try:
-        data = request.json
-        manuscript_path = Path(UPLOAD_FOLDER) / manuscript
-        
-        dimensions = data.get('dimensions', None)
-        
-        # 1. Load Original Image
-        original_dir = manuscript_path / "images"
-        orig_img_path = None
-        for ext in ['.jpg', '.jpeg', '.png', '.tif', '.tiff', '.JPG', '.JPEG', '.PNG', '.AVIF', '.avif', '.jp2']:
-            candidate = original_dir / f"{page}{ext}"
-            if candidate.exists():
-                orig_img_path = candidate
-                break
-                
-        if not orig_img_path:
-            orig_img_path = manuscript_path / "images_resized" / f"{page}.jpg"
-            if not orig_img_path.exists():
-                return jsonify({"error": "Image not found"}), 404
-                
-        # Open as RGBA for proper blending
-        img = Image.open(orig_img_path).convert("RGBA")
-        
-        # 2. Resize to match graph coordinates
-        if dimensions and len(dimensions) == 2:
-            target_size = (int(dimensions[0]), int(dimensions[1]))
-            img = img.resize(target_size, Image.Resampling.LANCZOS)
-        
-        # 3. Simulate Frontend CSS: opacity: 0.7 over background-color: #121212
-        # #121212 in RGB is (18, 18, 18)
-        background = Image.new("RGBA", img.size, (18, 18, 18, 255))
-        
-        # Set image opacity to 0.7 (255 * 0.7 = 178)
-        img_alpha = img.copy()
-        img_alpha.putalpha(178)
-        
-        # Alpha composite to blend the dark background and the image
-        img = Image.alpha_composite(background, img_alpha).convert("RGB")
-        draw = ImageDraw.Draw(img)
-        
-        graph = data.get('graph', {})
-        nodes = graph.get('nodes', [])
-        edges = graph.get('edges', [])
-        
-        # Compensation for scaleFactor = 0.7 in the UI
-        # UI edge width = 4  --> 4 / 0.7 = 5.7 (round to 6)
-        # UI node radius = 7 --> 7 / 0.7 = 10
-        line_width = 6
-        r = 10
-        
-        # 4. Draw edges (using UI colors: #f44336 or #FF0000)
-        for edge in edges:
-            source_idx = edge.get('source')
-            target_idx = edge.get('target')
-            
-            if source_idx < len(nodes) and target_idx < len(nodes):
-                n1 = nodes[source_idx]
-                n2 = nodes[target_idx]
-                color = "#f44336" if edge.get('modified') else "#FF0000"
-                draw.line([(n1['x'], n1['y']), (n2['x'], n2['y'])], fill=color, width=line_width)
-                
-        # 5. Draw nodes (using UI color: #000000 / Black)
-        for node in nodes:
-            x, y = node['x'], node['y']
-            draw.ellipse([(x-r, y-r), (x+r, y+r)], fill="#000000")
-            
-        export_dir = manuscript_path / "overlay_exports"
-        export_dir.mkdir(parents=True, exist_ok=True)
-        
-        save_path = export_dir / f"{page}_overlay.jpg"
-        img.save(save_path, "JPEG", quality=95)
-        
-        print(f"[{page}] Overlay successfully saved to {save_path}")
-        return jsonify({"message": "Overlay saved successfully", "path": str(save_path)})
-        
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({"error": str(e)}), 500
-        
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5001, debug=True)

@@ -1,17 +1,12 @@
 """Layout geometry of a manuscript, measured on its corrected pages.
 
-Ported from the CRAFT recipe iteration 6 (2026-11-13,
-``experiments/craft_recipe_iterations/it6/README.md``).
-
 * ``pitch``: median distance from a corrected node to the nearest node of the
   same text line (the character pitch).
 * ``line_gap``: median distance from a corrected node to the nearest node of
   another line; ``None`` when the pages have a single line.
 
-Both are in heatmap px. They come from the pages corrected so far, so every rule
-that uses them (anchored detection in ``fusion.py``, geometry-aware edit
-selection in ``targets.py``) adapts to the manuscript without per-manuscript
-settings.
+Both are in heatmap px. CRAFT fine-tuning records the geometry of its training
+pages in each checkpoint's detection sidecar.
 """
 
 from __future__ import annotations

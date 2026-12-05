@@ -3,7 +3,6 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -18,16 +17,7 @@ if str(APP_ROOT) not in sys.path:
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from recognition.active_learning import (
-    RecognitionInferenceResult,
-    _estimate_background_fill,
-    _foreground_mask,
-    _rotated_bbox_fits,
-    apply_ocr_training_augmentation,
-    choose_sibling_checkpoint,
-    prepare_incremental_finetune_dataset,
-    select_best_sibling_checkpoint,
-)
+from recognition.active_learning import prepare_incremental_finetune_dataset
 from recognition.dataset import AlignCollate, Batch_Balanced_Dataset
 from recognition.lmdb_tools import create_lmdb_dataset
 from recognition.pagexml_line_dataset import (
@@ -119,6 +109,7 @@ def _build_batch_balanced_dataset(root: Path, labels: list[str]) -> Batch_Balanc
         imgW=2000,
         PAD=True,
         width_policy="batch_max_pad",
+        online_augmentation="random_affine_warp",
         manualSeed=1111,
         shuffle_train_each_epoch=True,
         data_filtering_off=True,
@@ -137,72 +128,13 @@ class RecognitionActiveLearningUnitTest(unittest.TestCase):
         if tmp_root.exists():
             shutil.rmtree(tmp_root)
 
-    def test_selector_prefers_lower_page_cer_checkpoint(self):
-        cases = [
-            ("best_accuracy.pth", 0.21, 0.34),
-            ("best_norm_ED.pth", 0.34, 0.21),
-        ]
-        for expected_name, accuracy_cer, norm_ed_cer in cases:
-            with self.subTest(expected_name=expected_name):
-                experiment_dir = _make_workspace_tmp(f"selector_{expected_name.replace('.', '_')}")
-                (experiment_dir / "best_accuracy.pth").write_bytes(b"acc")
-                (experiment_dir / "best_norm_ED.pth").write_bytes(b"ned")
-
-                def fake_inference(checkpoint_path, prepared_pages, output_root=None, **kwargs):
-                    filename = Path(checkpoint_path).name
-                    page_cer = accuracy_cer if filename == "best_accuracy.pth" else norm_ed_cer
-                    return RecognitionInferenceResult(
-                        checkpoint_path=str(checkpoint_path),
-                        prediction_folder=None,
-                        per_page_seconds={},
-                        total_seconds=0.0,
-                        aggregate_metrics={"page_cer": page_cer, "line_cer": page_cer},
-                        per_page_metrics=[{"page_id": "p1", "page_cer": page_cer, "line_cer": page_cer}],
-                        per_line_predictions=[],
-                    )
-
-                with patch("recognition.active_learning.run_checkpoint_on_prepared_pages", side_effect=fake_inference):
-                    selected_checkpoint, selected_name, selector_metrics = select_best_sibling_checkpoint(
-                        experiment_dir,
-                        prepared_pages=[],
-                    )
-
-                self.assertEqual(selected_name, expected_name)
-                self.assertEqual(selected_checkpoint.name, expected_name)
-                self.assertIn("lower than", selector_metrics["reason"])
-
-    def test_best_norm_ed_strategy_skips_page_cer_selector(self):
-        experiment_dir = _make_workspace_tmp("selector_skip_best_norm_ed")
-        (experiment_dir / "best_accuracy.pth").write_bytes(b"acc")
-        (experiment_dir / "best_norm_ED.pth").write_bytes(b"ned")
-
-        with patch(
-            "recognition.active_learning.run_checkpoint_on_prepared_pages",
-            side_effect=AssertionError("page-CER selector should be skipped"),
-        ):
-            selected_checkpoint, selected_name, selector_metrics = choose_sibling_checkpoint(
-                experiment_dir,
-                prepared_pages=[],
-                strategy="best_norm_ed",
-            )
-
-        self.assertEqual(selected_name, "best_norm_ED.pth")
-        self.assertEqual(selected_checkpoint.name, "best_norm_ED.pth")
-        self.assertEqual(selector_metrics["selection_strategy"], "best_norm_ed")
-        self.assertIn("prefers best_norm_ED.pth", selector_metrics["reason"])
-
-    def test_align_collate_width_policy_uses_global_or_batch_max_padding(self):
+    def test_align_collate_pads_each_batch_to_its_widest_line(self):
         image_a = Image.fromarray(np.full((20, 40), 200, dtype=np.uint8), mode="L")
         image_b = Image.fromarray(np.full((20, 80), 200, dtype=np.uint8), mode="L")
         batch = [(image_a, "a"), (image_b, "b")]
 
-        global_collate = AlignCollate(
-            imgH=50,
-            imgW=2000,
-            keep_ratio_with_pad=True,
-            width_policy="global_2000_pad",
-            return_metadata=True,
-        )
+        with self.assertRaises(ValueError):
+            AlignCollate(imgH=50, imgW=2000, keep_ratio_with_pad=True, width_policy="global_2000_pad")
         batch_collate = AlignCollate(
             imgH=50,
             imgW=2000,
@@ -211,44 +143,16 @@ class RecognitionActiveLearningUnitTest(unittest.TestCase):
             return_metadata=True,
         )
 
-        global_tensors, _, global_meta = global_collate(batch)
         batch_tensors, _, batch_meta = batch_collate(batch)
 
-        self.assertEqual(global_tensors.shape[-1], 2000)
         self.assertEqual(batch_tensors.shape[-1], 200)
-        self.assertEqual([item["resized_width"] for item in global_meta], [100, 200])
+        self.assertEqual([item["resized_width"] for item in batch_meta], [100, 200])
         self.assertEqual([item["padded_width"] for item in batch_meta], [200, 200])
 
         narrow_image = Image.fromarray(np.full((1000, 40), 200, dtype=np.uint8), mode="L")
         narrow_tensors, _, narrow_meta = batch_collate([(narrow_image, "narrow")])
         self.assertEqual(narrow_tensors.shape[-1], 32)
         self.assertEqual(narrow_meta[0]["padded_width"], 32)
-
-    def test_cer_weighted_oversampling_replication_is_capped(self):
-        root = _make_workspace_tmp("oversampling")
-        prepared_page = _make_prepared_page(root, "p1", [("0001", "abc"), ("0002", "def")])
-
-        with patch(
-            "recognition.active_learning.score_page_difficulty",
-            return_value={
-                "structure_line_id_1": {"line_id": "line_1", "line_cer": 0.0, "replication": 1},
-                "structure_line_id_2": {"line_id": "line_2", "line_cer": 1.8, "replication": 4},
-            },
-        ):
-            dataset_bundle = prepare_incremental_finetune_dataset(
-                [prepared_page],
-                root / "materialized",
-                base_checkpoint=root / "dummy.pth",
-                validation_ratio=0.0,
-                oversampling_policy="cer_weighted",
-                augmentation_policy="none",
-            )
-
-        self.assertEqual(dataset_bundle["manifest"]["replication_lookup"]["p1__word_0001.png"], 1)
-        self.assertEqual(dataset_bundle["manifest"]["replication_lookup"]["p1__word_0002.png"], 4)
-        self.assertEqual(dataset_bundle["logical_train_sample_count"], 2)
-        self.assertEqual(dataset_bundle["train_sample_count"], 5)
-        self.assertEqual(dataset_bundle["train_materialized_count"], 5)
 
     def test_incremental_finetune_dataset_skips_one_and_two_node_lines(self):
         root = _make_workspace_tmp("skip_short_baseline_lines")
@@ -266,10 +170,7 @@ class RecognitionActiveLearningUnitTest(unittest.TestCase):
         dataset_bundle = prepare_incremental_finetune_dataset(
             [prepared_page],
             root / "materialized",
-            base_checkpoint=root / "dummy.pth",
             validation_ratio=0.0,
-            oversampling_policy="none",
-            augmentation_policy="none",
         )
 
         self.assertTrue((Path(prepared_page.finetune_dataset_dir) / "test" / "word_0001.png").exists())
@@ -346,35 +247,6 @@ class RecognitionActiveLearningUnitTest(unittest.TestCase):
             [FINETUNE_SKIP_REASON_SHORT_BASELINE, FINETUNE_SKIP_REASON_SHORT_BASELINE, None],
         )
 
-    def test_background_plus_rotation_materializes_ten_extra_train_variants_only(self):
-        root = _make_workspace_tmp("bgrot_variants")
-        prepared_page = _make_prepared_page(root, "p1", [("0001", "abc")])
-
-        dataset_bundle = prepare_incremental_finetune_dataset(
-            [prepared_page],
-            root / "materialized",
-            base_checkpoint=root / "dummy.pth",
-            validation_ratio=0.0,
-            oversampling_policy="none",
-            augmentation_policy="background_plus_rotation",
-            background_plus_rotation_variant_count=10,
-            optimizer_name="adam",
-            shuffle_train_each_epoch=True,
-        )
-
-        expected_variant_labels = ["base"] + [f"bgrot{index:02d}" for index in range(1, 11)]
-        self.assertEqual(dataset_bundle["manifest"]["background_plus_rotation_variant_count"], 10)
-        self.assertEqual(dataset_bundle["manifest"]["optimizer_name"], "adam")
-        self.assertTrue(dataset_bundle["manifest"]["shuffle_train_each_epoch"])
-        self.assertEqual(dataset_bundle["train_variant_labels"], expected_variant_labels)
-        self.assertEqual(dataset_bundle["val_variant_labels"], ["base"])
-        self.assertEqual(dataset_bundle["train_materialized_count"], 11)
-        self.assertEqual(dataset_bundle["val_materialized_count"], 1)
-
-        train_rows = dataset_bundle["manifest"]["train_variant_counts"]
-        self.assertEqual(train_rows["base"], 1)
-        self.assertEqual(train_rows["bgrot10"], 1)
-
     def test_loader_shuffle_contract_recreates_iterator_with_seeded_generator(self):
         root = _make_workspace_tmp("loader_shuffle")
         dataset = _build_batch_balanced_dataset(root, ["a", "b", "c", "d"])
@@ -395,25 +267,6 @@ class RecognitionActiveLearningUnitTest(unittest.TestCase):
         self.assertEqual(dataset.train_loader_metadata[0]["generator_seed"], 1111)
         self.assertIsInstance(dataset.train_loader_generators[0], torch.Generator)
         self.assertGreaterEqual(dataset.iterator_recreation_counts[0], 1)
-
-    def test_augmentation_keeps_shape_and_non_empty_foreground(self):
-        image = np.full((40, 80), 200, dtype=np.uint8)
-        image[10:30, 20:60] = 30
-
-        augmented, metadata = apply_ocr_training_augmentation(
-            image,
-            augmentation_policy="background_plus_rotation",
-            seed=7,
-        )
-
-        background_fill = _estimate_background_fill(image)
-        original_foreground = _foreground_mask(image, background_fill)
-        augmented_background = int(np.clip(background_fill + metadata["background_delta"], 0, 255))
-
-        self.assertEqual(augmented.shape, image.shape)
-        self.assertTrue(_foreground_mask(augmented, augmented_background).any())
-        self.assertLessEqual(abs(metadata["applied_rotation_degrees"]), 5.0)
-        self.assertTrue(_rotated_bbox_fits(original_foreground, metadata["applied_rotation_degrees"]))
 
 
 if __name__ == "__main__":

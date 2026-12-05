@@ -1,3 +1,11 @@
+"""Manuscript-local GNN fine-tuning for the app's layout active learning.
+
+`app/layout_active_learning_runtime.py` calls this from its isolated job
+process: a per-save step (`augment_corrected_graph_page` +
+`fine_tune_gnn_checkpoint`) or a pooled backfill/rebase
+(`run_pooled_gnn_finetuning`), both configured by
+`app/pretrained_gnn/gnn_active_learning.yaml`.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -7,7 +15,6 @@ import math
 import multiprocessing
 import os
 import random
-import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -93,21 +100,12 @@ class GNNStepResult:
 
 
 @dataclass(frozen=True)
-class GNNLadderResult:
-    checkpoint_by_count: dict[int, Path]
-    step_metadata_by_count: dict[int, Path]
-    summary_path: Path
-    recipe: GNNFineTuningRecipe
-
-
-@dataclass(frozen=True)
 class GNNPooledResult:
     """One checkpoint trained over every supplied page at once.
 
-    The ladder exists so the experiment can report a 1/2/3-page curve. When all
-    corrected pages are already in hand -- a GUI backfill or rebase -- there is
-    nothing to approximate, so every page contributes all of its augmentations
-    to every epoch and the history-replay subsample is not used.
+    When all corrected pages are already in hand -- a backfill or rebase --
+    every page contributes all of its augmentations to every epoch and the
+    history-replay subsample is not used.
     """
 
     output_checkpoint: Path
@@ -194,11 +192,15 @@ def load_gnn_finetuning_recipe(config_path: str | Path) -> GNNFineTuningRecipe:
     expected_model_class = str(payload["expected_model_class"])
     expected_backbone_class = str(payload["expected_backbone_class"])
     trainable_scope = str(payload["trainable_scope"])
-    deleted_node_supervision = dict(payload["deleted_node_supervision"])
+    if bool(dict(payload["deleted_node_supervision"]).get("enabled", False)):
+        raise ValueError(
+            f"deleted_node_supervision is not supported; set enabled: false in {path}."
+        )
+    deleted_node_supervision = {"enabled": False}
 
     if augmentation_config.general.num_augmentations_per_sample != 50:
         raise ValueError(
-            "The downstream GNN fine-tuning experiment requires exactly 50 "
+            "GNN fine-tuning requires exactly 50 "
             f"augmentations per page; {augmentation_path} specifies "
             f"{augmentation_config.general.num_augmentations_per_sample}."
         )
@@ -211,31 +213,6 @@ def load_gnn_finetuning_recipe(config_path: str | Path) -> GNNFineTuningRecipe:
         raise ValueError(
             f"Unsupported GNN trainable_scope {trainable_scope!r}."
         )
-    deleted_node_supervision_enabled = bool(
-        deleted_node_supervision.get("enabled", False)
-    )
-    if deleted_node_supervision_enabled:
-        match_tolerance = float(
-            deleted_node_supervision["match_tolerance_image_pixels"]
-        )
-        if match_tolerance < 0.0:
-            raise ValueError(
-                "deleted_node_supervision.match_tolerance_image_pixels must "
-                "be nonnegative."
-            )
-        noise_label = int(deleted_node_supervision["noise_textline_label"])
-        if noise_label != -1:
-            raise ValueError(
-                "Deleted CRAFT nodes must use noise_textline_label -1 so the "
-                "ground-truth edge builder gives them no positive edges."
-            )
-        deleted_node_supervision = {
-            "enabled": True,
-            "match_tolerance_image_pixels": match_tolerance,
-            "noise_textline_label": noise_label,
-        }
-    else:
-        deleted_node_supervision = {"enabled": False}
     required_training_keys = {
         "epochs",
         "batch_size",
@@ -280,241 +257,6 @@ def _corrected_graph_source_paths(source_dir: Path, page_id: str) -> dict[str, P
             f"Corrected GNN supervision is incomplete for page {page_id}: {missing}"
         )
     return paths
-
-
-def _raw_graph_source_paths(source_dir: Path, page_id: str) -> dict[str, Path]:
-    paths = {
-        "dims": source_dir / f"{page_id}_dims.txt",
-        "inputs_normalized": source_dir / f"{page_id}_inputs_normalized.txt",
-        "inputs_unnormalized": source_dir / f"{page_id}_inputs_unnormalized.txt",
-    }
-    missing = [str(path) for path in paths.values() if not path.is_file()]
-    if missing:
-        raise FileNotFoundError(
-            f"Raw CRAFT GNN inputs are incomplete for page {page_id}: {missing}"
-        )
-    return paths
-
-
-def _load_points(path: Path) -> np.ndarray:
-    points = np.loadtxt(path, ndmin=2)
-    if points.ndim != 2 or points.shape[1] != 3:
-        raise ValueError(
-            f"Expected an N x 3 point matrix in {path}, got {points.shape}."
-        )
-    return points
-
-
-def _match_raw_to_corrected_nodes(
-    raw_points_normalized: np.ndarray,
-    corrected_points_normalized: np.ndarray,
-    *,
-    image_scale: float,
-    tolerance_image_pixels: float,
-) -> tuple[dict[int, int], dict[int, float]]:
-    """Greedily match original CRAFT points to unchanged corrected points."""
-    unmatched_corrected = set(range(len(corrected_points_normalized)))
-    matches: dict[int, int] = {}
-    match_distances: dict[int, float] = {}
-    for raw_index, raw_point in enumerate(raw_points_normalized):
-        nearest = min(
-            (
-                (
-                    float(
-                        np.linalg.norm(
-                            (
-                                corrected_points_normalized[corrected_index, :2]
-                                - raw_point[:2]
-                            )
-                            * image_scale
-                        )
-                    ),
-                    corrected_index,
-                )
-                for corrected_index in unmatched_corrected
-            ),
-            default=(float("inf"), None),
-        )
-        distance, corrected_index = nearest
-        if (
-            corrected_index is not None
-            and distance <= float(tolerance_image_pixels)
-        ):
-            matches[raw_index] = corrected_index
-            match_distances[raw_index] = distance
-            unmatched_corrected.remove(corrected_index)
-    return matches, match_distances
-
-
-def prepare_deleted_node_supervision_page(
-    *,
-    page_id: str,
-    raw_source_dir: Path,
-    corrected_source_dir: Path,
-    output_dir: Path,
-    recipe: GNNFineTuningRecipe,
-) -> dict:
-    """Append only deleted original CRAFT nodes as noise-labelled supervision."""
-    raw_paths = _raw_graph_source_paths(raw_source_dir, page_id)
-    corrected_paths = _corrected_graph_source_paths(
-        corrected_source_dir,
-        page_id,
-    )
-    source_hashes = {
-        "raw": {
-            name: _sha256(path) for name, path in sorted(raw_paths.items())
-        },
-        "corrected": {
-            name: _sha256(path)
-            for name, path in sorted(corrected_paths.items())
-        },
-    }
-    manifest_path = output_dir / f"{page_id}_deleted_node_manifest.json"
-    output_paths = {
-        name: output_dir / f"{page_id}_{suffix}"
-        for name, suffix in {
-            "dims": "dims.txt",
-            "inputs_normalized": "inputs_normalized.txt",
-            "inputs_unnormalized": "inputs_unnormalized.txt",
-            "labels_textline": "labels_textline.txt",
-        }.items()
-    }
-    supervision_config = dict(recipe.deleted_node_supervision)
-    if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        outputs_valid = all(
-            path.is_file()
-            and manifest.get("output_sha256", {}).get(name) == _sha256(path)
-            for name, path in output_paths.items()
-        )
-        if (
-            manifest.get("source_sha256") == source_hashes
-            and manifest.get("deleted_node_supervision") == supervision_config
-            and outputs_valid
-        ):
-            return manifest
-        raise RuntimeError(
-            "Refusing to reuse stale deleted-node supervision for "
-            f"{page_id}: {output_dir}"
-        )
-    if any(path.exists() for path in output_paths.values()):
-        raise RuntimeError(
-            "Deleted-node supervision outputs exist without a valid manifest "
-            f"for {page_id}: {output_dir}"
-        )
-
-    raw_normalized = _load_points(raw_paths["inputs_normalized"])
-    raw_unnormalized = _load_points(raw_paths["inputs_unnormalized"])
-    corrected_normalized = _load_points(
-        corrected_paths["inputs_normalized"]
-    )
-    corrected_unnormalized = _load_points(
-        corrected_paths["inputs_unnormalized"]
-    )
-    corrected_labels = np.atleast_1d(
-        np.loadtxt(corrected_paths["labels_textline"], dtype=int)
-    )
-    if len(raw_normalized) != len(raw_unnormalized):
-        raise ValueError(f"Raw point-count mismatch for page {page_id}.")
-    if not (
-        len(corrected_normalized)
-        == len(corrected_unnormalized)
-        == len(corrected_labels)
-    ):
-        raise ValueError(f"Corrected point/label-count mismatch for page {page_id}.")
-
-    raw_dims = np.atleast_1d(np.loadtxt(raw_paths["dims"]))
-    corrected_dims = np.atleast_1d(np.loadtxt(corrected_paths["dims"]))
-    if raw_dims.size < 2 or corrected_dims.size < 2:
-        raise ValueError(f"Malformed dimensions for page {page_id}.")
-    if not np.allclose(raw_dims[:2], corrected_dims[:2]):
-        raise ValueError(
-            f"Raw and corrected dimensions differ for page {page_id}: "
-            f"{raw_dims[:2]} vs {corrected_dims[:2]}."
-        )
-
-    image_scale = 2.0 * float(max(raw_dims[0], raw_dims[1]))
-    matches, match_distances = _match_raw_to_corrected_nodes(
-        raw_normalized,
-        corrected_normalized,
-        image_scale=image_scale,
-        tolerance_image_pixels=float(
-            supervision_config["match_tolerance_image_pixels"]
-        ),
-    )
-    deleted_raw_indices = tuple(
-        sorted(set(range(len(raw_normalized))) - set(matches))
-    )
-    if deleted_raw_indices:
-        deleted_indices_array = np.asarray(deleted_raw_indices, dtype=int)
-        output_normalized = np.concatenate(
-            (corrected_normalized, raw_normalized[deleted_indices_array]),
-            axis=0,
-        )
-        output_unnormalized = np.concatenate(
-            (corrected_unnormalized, raw_unnormalized[deleted_indices_array]),
-            axis=0,
-        )
-        output_labels = np.concatenate(
-            (
-                corrected_labels,
-                np.full(
-                    len(deleted_raw_indices),
-                    int(supervision_config["noise_textline_label"]),
-                    dtype=int,
-                ),
-            )
-        )
-    else:
-        output_normalized = corrected_normalized.copy()
-        output_unnormalized = corrected_unnormalized.copy()
-        output_labels = corrected_labels.copy()
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(corrected_paths["dims"], output_paths["dims"])
-    np.savetxt(
-        output_paths["inputs_normalized"],
-        output_normalized,
-        fmt="%.6f %.6f %.6f",
-    )
-    np.savetxt(
-        output_paths["inputs_unnormalized"],
-        output_unnormalized,
-        fmt="%.6f %.6f %.6f",
-    )
-    np.savetxt(output_paths["labels_textline"], output_labels, fmt="%d")
-
-    corrected_unmatched_count = (
-        len(corrected_normalized) - len(set(matches.values()))
-    )
-    manifest = {
-        "schema_version": 1,
-        "kind": "fine_tuning_deleted_craft_node_supervision",
-        "page_id": page_id,
-        "raw_source_dir": str(raw_source_dir.resolve()),
-        "corrected_source_dir": str(corrected_source_dir.resolve()),
-        "source_sha256": source_hashes,
-        "deleted_node_supervision": supervision_config,
-        "raw_node_count": len(raw_normalized),
-        "corrected_node_count": len(corrected_normalized),
-        "matched_raw_node_count": len(matches),
-        "recovered_deleted_raw_node_count": len(deleted_raw_indices),
-        "recovered_deleted_raw_node_indices": list(deleted_raw_indices),
-        "corrected_unmatched_node_count_left_untouched": (
-            corrected_unmatched_count
-        ),
-        "maximum_match_distance_image_pixels": max(
-            match_distances.values(),
-            default=0.0,
-        ),
-        "output_node_count": len(output_normalized),
-        "deleted_nodes_have_no_positive_ground_truth_edges": True,
-        "output_sha256": {
-            name: _sha256(path) for name, path in output_paths.items()
-        },
-    }
-    _write_json(manifest_path, manifest)
-    return manifest
 
 
 def _augmentation_output_is_valid(
@@ -584,7 +326,7 @@ def augment_corrected_graph_page(
         if any(output_dir.iterdir()):
             raise RuntimeError(
                 "Refusing to mix stale GNN augmentation artifacts. Use a new "
-                f"experiment output root or inspect: {output_dir}"
+                f"output root or inspect: {output_dir}"
             )
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1047,195 +789,12 @@ def fine_tune_gnn_checkpoint(
     )
 
 
-def run_gnn_finetuning_ladder(
-    *,
-    manuscript_root: str | Path,
-    train_page_ids: Iterable[str],
-    base_checkpoint: str | Path,
-    output_root: str | Path,
-    config_path: str | Path,
-    fine_tune_step_fn: Callable[..., GNNStepResult] | None = None,
-) -> GNNLadderResult:
-    """Build the sequential 1/2/3-page GNN checkpoint ladder for one fold."""
-    selected_train = tuple(str(page_id) for page_id in train_page_ids)
-    if not selected_train:
-        raise ValueError("The GNN fine-tuning ladder requires training pages.")
-    manuscript_root = Path(manuscript_root)
-    base_checkpoint = Path(base_checkpoint)
-    output_root = Path(output_root)
-    raw_graph_dir = manuscript_root / "gnn-dataset"
-    corrected_graph_dir = (
-        manuscript_root / "layout_analysis_output" / "gnn-format"
-    )
-    recipe = load_gnn_finetuning_recipe(config_path)
-    if not base_checkpoint.is_file():
-        raise FileNotFoundError(f"Pretrained GNN checkpoint not found: {base_checkpoint}")
-    if not corrected_graph_dir.is_dir():
-        raise FileNotFoundError(
-            f"Corrected graph-format labels not found: {corrected_graph_dir}"
-        )
-    if recipe.deleted_node_supervision["enabled"] and not raw_graph_dir.is_dir():
-        raise FileNotFoundError(
-            f"Raw CRAFT graph-format inputs not found: {raw_graph_dir}"
-        )
-
-    deleted_node_supervision_enabled = bool(
-        recipe.deleted_node_supervision["enabled"]
-    )
-    if deleted_node_supervision_enabled:
-        training_graph_dir = output_root / "deleted_node_supervision"
-        supervision_by_page = {
-            page_id: prepare_deleted_node_supervision_page(
-                page_id=page_id,
-                raw_source_dir=raw_graph_dir,
-                corrected_source_dir=corrected_graph_dir,
-                output_dir=training_graph_dir,
-                recipe=recipe,
-            )
-            for page_id in selected_train
-        }
-    else:
-        training_graph_dir = corrected_graph_dir
-        supervision_by_page = {}
-    augmentations_by_page: dict[str, tuple[str, ...]] = {}
-    augmentation_dirs_by_page: dict[str, Path] = {}
-    for page_index, page_id in enumerate(selected_train):
-        augmentation_dir = output_root / "aug" / f"{page_index + 1:02d}"
-        augmentation_dirs_by_page[page_id] = augmentation_dir
-        augmentations_by_page[page_id] = augment_corrected_graph_page(
-            page_id=page_id,
-            page_index=page_index,
-            source_dir=training_graph_dir,
-            output_dir=augmentation_dir,
-            recipe=recipe,
-        )
-
-    processed_augmented_by_page = {
-        page_id: {
-            augmented_id: _process_graph_or_fail(
-                augmented_id,
-                augmentation_dirs_by_page[page_id],
-                recipe.preprocessing_config,
-            )
-            for augmented_id in augmented_ids
-        }
-        for page_id, augmented_ids in augmentations_by_page.items()
-    }
-    processed_original_by_page = {
-        page_id: _process_graph_or_fail(
-            page_id,
-            training_graph_dir,
-            recipe.preprocessing_config,
-        )
-        for page_id in selected_train
-    }
-
-    if fine_tune_step_fn is None:
-        fine_tune_step_fn = fine_tune_gnn_checkpoint
-    checkpoint_by_count: dict[int, Path] = {}
-    metadata_by_count: dict[int, Path] = {}
-    current_checkpoint = base_checkpoint
-    base_seed = int(recipe.augmentation_config.general.base_seed)
-    step_summaries = []
-
-    for step_index, current_page_id in enumerate(selected_train, start=1):
-        history_page_ids = selected_train[: step_index - 1]
-        current_augmented_ids = augmentations_by_page[current_page_id]
-        training_sample_ids = list(current_augmented_ids)
-        training_data = [
-            processed_augmented_by_page[current_page_id][page_id]
-            for page_id in current_augmented_ids
-        ]
-        history_replay_ids: dict[str, tuple[str, ...]] = {}
-        for history_index, history_page_id in enumerate(history_page_ids):
-            replay_ids = select_history_replay_page_ids(
-                augmentations_by_page[history_page_id],
-                replay_ratio=recipe.history_replay_ratio,
-                seed=base_seed + step_index * 10_000 + history_index,
-            )
-            history_replay_ids[history_page_id] = replay_ids
-            training_sample_ids.extend(replay_ids)
-            training_data.extend(
-                processed_augmented_by_page[history_page_id][page_id]
-                for page_id in replay_ids
-            )
-
-        validation_page_ids = selected_train[:step_index]
-        validation_data = [
-            processed_original_by_page[page_id]
-            for page_id in validation_page_ids
-        ]
-        result = fine_tune_step_fn(
-            base_checkpoint=current_checkpoint,
-            training_data=training_data,
-            validation_data=validation_data,
-            output_dir=output_root / "steps" / f"{step_index:02d}_{current_page_id}",
-            recipe=recipe,
-            step_index=step_index,
-            current_page_id=current_page_id,
-            history_page_ids=history_page_ids,
-            training_sample_ids=tuple(training_sample_ids),
-            validation_page_ids=validation_page_ids,
-        )
-        current_checkpoint = Path(result.output_checkpoint)
-        checkpoint_by_count[step_index] = current_checkpoint
-        metadata_by_count[step_index] = Path(result.metadata_path)
-        step_summaries.append(
-            {
-                "step_index": step_index,
-                "current_page_id": current_page_id,
-                "history_page_ids": list(history_page_ids),
-                "history_replay_ids": {
-                    page_id: list(replay_ids)
-                    for page_id, replay_ids in history_replay_ids.items()
-                },
-                "training_sample_count": len(training_sample_ids),
-                "validation_page_ids": list(validation_page_ids),
-                "checkpoint_path": str(current_checkpoint.resolve()),
-                "checkpoint_sha256": _sha256(current_checkpoint),
-                "fine_tune_metadata_path": str(Path(result.metadata_path).resolve()),
-                "selected_epoch": result.selected_epoch,
-                "selected_metric": result.selected_metric,
-            }
-        )
-
-    summary_path = _write_json(
-        output_root / "ladder_summary.json",
-        {
-            "schema_version": 1,
-            "kind": "downstream_ocr_fold_local_gnn_finetuning_ladder",
-            "manuscript_root": str(manuscript_root.resolve()),
-            "raw_graph_source_dir": str(raw_graph_dir.resolve()),
-            "corrected_graph_source_dir": str(corrected_graph_dir.resolve()),
-            "training_graph_source_dir": str(training_graph_dir.resolve()),
-            "deleted_node_supervision_dir": (
-                str(training_graph_dir.resolve())
-                if deleted_node_supervision_enabled
-                else None
-            ),
-            "deleted_node_supervision_by_page": supervision_by_page,
-            "train_page_ids": list(selected_train),
-            "base_checkpoint": str(base_checkpoint.resolve()),
-            "base_checkpoint_sha256": _sha256(base_checkpoint),
-            "recipe": recipe.metadata(),
-            "steps": step_summaries,
-        },
-    )
-    return GNNLadderResult(
-        checkpoint_by_count=checkpoint_by_count,
-        step_metadata_by_count=metadata_by_count,
-        summary_path=summary_path,
-        recipe=recipe,
-    )
-
-
 def run_pooled_gnn_finetuning(
     *,
     page_graph_dirs: dict,
     base_checkpoint: str | Path,
     output_root: str | Path,
     config_path: str | Path,
-    raw_graph_dirs: dict | None = None,
     step_index: int = 1,
     kind: str = "pooled_gnn_finetune",
     fine_tune_step_fn: Callable[..., GNNStepResult] | None = None,
@@ -1247,7 +806,7 @@ def run_pooled_gnn_finetuning(
     is what lets the app train from per-revision snapshots rather than from
     live files a later edit could change underneath the job.
 
-    Every page is augmented exactly as the ladder augments it, then all
+    Every page is augmented as a per-save step augments it, then all
     augmentations are pooled into a single training set and the un-augmented
     originals become the validation set. Hyperparameters are untouched: this
     changes the data schedule, not the recipe.
@@ -1261,32 +820,7 @@ def run_pooled_gnn_finetuning(
         raise FileNotFoundError(f"Parent GNN checkpoint not found: {base_checkpoint}")
 
     recipe = load_gnn_finetuning_recipe(config_path)
-    deleted_node_supervision_enabled = bool(recipe.deleted_node_supervision["enabled"])
-    raw_graph_dirs = {str(key): Path(value) for key, value in (raw_graph_dirs or {}).items()}
-    if deleted_node_supervision_enabled:
-        missing_raw = [page_id for page_id in ordered_pages if page_id not in raw_graph_dirs]
-        if missing_raw:
-            raise FileNotFoundError(
-                "Deleted-node supervision is enabled but raw CRAFT graph inputs "
-                f"were not supplied for: {missing_raw}"
-            )
-
-    training_graph_dirs: dict[str, Path] = {}
-    supervision_by_page: dict[str, dict] = {}
-    for page_id in ordered_pages:
-        corrected_dir = Path(page_graph_dirs[page_id])
-        if not deleted_node_supervision_enabled:
-            training_graph_dirs[page_id] = corrected_dir
-            continue
-        supervision_dir = output_root / "deleted_node_supervision" / page_id
-        supervision_by_page[page_id] = prepare_deleted_node_supervision_page(
-            page_id=page_id,
-            raw_source_dir=raw_graph_dirs[page_id],
-            corrected_source_dir=corrected_dir,
-            output_dir=supervision_dir,
-            recipe=recipe,
-        )
-        training_graph_dirs[page_id] = supervision_dir
+    training_graph_dirs = {page_id: Path(page_graph_dirs[page_id]) for page_id in ordered_pages}
 
     augmentations_by_page: dict[str, tuple[str, ...]] = {}
     augmentation_dirs_by_page: dict[str, Path] = {}
@@ -1344,8 +878,8 @@ def run_pooled_gnn_finetuning(
                 page_id: str(Path(page_graph_dirs[page_id]).resolve())
                 for page_id in ordered_pages
             },
-            "deleted_node_supervision_enabled": deleted_node_supervision_enabled,
-            "deleted_node_supervision_by_page": supervision_by_page,
+            "deleted_node_supervision_enabled": False,
+            "deleted_node_supervision_by_page": {},
             "augmentations_per_page": recipe.augmentations_per_page,
             "training_sample_count": len(training_sample_ids),
             "validation_page_ids": list(ordered_pages),

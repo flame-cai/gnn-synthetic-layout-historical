@@ -75,7 +75,7 @@ class RecognitionFineTuningPagePlusHistoryUnitTest(unittest.TestCase):
         if tmp_root.exists():
             shutil.rmtree(tmp_root)
 
-    def test_prepare_incremental_dataset_uses_current_page_plus_ten_history_lines_and_shuffles(self):
+    def test_prepare_incremental_dataset_uses_current_page_plus_every_history_line_and_shuffles(self):
         root = _make_workspace_tmp("dataset_mix")
         current_page = _make_prepared_page(root, "page_03", 4)
         history_pages = [
@@ -86,14 +86,9 @@ class RecognitionFineTuningPagePlusHistoryUnitTest(unittest.TestCase):
         dataset_bundle = prepare_incremental_finetune_dataset(
             [current_page],
             root / "materialized",
-            base_checkpoint=root / "dummy.pth",
             validation_ratio=0.0,
-            oversampling_policy="none",
-            augmentation_policy="none",
             history_source_pages=history_pages,
-            history_sample_line_count=10,
             split_seed=17,
-            optimizer_name="adam",
             shuffle_train_each_epoch=True,
         )
 
@@ -101,11 +96,12 @@ class RecognitionFineTuningPagePlusHistoryUnitTest(unittest.TestCase):
         self.assertEqual(manifest["current_page_ids"], ["page_03"])
         self.assertEqual(manifest["history_source_page_ids"], ["page_01", "page_02"])
         self.assertEqual(manifest["current_page_line_count"], 4)
-        self.assertEqual(manifest["history_sample_requested_count"], 10)
-        self.assertEqual(manifest["history_sample_line_count"], 10)
-        self.assertEqual(manifest["num_samples"], 14)
-        self.assertEqual(dataset_bundle["logical_train_sample_count"], 14)
-        self.assertTrue(set(manifest["history_sample_page_ids"]).issubset({"page_01", "page_02"}))
+        self.assertEqual(manifest["history_sample_requested_count"], 12)
+        self.assertEqual(manifest["history_sample_line_count"], 12)
+        self.assertIsNone(manifest["history_sample_seed"])
+        self.assertEqual(manifest["num_samples"], 16)
+        self.assertEqual(dataset_bundle["logical_train_sample_count"], 16)
+        self.assertEqual(set(manifest["history_sample_page_ids"]), {"page_01", "page_02"})
 
         current_target_names = [
             f"{current_page.page_id}__{Path(record.flat_image_rel_path).name}"
@@ -119,7 +115,7 @@ class RecognitionFineTuningPagePlusHistoryUnitTest(unittest.TestCase):
             for line in dataset_bundle["train_gt_path"].read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
-        self.assertEqual(len(train_gt_order), 14)
+        self.assertEqual(len(train_gt_order), 16)
         self.assertNotEqual(train_gt_order, selected_order)
 
     def test_prepare_incremental_dataset_handles_first_page_without_history(self):
@@ -129,14 +125,9 @@ class RecognitionFineTuningPagePlusHistoryUnitTest(unittest.TestCase):
         dataset_bundle = prepare_incremental_finetune_dataset(
             [current_page],
             root / "materialized",
-            base_checkpoint=root / "dummy.pth",
             validation_ratio=0.0,
-            oversampling_policy="none",
-            augmentation_policy="none",
             history_source_pages=[],
-            history_sample_line_count=10,
             split_seed=17,
-            optimizer_name="adadelta",
             shuffle_train_each_epoch=True,
         )
 

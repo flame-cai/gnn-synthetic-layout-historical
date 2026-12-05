@@ -1,10 +1,8 @@
 """Manuscript-local CRAFT (character detector) active learning.
 
 The third lineage, next to OCR (`ocr_active_learning_runtime`) and the layout
-GNN (`layout_active_learning_runtime`), and like them a separate opt-in. It is
-available only for manuscripts uploaded in just-in-time detection mode
-(`craft_detection.py`); for every other manuscript each function here reports
-"unavailable" and writes nothing.
+GNN (`layout_active_learning_runtime`), and like them a separate opt-in. It
+trains the detector that just-in-time detection (`craft_detection.py`) uses.
 
 Loop:
 
@@ -17,17 +15,17 @@ Loop:
    region score the page was detected with (rounding at most ~5e-4; fine-tuning
    uses it as the teacher map for the page's targets). Older snapshots of the
    page are pruned unless a running or queued job may still read them.
-3. If the toggle is on and the page has at least one node edit (raw CRAFT
-   peaks versus corrected nodes, as `load_page` diffs them), one
+3. If the toggle is on and the page's training targets keep at least one edit
+   (`effective_edit_count`, from the recipe's targets on the snapshot), one
    `craft_fine_tune` job is queued; queued-not-started CRAFT jobs of the same
    manuscript are cancelled first, because every step replays all pages.
-4. The job (an isolated child process; skipped while the toggle is off) resolves the active checkpoint at
-   start, fine-tunes it on the latest usable revision of each edited page (the
-   24 most recent), writes the checkpoint's detection sidecar (recipe, its
-   fusion settings, and the layout geometry of the training pages), and
-   promotes the result. Later JIT detections use it: as a replacement for the
-   base detector, or, when the recipe enables fusion, as an editor of the base
-   detection (`craft_detection`, anchored detection).
+4. The job (an isolated child process; skipped while the toggle is off)
+   resolves the active checkpoint at start, fine-tunes it with the recipe
+   (`craft_finetuning.recipes`) on the latest usable revision of each edited
+   page (the `MAX_TRAINING_PAGES` most recent), writes the checkpoint's
+   detection sidecar (recipe name, detection settings, and the layout geometry
+   of the training pages), and promotes the result. Pages detected after that
+   use the fine-tuned checkpoint in place of the base detector.
 
 Inference outranks training: jobs wait out the same `not_before` head start as
 layout jobs, page opens never wait for training, and a page open that runs out
@@ -48,7 +46,7 @@ from pathlib import Path
 import numpy as np
 
 import craft_detection
-from craft_detection import is_jit_manuscript, read_provenance
+from craft_detection import read_provenance
 from job_orchestrator import JobOrchestrator, JobPriority, JobType, QueuedJob
 from manuscript_craft_registry import (
     BASE_CHECKPOINT_ID,
@@ -71,14 +69,11 @@ if str(_SRC_ROOT) not in sys.path:
 
 CRAFT_JOB_TYPES = frozenset({JobType.CRAFT_FINE_TUNE.value})
 
-_RECIPE_ENV = "CRAFT_RUNTIME_RECIPE_REVISION"
-_MAX_TRAINING_PAGES_ENV = "CRAFT_RUNTIME_MAX_TRAINING_PAGES"
-DEFAULT_MAX_TRAINING_PAGES = 24
-_TRAINING_START_DELAY_ENV = "CRAFT_RUNTIME_TRAINING_START_DELAY_SECONDS"
+MAX_TRAINING_PAGES = 24  # a job trains on the most recently corrected pages, at most this many
+# A queued job waits this long before it may start, so the page reads that usually follow a save
+# run first (as for the layout runtime); every interactive read pushes the deadline back again.
 DEFAULT_TRAINING_START_DELAY_SECONDS = 25.0
-_PRUNE_CHECKPOINTS_ENV = "CRAFT_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS"
 
-UNAVAILABLE_LABEL = "Only for manuscripts uploaded with just-in-time character detection"
 IDLE_LABEL = "Not improving character detection right now"
 
 _RUNTIME_STATE: dict = {"orchestrator": None}
@@ -114,48 +109,8 @@ def _get_orchestrator(orchestrator=None):
     return orchestrator or _RUNTIME_STATE.get("orchestrator")
 
 
-def _env_float(name: str, default: float) -> float:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    try:
-        return max(0.0, float(raw))
-    except (TypeError, ValueError):
-        return default
-
-
-def _env_flag_enabled(name: str, default: bool = True) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
-
-
-def max_training_pages() -> int:
-    try:
-        return max(1, int(os.environ.get(_MAX_TRAINING_PAGES_ENV) or DEFAULT_MAX_TRAINING_PAGES))
-    except ValueError:
-        return DEFAULT_MAX_TRAINING_PAGES
-
-
-def _deferred_start_timestamp() -> str | None:
-    delay = _env_float(_TRAINING_START_DELAY_ENV, DEFAULT_TRAINING_START_DELAY_SECONDS)
-    if delay <= 0:
-        return None
-    return (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat()
-
-
-def runtime_recipe_name() -> str:
-    """`CRAFT_RUNTIME_RECIPE_REVISION`, else `recipes.RUNTIME_CRAFT_RECIPE`
-    (``craft_recipe_4`` since 2026-11-19: drawn boxes as gold labels, and the
-    fine-tuned checkpoint detects alone; ``craft_recipe_3`` from 2026-11-18;
-    ``craft_recipe_2`` from 2026-11-14; ``craft_recipe_1`` before)."""
-    explicit = (os.environ.get(_RECIPE_ENV) or "").strip()
-    if explicit:
-        return explicit
-    from craft_finetuning import recipes
-
-    return str(recipes.RUNTIME_CRAFT_RECIPE)
+def _deferred_start_timestamp() -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=DEFAULT_TRAINING_START_DELAY_SECONDS)).isoformat()
 
 
 def _safe_slug(value: str) -> str:
@@ -172,20 +127,6 @@ def _job_still_pending(job: dict, orchestrator) -> bool:
         return True
     status = orchestrator.get_job_status(str(job.get("job_id"))) or {}
     return str(status.get("state") or "") in {"queued", "running", "requeued"}
-
-
-def _unavailable_payload() -> dict:
-    return {
-        "available": False,
-        "reason": "legacy_manuscript",
-        "enabled": False,
-        "code": "unavailable",
-        "label": UNAVAILABLE_LABEL,
-        "active_checkpoint_id": BASE_CHECKPOINT_ID,
-        "trained_page_count": 0,
-        "untrained_page_count": 0,
-        "pending_jobs": [],
-    }
 
 
 def _status_payload(registry: ManuscriptCraftRegistry, orchestrator=None) -> dict:
@@ -211,17 +152,14 @@ def _status_payload(registry: ManuscriptCraftRegistry, orchestrator=None) -> dic
 
 def summarize_manuscript_craft_active_learning(manuscript_root: str | Path, orchestrator=None) -> dict:
     """Status for the GUI; never writes (no registry is created by asking)."""
-    root = Path(manuscript_root)
-    if not is_jit_manuscript(root):
-        return _unavailable_payload()
-    return _status_payload(read_registry(root), _get_orchestrator(orchestrator))
+    return _status_payload(read_registry(Path(manuscript_root)), _get_orchestrator(orchestrator))
 
 
 def defer_craft_training_for_interactive_work(orchestrator=None, delay_seconds: float | None = None) -> list[str]:
     orchestrator = _get_orchestrator(orchestrator)
     if orchestrator is None or not hasattr(orchestrator, "defer_queued_jobs"):
         return []
-    delay = _env_float(_TRAINING_START_DELAY_ENV, DEFAULT_TRAINING_START_DELAY_SECONDS) if delay_seconds is None else float(delay_seconds)
+    delay = DEFAULT_TRAINING_START_DELAY_SECONDS if delay_seconds is None else float(delay_seconds)
     return orchestrator.defer_queued_jobs(delay, job_types=set(CRAFT_JOB_TYPES))
 
 
@@ -359,7 +297,7 @@ def _prune_page_snapshots(registry: ManuscriptCraftRegistry, page_id: str, newes
 
 def count_node_edits(snapshot_root: Path, page_id: str) -> dict:
     """Raw CRAFT peaks versus corrected nodes, exactly as fine-tuning sees them, and the edits the
-    runtime recipe's targets keep (``effective_edit_count``: moves resolved), which gate training."""
+    recipe's targets keep (``effective_edit_count``), which gate training."""
     from craft_finetuning.pages import load_page
 
     page = load_page(snapshot_root, page_id)
@@ -375,8 +313,8 @@ def count_node_edits(snapshot_root: Path, page_id: str) -> dict:
 
 
 def _effective_edit_count(snapshot_root: Path, page, raw_edits: int) -> int:
-    """Suppressed, merged, split and pasted edits of the page's target under the runtime recipe
-    (0 when every edit is a move). Falls back to the raw count if the target cannot be built."""
+    """Suppressed, merged and pasted (boxed) edits of the page's target under the recipe (a deleted
+    node the user re-boxed does not count). Falls back to the raw count if the target cannot be built."""
     if raw_edits < 1:
         return 0
     region_score = snapshot_root / craft_detection.REGION_SCORE_FILENAME
@@ -388,7 +326,7 @@ def _effective_edit_count(snapshot_root: Path, page, raw_edits: int) -> int:
 
         with np.load(region_score) as npz:
             teacher = np.asarray(npz["region_score"], dtype=np.float32)
-        counts = build_page_target(page, teacher, recipe_config(runtime_recipe_name()).target).counts
+        counts = build_page_target(page, teacher, recipe_config().target).counts
         return int(sum(int(counts.get(key, 0)) for key in ("suppressed", "merged", "split", "pasted")))
     except Exception:
         traceback.print_exc()
@@ -426,7 +364,7 @@ def _build_job(manuscript: str, manuscript_root: Path, trigger: dict | None, def
             "candidate_id": candidate_id,
             "page_id": trigger.get("page_id"),
             "revision_number": trigger.get("revision_number"),
-            "max_pages": max_training_pages(),
+            "max_pages": MAX_TRAINING_PAGES,
         },
         not_before=_deferred_start_timestamp() if defer_start else None,
     )
@@ -475,13 +413,12 @@ def handle_post_craft_save(
 ) -> dict:
     """Record a CRAFT revision for a supervised save and queue training if wanted.
 
-    Called after the layout artifacts are written. Never raises for a legacy
-    manuscript and never writes anything for one.
+    Called after the layout artifacts are written.
     """
     root = Path(manuscript_root)
     orchestrator = _get_orchestrator(orchestrator)
     result = {
-        "available": is_jit_manuscript(root),
+        "available": True,
         "supervision_present": False,
         "revision": None,
         "entered_active_learning": False,
@@ -489,10 +426,6 @@ def handle_post_craft_save(
         "canceled_job_ids": [],
         "reason": None,
     }
-    if not result["available"]:
-        result["reason"] = "legacy_manuscript"
-        result["craft_active_learning"] = _unavailable_payload()
-        return result
     if not is_craft_supervision(save_intent, save_scope, graph_payload):
         result["reason"] = "not_a_layout_commit"
         result["craft_active_learning"] = summarize_manuscript_craft_active_learning(root, orchestrator)
@@ -605,13 +538,8 @@ def handle_post_craft_save(
 def set_craft_active_learning_enabled(
     manuscript: str, manuscript_root: str | Path, enabled: bool, orchestrator=None
 ) -> dict:
-    """Store the toggle server-side; enabling with unlearned pages queues one job.
-
-    Raises `PermissionError` for a legacy manuscript (the route answers 409).
-    """
+    """Store the toggle server-side; enabling with unlearned pages queues one job."""
     root = Path(manuscript_root)
-    if not is_jit_manuscript(root):
-        raise PermissionError("CRAFT learning is only available for manuscripts uploaded with JIT detection")
     orchestrator = _get_orchestrator(orchestrator)
     with update_registry(root) as registry:
         was_enabled = registry.is_enabled()
@@ -651,7 +579,7 @@ def handle_orchestrator_event(event_name: str, job_status: dict) -> None:
         return
     payload = dict(job_status.get("payload") or {})
     manuscript_root = payload.get("manuscript_root") or job_status.get("manuscript_root")
-    if not manuscript_root or not is_jit_manuscript(manuscript_root):
+    if not manuscript_root:
         return
     job_id = str(job_status["job_id"])
     result = dict(job_status.get("result") or {})
@@ -750,23 +678,10 @@ def _training_device():
     return get_least_used_gpu()
 
 
-def _recipe_config(name: str):
-    from craft_finetuning.recipes import recipe_config
-
-    return recipe_config(name)
-
-
 def _finetune(pages, cfg, device, **kwargs):
     from craft_finetuning.train import finetune
 
     return finetune(pages, cfg, device, **kwargs)
-
-
-def _recipe_fusion(name: str) -> dict:
-    """The recipe's detection-time settings (``FusionConfig`` fields)."""
-    from craft_finetuning.recipes import fusion_config
-
-    return fusion_config(name).to_dict()
 
 
 def _layout_geometry(pages) -> dict | None:
@@ -799,9 +714,7 @@ def _prune_obsolete_checkpoints(registry: ManuscriptCraftRegistry) -> dict:
     Only ever under `active_learning/craft/checkpoints/`; base, active, previous
     active, the in-flight candidate and anything a pending job names survive.
     """
-    summary = {"enabled": _env_flag_enabled(_PRUNE_CHECKPOINTS_ENV, True), "pruned_checkpoint_ids": [], "errors": []}
-    if not summary["enabled"]:
-        return summary
+    summary = {"enabled": True, "pruned_checkpoint_ids": [], "errors": []}
     protected = registry.protected_checkpoint_ids()
     summary["protected_checkpoint_ids"] = sorted(protected)
     checkpoints_root = registry.checkpoints_root.resolve()
@@ -847,7 +760,7 @@ def run_craft_finetune_job(job_payload: dict) -> dict:
     root = Path(job_payload["manuscript_root"])
     manuscript = str(job_payload.get("manuscript") or root.name)
     candidate_id = str(job_payload["candidate_id"])
-    max_pages = int(job_payload.get("max_pages") or max_training_pages())
+    max_pages = int(job_payload.get("max_pages") or MAX_TRAINING_PAGES)
 
     # Selected under the registry lock, which also records what this job reads,
     # so snapshot pruning by a concurrent save cannot remove it. The parent is
@@ -867,10 +780,11 @@ def run_craft_finetune_job(job_payload: dict) -> dict:
     training_dir = start_registry.training_root / candidate_id
     tmp_checkpoint = candidate_dir / f".model.pth.{secrets.token_hex(4)}.tmp"
     try:
+        from craft_finetuning import recipes
+
         pages, maps, refs = _load_training_pages(root, manuscript, revisions)
-        recipe_name = runtime_recipe_name()
-        cfg = _recipe_config(recipe_name)
-        fusion = _recipe_fusion(recipe_name)  # resolved before training, so a bad entry fails fast
+        recipe_name = recipes.RUNTIME_CRAFT_RECIPE
+        cfg = recipes.recipe_config()
         device = _training_device()
         if getattr(device, "type", str(device)) == "cuda" and torch.cuda.is_available():
             torch.cuda.set_device(device)
@@ -913,7 +827,7 @@ def run_craft_finetune_job(job_payload: dict) -> dict:
                 "checkpoint_id": candidate_id,
                 "parent_checkpoint_id": parent_id,
                 "recipe": recipe_name,
-                "fusion": fusion,
+                "fusion": dict(recipes.SIDECAR_FUSION),
                 "geometry": _layout_geometry(pages),
                 "geometry_pages": [ref["page_id"] for ref in refs],
                 "created_at": utc_now_iso(),

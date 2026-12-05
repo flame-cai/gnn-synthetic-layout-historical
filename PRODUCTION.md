@@ -2,14 +2,13 @@
 
 This document describes the production behavior of the semi-automatic
 annotation and OCR app under `app/`: GUI runtime behavior, saved manuscript
-state, the production text-line strategy, local OCR inference, Gemini OCR
-integration, exports, active-learning jobs, telemetry, and operational
-validation.
+state, the text-line strategy, local OCR inference, Gemini OCR integration,
+exports, active-learning jobs, telemetry, and operational validation.
 
-Pipeline changes are evaluated on the method-agnostic benchmark
-`manuscript_benchmark` (a separate repository, release planned), checked out
-beside this one as `../manuscript_benchmark`. `benchmark_adapter/run_method.py`
-runs the production app there (see `benchmark_adapter/README.md`).
+The app is one *method* of the method-agnostic benchmark `manuscript_benchmark`
+(a separate repository, release planned), checked out beside this one as
+`../manuscript_benchmark`. `benchmark_adapter/run_method.py` runs the production
+app there (see `benchmark_adapter/README.md`).
 
 ## Purpose And Scope
 
@@ -23,63 +22,74 @@ The app supports manuscript digitization with human correction in the loop:
 - PAGE XML generation
 - OCR through Gemini or the local OCR checkpoint family
 - manual OCR text correction
-- PAGE XML, line-image, OCR-training-format, resized-image, and overlay export
+- PAGE XML, line-image, OCR-training-format and resized-image export
 - manuscript-local active learning for three models, as three separate opt-ins:
-  the local OCR model, the layout GNN, and (for manuscripts uploaded with
-  just-in-time character detection) the CRAFT character detector
+  the local OCR model, the layout GNN, and the CRAFT character detector
 
-What production runs:
+## One Configuration
 
-| Component | Production setting | Defined in | Changed with |
-| --- | --- | --- | --- |
-| OCR fine-tuning and decoding | `improved_recipe_6` | `OCR_RECIPE_REVISIONS`, `app/recognition/active_learning_recipe.py` | `OCR_RUNTIME_RECIPE_REVISION` |
-| Layout GNN fine-tuning | `gnn_active_learning.yaml` | `app/pretrained_gnn/` | edit the file |
-| CRAFT fine-tuning and detection | `craft_recipe_4` | `RUNTIME_CRAFT_RECIPE`, `src/craft_finetuning/recipes.py` | `CRAFT_RUNTIME_RECIPE_REVISION` |
-| Text-line polygons and OCR crops | `local_polygons_stable_unwrap_v3` | `app/recognition/line_segmentation/strategy_config.py` | `scripts/adopt_text_line_strategy_for_app.py` |
+The app runs one fixed configuration. Its names identify it in stored state
+(registries, checkpoint sidecars, line-segmentation metadata) and in benchmark
+results:
 
-- `OCR_RUNTIME_RECIPE_REVISION`: another name from `OCR_RECIPE_REVISIONS`
-  replaces `improved_recipe_6`; an unknown name raises an error.
-- `CRAFT_RUNTIME_RECIPE_REVISION`: another name from `CRAFT_RECIPE_REVISIONS`
-  replaces `craft_recipe_4`; an unknown name fails the CRAFT job and keeps the
-  active checkpoint.
+| Component | Name | Defined in |
+| --- | --- | --- |
+| OCR fine-tuning and decoding | `improved_recipe_6` | `RUNTIME_OCR_RECIPE`, `RUNTIME_OCR_RECIPE_NAME` in `app/recognition/active_learning_recipe.py` |
+| Layout GNN fine-tuning | - | `app/pretrained_gnn/gnn_active_learning.yaml` |
+| CRAFT fine-tuning | `craft_recipe_4` | `RUNTIME_CRAFT_RECIPE`, `recipe_config()` in `src/craft_finetuning/recipes.py` |
+| Text-line polygons and OCR crops | `local_polygons_stable_unwrap_v3` | `PRODUCTION_STRATEGY_NAME` in `app/recognition/line_segmentation/strategy_config.py`; `PRODUCTION_STRATEGY_RUNTIME_CONFIG` in `app/recognition/line_segmentation/runtime_config.py` |
 
-Production and the benchmark adapter run the defaults; the adapter refuses any
-other value. A recipe or strategy change is screened and accepted on the
-benchmark, on TextEdit and Page CER against the ground-truth transcriptions,
-with one recipe for every manuscript, and changing production is an explicit
-step (the default in code, or the adoption script).
+There are no alternative recipes or strategies in the code, and no environment
+variable selects one. The OCR recipe refuses any other value of its fixed policy
+fields, and the text-line code raises `ValueError` for any other strategy name.
+A different recipe or strategy is a different candidate method: compare it on
+the benchmark from its own branch or git worktree (`benchmark_adapter/README.md`),
+on TextEdit and Page CER against the ground-truth transcriptions, with one
+configuration for every manuscript.
+
+The environment variables the app reads are credentials and opt-in diagnostics;
+none changes what a model learns or predicts: `GEMINI_API_KEY`,
+`GEMINI_OCR_TIMEOUT_SECONDS`, `APP_PIPELINE_VISUALIZATION`,
+`LAYOUT_EFFORT_LOGGING_ENABLED`, `LAYOUT_EFFORT_LOG_DIR`,
+`LAYOUT_SAVE_TIMING_ENABLED`, `LAYOUT_SAVE_TIMING_LOG_DIR`,
+`LAYOUT_SAVE_TIMING_LOG_PATH` and `ACTIVE_LEARNING_PROFILE_CUDA`. GPU selection
+honours `CUDA_VISIBLE_DEVICES`.
 
 ## Runtime Source Files
 
 - Backend and frontend: `app/app.py` (routes), `app/frontend/`,
-  `app/inference.py` (upload: `resize_manuscript_images`,
-  `process_new_manuscript`), `app/gnn_inference.py` (GNN inference and layout
-  saves), `app/layout_node_boxes.py`, `app/text_recovery.py`.
+  `app/inference.py` (upload resize: `resize_manuscript_images`),
+  `app/gnn_inference.py` (GNN inference and layout saves),
+  `app/layout_node_boxes.py`, `app/text_recovery.py`,
+  `app/segmentation/segment_graph.py` (`get_least_used_gpu`).
 - Jobs: `app/job_orchestrator.py`, `app/device_leases.py`,
   `app/active_learning_jobs.py`.
 - OCR: `app/ocr_active_learning_runtime.py`, `app/manuscript_ocr_registry.py`,
   `app/ocr_model_manager.py`, and in `app/recognition/`:
   `active_learning.py`, `active_learning_recipe.py`, `auto_orientation.py`,
-  `ctc_lm_decoder.py`, `dataset.py`, `ocr_defaults.py`,
-  `pagexml_line_dataset.py`, `recognize_manuscript_text_v2_pretrained.py`,
-  `text_alphabet.py`, `train.py`.
+  `console.py`, `ctc_lm_decoder.py`, `dataset.py`, `lmdb_tools.py`, `model.py`,
+  `modules/`, `ocr_defaults.py`, `pagexml_line_dataset.py`,
+  `recognize_manuscript_text_v2_pretrained.py`, `text_alphabet.py`, `train.py`,
+  `utils.py`.
 - Text lines and crops, in `app/recognition/line_segmentation/`:
-  `ocr_crops.py`, `reading_direction.py`, `registry.py`, `runtime_config.py`,
-  `strategy_config.py`, `local_polygons_stable_unwrap.py`; and
-  `scripts/adopt_text_line_strategy_for_app.py`.
+  `strategy_config.py`, `runtime_config.py`, `local_polygons_stable_unwrap.py`,
+  `geometry.py`, `unwrap.py`, `ocr_crops.py`, `pagexml.py`,
+  `reading_direction.py`, `types.py`.
 - Layout GNN learning: `app/layout_active_learning_runtime.py`,
   `app/manuscript_layout_registry.py`,
   `app/pretrained_gnn/gnn_active_learning.yaml`,
   `src/gnn_training/gnn_finetuning.py`.
 - CRAFT: `app/craft_detection.py`, `app/craft_active_learning_runtime.py`,
   `app/manuscript_craft_registry.py`, and `src/craft_finetuning/` (imported,
-  not owned, by the app: `artifacts.py`, `detection.py`, `fusion.py`,
-  `geometry.py`, `pages.py`, `recipes.py`, `targets.py`, `train.py`).
+  not owned, by the app: `artifacts.py`, `detection.py`, `geometry.py`,
+  `pages.py`, `recipes.py`, `targets.py`, `train.py`).
 - Telemetry and diagnostics: `app/telemetry.py`, `app/profiling.py`,
   `app/layout_effort_logging.py`, `app/pipeline_visualization.py`,
   `app/visualize_layout_corrections.py`.
 
-The tests are listed under "Runtime Validation Commands".
+GNN checkpoints (`app/pretrained_gnn/v2.pt` and every fine-tuned one) are
+pickles of `gnn_training.training.models.gnn_models` classes; do not move or
+rename that module. The tests are listed under "Runtime Validation Commands".
 
 ## Manuscript Runtime State
 
@@ -87,25 +97,24 @@ The Flask backend stores manuscripts under `app/input_manuscripts/<manuscript>/`
 Important manuscript-local paths include:
 
 - `images/`: uploaded original images.
-- `images_resized/`: images resized for layout processing. For a JIT manuscript
-  (below) this is the page list.
+- `images_resized/`: images resized for layout processing; also the page list
+  (`list_manuscript_page_ids` in `app/craft_detection.py`).
 - `heatmaps/`: CRAFT heatmaps.
 - `gnn-dataset/`: initial graph-format files (raw CRAFT peaks and dimensions).
-  Legacy manuscripts got `heatmaps/` and `gnn-dataset/` for every page at
-  upload; a JIT manuscript gets them page by page, when the page is first
+  `heatmaps/` and `gnn-dataset/` are written page by page, when a page is first
   needed (see "CRAFT Just-In-Time Detection").
 - `processing_settings.json`: upload-time processing settings:
   `target_longest_side`, `min_distance`, the optional
   `line_segmentation_args.BINARIZE_THRESHOLD` override, the
-  `pipeline_visualization` setting and, for every manuscript the app uploads,
-  `"craft_detection": {"mode": "jit", "schema_version": 1}`. Without that
-  marker a manuscript is legacy.
-- `craft_detection/` (JIT manuscripts only): per-page detection provenance,
-  the versioned detection store, and page locks.
+  `pipeline_visualization` setting, and the just-in-time detection marker
+  `"craft_detection": {"mode": "jit", "schema_version": 1}`
+  (`craft_detection.jit_marker()`), which every upload writes.
+- `craft_detection/`: per-page detection provenance, the versioned detection
+  store, and page locks.
 - `visualizations/<page>/`: optional, disposable pipeline-stage images and a
   `manifest.json`. These are diagnostics only and are never read by layout,
   OCR, exports, or active learning.
-- `node_corrections/`: legacy cumulative node correction summaries used by the
+- `node_corrections/`: cumulative per-page node-correction counters used by the
   download metrics export.
 - `layout_analysis_output/gnn-format/`: corrected graph, labels, and dimensions
   written by layout saves. A page whose nodes were added by dragging a box
@@ -115,11 +124,10 @@ Important manuscript-local paths include:
   `_inputs_unnormalized.txt`). Each layout save rewrites it, or removes it when
   no node has a box, and page load reattaches the boxes to their nodes
   (`app/layout_node_boxes.py`). CRAFT fine-tuning reads it as the exact
-  character extent, and the production text-line strategy builds boxed
-  characters' polygons from it.
+  character extent, and the text-line strategy builds boxed characters'
+  polygons from it.
 - `layout_analysis_output/_baseline_page_xml/`: baseline-only PAGE XML produced
-  from the corrected graph before the production text-line strategy writes final
-  `Coords`.
+  from the corrected graph before the text-line strategy writes final `Coords`.
 - `layout_analysis_output/page-xml-format/`: final PAGE XML plus sibling
   line-segmentation and reading-direction metadata sidecars.
 - `layout_analysis_output/image-format/`: app line images organized by page and
@@ -130,15 +138,12 @@ Important manuscript-local paths include:
   before layout saves (see "Text Recovery After A Layout Change").
 - `layout_analysis_output/layout_effort.json`: per-page layout effort log (see
   "Telemetry And Profiling").
-- `overlay_exports/`: generated page overlay JPEGs from the `/save-overlay`
-  route.
 - `active_learning/recognition/`: manuscript-local OCR registry, revisions,
   checkpoints, prepared pages, telemetry, profiling, and job state.
 - `active_learning/layout/`: the same for the layout GNN: registry, corrected
   graph snapshots per revision, cached augmentations, checkpoints, training runs,
   and profiling.
-- `active_learning/craft/` (JIT manuscripts only): the same for the CRAFT
-  character detector.
+- `active_learning/craft/`: the same for the CRAFT character detector.
 - `active_learning/telemetry/`: shared across all lineages.
 
 Uploading a manuscript name that already exists replaces that manuscript
@@ -174,12 +179,11 @@ under `visualizations/<page>/`:
    (grapheme edit distance) and CER.
 
 Stages 1--3 are queued after each fresh CRAFT detection of a page (first open,
-prefetch, or re-detection). A legacy manuscript is never re-detected, so it has
-them only if they were recorded at its upload. Stages 4--6 are queued after a
-layout save, but the combined graph comparison is written only when the
-frontend supplies a real pre-correction versus corrected graph difference. The
-manifest marks unavailable downstream stages as `pending`; the app never
-invents ground truth before a human save.
+prefetch, or re-detection). Stages 4--6 are queued after a layout save, but the
+combined graph comparison is written only when the frontend supplies a real
+pre-correction versus corrected graph difference. The manifest marks
+unavailable downstream stages as `pending`; the app never invents ground truth
+before a human save.
 
 For a committed Read Mode text save, the sidecar copies the current PAGE XML
 immediately before the save to `07_ocr_predictions_page.xml`, then copies the
@@ -218,21 +222,23 @@ legend by default so it retains the source page dimensions; pass `--legend` to
 append the legend. Counts are net graph differences; an edit that was later
 undone has no surviving location to draw.
 
-## Production Text-Line Strategy
+## Text-Line Strategy
 
-The production strategy is `production_strategy_name` in
-`app/recognition/line_segmentation/strategy_config.py`:
-`local_polygons_stable_unwrap_v3` (`LocalPolygonsStableUnwrapV3Strategy` in
-`app/recognition/line_segmentation/local_polygons_stable_unwrap.py`). The app
-reads only that pin; the file's research-role pins (`benchmark_strategy_name`,
-`proposed_strategy_name`) are not used by the app.
+The text-line strategy is `local_polygons_stable_unwrap_v3`
+(`PRODUCTION_STRATEGY_NAME` in
+`app/recognition/line_segmentation/strategy_config.py`), implemented by
+`LocalPolygonsStableUnwrapStrategy` in
+`app/recognition/line_segmentation/local_polygons_stable_unwrap.py` and applied
+by `apply_text_line_segmentation_strategy(...)`
+(`app/recognition/line_segmentation/__init__.py`). Every Layout Mode save writes
+the strategy's name into the page's line-segmentation metadata.
 
 The strategy turns each corrected text line (its baseline and the CRAFT
 heatmap) into a local polygon, writes it as PAGE `Coords`, and records in the
-line metadata the stable unwrap the OCR crop uses. Its runtime
-config comes from `get_strategy_runtime_config()` in
-`app/recognition/line_segmentation/runtime_config.py`
-(`PRODUCTION_STRATEGY_RUNTIME_CONFIGS`), overlaid with the manuscript's
+line metadata the stable unwrap the OCR crop uses. Its runtime config is
+`PRODUCTION_STRATEGY_RUNTIME_CONFIG` in
+`app/recognition/line_segmentation/runtime_config.py`, returned by
+`get_strategy_runtime_config()` and overlaid with the manuscript's
 `line_segmentation_args` from `processing_settings.json`:
 
 - `BINARIZE_THRESHOLD=0.45` (a manuscript may override it).
@@ -261,7 +267,7 @@ config comes from `get_strategy_runtime_config()` in
   are never touched. The repairs change the baseline every unwrap walks, so the
   strategy records them per line (`baseline_topology_repairs` in the
   line-segmentation metadata) and the crop layer hands them to the unwrap
-  ("Production OCR Crop Boundary").
+  ("OCR Crop Boundary").
 - `character_box_mode: "replace"`: the character boxes the annotator drew in
   Layout Mode. At every layout save `app/gnn_inference.py` reads the page's
   `<page>_node_boxes.json` sidecar and passes the boxes, grouped by line, in the
@@ -282,35 +288,15 @@ OCR fine-tuning skips lines traced through only 1 or 2 nodes
 (`MIN_FINETUNE_BASELINE_NODE_COUNT = 3` in
 `app/recognition/pagexml_line_dataset.py`).
 
-Registered strategies (`app/recognition/line_segmentation/registry.py`):
-`legacy_axis_bound_v1`, `local_polygons_v1`, `local_polygons_stable_unwrap_v1`,
-`local_polygons_stable_unwrap_v2`, `local_polygons_stable_unwrap_v3`,
-`local_tangent_band_v1`, and `local_polygons_hstraight_smooth_unwrap_v1`. The
-three `local_polygons_stable_unwrap_*` names share one implementation and differ
-only in runtime config; a separate name records in each page's metadata which
-crops it has. `local_tangent_band_v1` and
-`local_polygons_hstraight_smooth_unwrap_v1` are not marked
-`production_role_independent` and cannot be pinned for production.
+A page keeps the polygons, metadata and crops it was saved with until its next
+Layout Mode save. Pages whose metadata still names
+`local_polygons_stable_unwrap_v2` (the same code without drawn character boxes)
+are cropped from their stored polygons exactly as before
+(`UNWRAPPED_STRATEGY_NAMES` in `app/recognition/line_segmentation/unwrap.py`).
 
-A strategy can be pinned for production only if it is registered, marked
-`production_role_independent=True`, and has an explicit runtime config in
-`app/recognition/line_segmentation/runtime_config.py`. The pin is changed with:
+## Layout Save Boundary
 
-```bash
-conda run -n gnn_layout python scripts/adopt_text_line_strategy_for_app.py --strategy <strategy_name> --reason "<reason>" --apply
-```
-
-Without `--apply` the script is a dry run. It updates only
-`production_strategy_name` and `production_adoption_history`.
-
-A page keeps the polygons, metadata and crops of the strategy it was last saved
-with until its next Layout Mode save. Existing PAGE XML, OCR line images, and
-active-learning checkpoint lineage are not migrated when the production
-strategy changes.
-
-## Production Layout Save Boundary
-
-Production layout saves start from the live corrected GUI graph, sent to
+Layout saves start from the live corrected GUI graph, sent to
 `POST /semi-segment/<manuscript>/<page>`. The frontend sends `saveScope` and
 `saveIntent`:
 
@@ -320,7 +306,7 @@ Production layout saves start from the live corrected GUI graph, sent to
 - `saveIntent == "draft"` is background Text Review autosave state.
 
 For layout saves, `generate_xml_and_images_for_page()` in `app/gnn_inference.py`
-does the production layout work:
+does the layout work:
 
 1. Converts the corrected GUI graph into graph-format files.
 2. Includes manual node and edge edits.
@@ -328,21 +314,21 @@ does the production layout work:
 4. Includes text-region labels.
 5. Resolves optional reading-direction annotations.
 6. Writes baseline PAGE XML under `_baseline_page_xml/`.
-7. Loads `production_strategy_name`.
-8. Loads explicit production runtime config, plus manuscript processing
-   overrides from `processing_settings.json`.
-9. Applies `apply_text_line_segmentation_strategy(...)`.
-10. Writes final PAGE `TextLine/Coords`.
-11. Writes sibling `<page>_line_segmentation_metadata.json`.
-12. Writes app line images through the shared OCR crop layer.
-13. Copies the resized page image into `layout_analysis_output/images_resized/`.
+7. Loads the strategy's runtime config, plus manuscript processing overrides
+   from `processing_settings.json`, the reading-direction annotations and the
+   drawn character boxes.
+8. Applies `apply_text_line_segmentation_strategy(...)`.
+9. Writes final PAGE `TextLine/Coords`.
+10. Writes sibling `<page>_line_segmentation_metadata.json`.
+11. Writes app line images through the shared OCR crop layer.
+12. Copies the resized page image into `layout_analysis_output/images_resized/`.
 
 For text-only saves, `update_page_text_content()` updates PAGE `TextEquiv`
 content in place and does not regenerate layout geometry or line images.
 
-The save route also keeps the legacy `node_corrections/<page>.json` counters.
-Those counters are used by the ZIP export's `node_metrics.json`; they are not
-the active-learning or human-effort source of truth. Use
+The save route also updates the cumulative `node_corrections/<page>.json`
+counters. Those counters are used by the ZIP export's `node_metrics.json`; they
+are not the active-learning or human-effort source of truth. Use
 `active_learning/telemetry/human_interventions.json` for unified
 intervention logging.
 
@@ -372,7 +358,7 @@ workflow can report stale states such as `stale_layout` or
 `ground_truth_stale_layout`. This protects reread/review workflows, but it is
 separate from validating the line-segmentation metadata sidecar.
 
-## Production OCR Crop Boundary
+## OCR Crop Boundary
 
 OCR crop preparation is centralized in
 `app/recognition/line_segmentation/ocr_crops.py`. Its inputs are the saved PAGE
@@ -390,7 +376,7 @@ Each of these callers computes the page median gray once per page and passes it
 as `crop_config["page_median_color"]`; both the unwrap and masked crops fill
 out-of-line pixels with it.
 
-New layout saves write line metadata requesting
+Layout saves write line metadata requesting
 `crop_model = "local_polygon_stable_unwrap"`. If strategy metadata is valid and
 requests a supported unwrap crop model, the crop layer unwraps the line with
 stable arclength/tangent unwrapping and vectorized remap grids. The unwrap
@@ -444,13 +430,12 @@ Local OCR inference reads each line at its natural width: resized to height 50
 with the aspect ratio kept, width capped at 2000, and no right padding beyond
 the 32-pixel CTC minimum. `get_model_config` in
 `recognize_manuscript_text_v2_pretrained.py` takes the width policy from
-`DEFAULT_OCR_ACTIVE_LEARNING_RECIPE.width_policy` (`batch_max_pad`), so
-inference sees the same input width as fine-tuning. Inference batch size is
-pinned to 1, because `batch_max_pad` pads a batch to its widest line and larger
-batches would make a line's text depend on the other lines in its batch. Lines
-are decoded as the runtime recipe says (see
-[OCR runtime recipe](#ocr-runtime-recipe)): by CTC beam search with a character
-language model of the manuscript's corrected text
+`RUNTIME_OCR_RECIPE.width_policy` (`batch_max_pad`), so inference sees the same
+input width as fine-tuning. Inference batch size is pinned to 1, because
+`batch_max_pad` pads a batch to its widest line and larger batches would make a
+line's text depend on the other lines in its batch. Lines are decoded as the
+runtime recipe says (see [OCR runtime recipe](#ocr-runtime-recipe)): by CTC
+beam search with a character language model of the manuscript's corrected text
 (`ocr_active_learning_runtime.recognition_decoder`,
 `recognition/ctc_lm_decoder.py`), and greedily while no page has been committed
 with text.
@@ -554,19 +539,15 @@ they are the base checkpoint, the current active checkpoint, the previous active
 checkpoint (used for fallback), the in-flight candidate, or a parent or
 candidate checkpoint referenced by a pending OCR job. Pruned checkpoint records
 remain in `registry.json` with `status="pruned"` for lineage/audit purposes,
-but their model directory is removed. Set
-`OCR_RUNTIME_COMPACT_CHECKPOINT_ARTIFACTS=0` to skip per-candidate compaction or
-`OCR_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS=0` to keep obsolete checkpoint
-directories during debugging.
+but their model directory is removed.
 
 ### OCR runtime recipe
 
-`ocr_active_learning_runtime._runtime_recipe()` applies the revision
-`improved_recipe_6` (`OCR_RECIPE_REVISIONS` in
-`app/recognition/active_learning_recipe.py`, overridable with
-`OCR_RUNTIME_RECIPE_REVISION`) to the base recipe `_base_runtime_recipe()`,
-which is `DEFAULT_OCR_ACTIVE_LEARNING_RECIPE` with the GUI's sibling-checkpoint
-strategy. One page step:
+`RUNTIME_OCR_RECIPE` (named `improved_recipe_6`, `RUNTIME_OCR_RECIPE_NAME`) in
+`app/recognition/active_learning_recipe.py` is the app's one OCR configuration.
+The runtime passes it in every OCR job payload, and the job records it. Its
+policy fields accept only their one value, and its numeric fields are
+range-checked. One page step:
 
 - BatchNorm statistics frozen; Adadelta, learning rate 0.4, no learning-rate
   schedule, batch size 1, lines at their natural width (`batch_max_pad`).
@@ -591,10 +572,6 @@ Reading a page preempts a running step (it is requeued and restarts), so a page
 read while the previous page's step runs is predicted with the checkpoint
 before that step.
 
-`OCR_RUNTIME_SIBLING_CHECKPOINT_STRATEGY` (default `best_norm_ed`) sets the
-base recipe's sibling-checkpoint strategy; `improved_recipe_6` sets its own
-(`iterate_average`), so the variable has no effect on the production recipe.
-
 The GUI runtime does not run an evaluation gate on every save: a candidate
 checkpoint is promoted directly after successful training and recorded in the
 manuscript OCR registry.
@@ -603,13 +580,12 @@ manuscript OCR registry.
 
 The app fine-tunes up to three models. OCR active learning improves the
 recognition model from corrected text; layout active learning improves the
-text-line GNN from corrected graphs; CRAFT active learning (JIT manuscripts
-only, see "CRAFT Active-Learning Runtime") improves the character detector from
-corrected nodes. They are separate opt-ins with separate lineages, and the GUI
-exposes one toggle each:
+text-line GNN from corrected graphs; CRAFT active learning (see "CRAFT
+Active-Learning Runtime") improves the character detector from corrected nodes.
+They are separate opt-ins with separate lineages, and the GUI exposes one toggle
+each:
 
-- **Characters**: CRAFT. Default off, stored server-side, and disabled for
-  legacy manuscripts.
+- **Characters**: CRAFT. Default off, stored server-side.
 - **Layout**: layout GNN. Default off; it trains a second model.
 - **Text**: OCR. Default on.
 
@@ -635,8 +611,8 @@ app/input_manuscripts/<manuscript>/active_learning/layout/
 ```
 
 A page keeps the cached augmentations of at most
-`LAYOUT_RUNTIME_MAX_AUGMENTATION_REVISIONS` revisions (default 2), oldest pruned
-first, never one that can still be replayed.
+`MAX_AUGMENTATION_REVISIONS_PER_PAGE` (2) revisions, oldest pruned first, never
+one that can still be replayed.
 
 ### Supervision boundary
 
@@ -683,8 +659,8 @@ Two schedules, same hyperparameters; only the data schedule differs.
 - **Pooled** (`gnn_backfill`, `gnn_rebase`): trains one checkpoint from the
   pretrained base over every saved page at once, each contributing all 50
   augmentations to every epoch, with no history subsample. Used when every page
-  is already in hand, where a ladder would only approximate what pooling can do
-  exactly, and where pooling is also roughly half the GPU work at ten pages.
+  is already in hand, where a per-page ladder would only approximate what
+  pooling does exactly.
 
 Backfill is offered from the toggle when a manuscript has corrected pages the
 layout model has not learned from yet, including pages corrected before layout
@@ -721,8 +697,9 @@ Fine-tuning only affects pages not yet corrected.
 
 The reverse also holds: training must not start underneath imminent inference.
 Automatic layout jobs (`gnn_fine_tune`, `gnn_rebase`) are queued with a
-`not_before` head start, `LAYOUT_RUNTIME_TRAINING_START_DELAY_SECONDS` (default
-25), and every interactive local OCR read pushes that deadline back through
+`not_before` head start of `DEFAULT_TRAINING_START_DELAY_SECONDS` (25 s, in
+`app/layout_active_learning_runtime.py`), and every interactive local OCR read
+pushes that deadline back through
 `defer_layout_training_for_interactive_work(...)`, which also defers queued
 `craft_fine_tune` jobs (never OCR jobs). A user-requested backfill is not
 deferred. Preemption remains the backstop for a job that did start: local OCR
@@ -752,10 +729,8 @@ Each layout checkpoint is roughly 51 MB and one is produced per corrected page,
 so promotion prunes checkpoint directories the fallback ladder can no longer
 reach. Protected: base, active, previous active, the in-flight candidate, and
 anything a pending job still needs. Pruned records remain in `registry.json`
-with `status="pruned"` for lineage. Set
-`LAYOUT_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS=0` to keep them while debugging, or
-`LAYOUT_RUNTIME_COMPACT_CHECKPOINT_ARTIFACTS=0` to keep the training run's copy
-of each promoted checkpoint.
+with `status="pruned"` for lineage. A promoted checkpoint is copied to
+`checkpoints/<checkpoint_id>/model.pt` and the training run's copy is removed.
 
 Layout learning is a follow-up to the save, never a gate on it. Layout artifacts
 are written before the runtime is called, and a failure there is caught, logged,
@@ -787,23 +762,17 @@ alongside `activeLearningEnabled`, and returns `layoutActiveLearning` plus
 
 ## CRAFT Just-In-Time Detection
 
-A manuscript is **JIT** when its `processing_settings.json` has
-`"craft_detection": {"mode": "jit", "schema_version": 1}`, which `/upload`
-writes for every upload. Upload then only resizes the images
-(`process_new_manuscript(..., run_detection=False)`) and queues a background
-prefetch of the first page; no heatmaps or raw nodes are written for the other
-pages. `/upload` and `/manuscript/<name>/pages` list a JIT manuscript's pages
-from `images_resized/*.jpg` and a legacy one's from `gnn-dataset/*_dims.txt`
+Every manuscript is detected just in time (`app/craft_detection.py`). `/upload`
+writes `"craft_detection": {"mode": "jit", "schema_version": 1}` into
+`processing_settings.json`, only resizes the images
+(`resize_manuscript_images`), and queues a background prefetch of the first
+page; no heatmaps or raw nodes are written at upload. `/upload` and
+`/manuscript/<name>/pages` list the pages from `images_resized/*.jpg`
 (`list_manuscript_page_ids`).
 
-Manuscripts without the marker are **legacy**: they were detected in bulk at
-upload (`segment_graph.images2points`), every function in
-`app/craft_detection.py` is a strict no-op for them, they are never detected
-again, and nothing is written for them beyond what bulk upload wrote.
-
-A JIT page is detected **when it is first needed**, with the manuscript's
-active CRAFT checkpoint at that moment (`active_learning/craft/registry.json`,
-active -> previous active -> pretrained base; no registry means base):
+A page is detected **when it is first needed**, with the manuscript's active
+CRAFT checkpoint at that moment (`active_learning/craft/registry.json`, active
+-> previous active -> pretrained base; no registry means base):
 
 - `GET /semi-segment/<manuscript>/<page>` calls
   `ensure_page_detected(..., reason="open")` before GNN inference, then queues
@@ -812,6 +781,12 @@ active -> previous active -> pretrained base; no registry means base):
 - A promoted CRAFT checkpoint queues a prefetch of the page after the last
   opened one.
 
+Until the first promoted fine-tune, the pretrained base
+(`app/segmentation/pretrained_unet_craft/craft_mlt_25k.pth`) detects every page.
+After that, the promoted fine-tuned checkpoint detects each new page alone,
+exactly as the base does: its peaks (the `min_distance` peak window, 20 px by
+default) and its region score (heatmap and polygons).
+
 Rules:
 
 - A page with saved `gnn-format` nodes, or a frozen provenance, is **frozen**
@@ -819,8 +794,9 @@ Rules:
 - An unsaved, unfrozen page whose detection came from an older checkpoint, or
   from a page image (sha256) or `min_distance` other than the current ones, is
   **re-detected on open**. A prefetch never re-detects a page served in the
-  last 10 minutes, so a page someone is correcting is not swapped underneath
-  them, and never waits: a busy page lock or a busy detector means "skip".
+  last 10 minutes (`PREFETCH_RECENTLY_SERVED_SECONDS`), so a page someone is
+  correcting is not swapped underneath them, and never waits: a busy page lock
+  or a busy detector means "skip".
 - The page's raw detection **freezes at the first save that writes its
   corrected graph** (`freeze_page_detection`, called just before
   `generate_xml_and_images_for_page`). The GUI echoes the `detection_id` it
@@ -828,19 +804,19 @@ Rules:
   restored byte-identically from the store before freezing, because the user's
   corrections were made against it; an unknown or missing id freezes the live
   detection with `supervision_usable=false`. If XML generation raises before it
-  wrote the graph, the freeze is reverted.
+  wrote the graph, the freeze is reverted (`revert_page_detection_freeze`).
 
-A detection whose inputs change while it runs (page image, `min_distance`, or
-the JIT marker; typically a re-upload replacing the manuscript directory) is
-discarded before anything is written (`DetectionInputsChanged`).
+A detection whose inputs change while it runs (page image or `min_distance`;
+typically a re-upload replacing the manuscript directory) is discarded before
+anything is written (`DetectionInputsChanged`).
 
-Live files are the four that bulk upload (`images2points`) writes, written
-exactly as it writes them (`craft_finetuning.artifacts.compute_page_artifacts` +
-`save_artifact_files`, fp32, no autocast): `heatmaps/<p>.jpg`,
-`gnn-dataset/<p>_inputs_normalized.txt`, `_inputs_unnormalized.txt`,
-`_dims.txt`.
+Live files are the four that `src/gnn_inference/segmentation/segment_graph.py`
+(`images2points`) writes, written exactly as it writes them
+(`craft_finetuning.artifacts.compute_page_artifacts` + `save_artifact_files`,
+fp32, no autocast): `heatmaps/<p>.jpg`, `gnn-dataset/<p>_inputs_normalized.txt`,
+`_inputs_unnormalized.txt`, `_dims.txt`.
 
-Per page, JIT manuscripts also get:
+Per page, a manuscript also gets:
 
 ```text
 craft_detection/pages/<p>.json               provenance of the live detection
@@ -855,12 +831,12 @@ Provenance (schema 1): `page_id`, `detection_id` (`<checkpoint>.<utc>.<hex8>`),
 save), `device`, `seconds`, `min_distance`, `image {path, sha256, w, h}`,
 `heatmap_shape`, `node_count`, `score_stats {max, p99, frac_above_0.45}`,
 `region_score {path, dtype}`, `served_at`, `frozen`, `frozen_at`,
-`supervision_usable`, `note`, and `fusion` for anchored detections only (below).
-The node files and heatmap JPEG come from the fp32 region score;
-`region_score.npz` is an fp16 copy of it (rounding at most ~5e-4), kept as the
-teacher map for CRAFT fine-tuning targets. Writes go store first, then the live
-files (temp file + `os.replace`), then the provenance; the store keeps the live
-detection and its predecessor only.
+`supervision_usable`, `note`, and `previous_detection_id`. The node files and
+heatmap JPEG come from the fp32 region score; `region_score.npz` is an fp16 copy
+of it (rounding at most ~5e-4), kept as the teacher map for CRAFT fine-tuning
+targets. Writes go store first, then the live files (temp file + `os.replace`),
+then the provenance; the store keeps the live detection and its predecessor
+only.
 
 Inference outranks training here too. One detection runs at a time per process;
 a page open waits for it, a prefetch does not. On CUDA out-of-memory a page open
@@ -868,50 +844,17 @@ preempts the running orchestrator job (it is requeued), retries, then falls back
 to CPU; a prefetch gives up. If detection fails on open but older artifacts
 exist, they are served and the failure is logged; otherwise the open fails.
 
-`GET /semi-segment` returns `craftDetection` (`status` ∈ legacy | frozen |
-current | detected | redetected | skipped, `detection_id`, `checkpoint_id`,
+`GET /semi-segment` returns `craftDetection` (`status` ∈ frozen | current |
+detected | redetected | skipped, `detection_id`, `checkpoint_id`,
 `node_count`, `note`) and `craftActiveLearning`.
 
 Models stay cached between pages in two slots: the pretrained base and the
 manuscript's fine-tuned checkpoint. A CUDA out-of-memory clears both.
 
-### How a fine-tuned checkpoint detects
-
-Until the first promoted fine-tune, the pretrained base
-(`app/segmentation/pretrained_unet_craft/craft_mlt_25k.pth`) detects every page.
-After that, each checkpoint's detection sidecar
-(`active_learning/craft/checkpoints/<id>/detection.json`, see "CRAFT
-Active-Learning Runtime") decides how it is used:
-
-- **Alone** (the production recipe, whose sidecar says `fusion.enabled: false`;
-  also any fine-tuned checkpoint without a sidecar): the fine-tuned checkpoint
-  detects the page by itself, its peaks (the `min_distance` peak window, 20 px
-  by default) and its region score (heatmap and polygons).
-- **Anchored** (a checkpoint trained under a recipe with a fusion entry in
-  `CRAFT_RECIPE_FUSION`, so its sidecar says `fusion.enabled: true`): the base
-  CRAFT detects the page and the fine-tuned model (the editor) only edits that
-  detection (`src/craft_finetuning/fusion.py`, `fuse_scores`). With the default
-  `FusionConfig`, thresholds are the app's peak threshold, 0.4 of each map's
-  range: a base peak is deleted where the editor's normalized score is 0.4 or
-  below; an editor peak is added where the base score is 0.4 or below and no
-  surviving base peak is within `min_distance`; every other node stays where
-  the base put it. With `map_mode: "orig"` the published region score is the
-  base map, with deleted basins set to min(base, editor) and added basins to
-  max(base, editor). Further `FusionConfig` options (geometry-aware rules,
-  editor phase averaging, zones) exist for research. A fused detection is
-  published like any other (four live files, the fused `region_score.npz`,
-  store and freeze rules); provenance adds `fusion` (`enabled`, `config`,
-  `geometry`, `geometry_used`, `stats`, `base_checkpoint_id`,
-  `base_checkpoint_path`, `sidecar_path`), and the detection event logs the
-  fusion stats. `craft_detection._detect_page` is called by every attempt of
-  `_run_detection` (first try, OOM retry, CPU fallback), so a fused detection
-  stays fused on every path. It costs two CRAFT passes per page.
-
 ## CRAFT Active-Learning Runtime
 
 `app/craft_active_learning_runtime.py` and `app/manuscript_craft_registry.py`,
-the third lineage, for JIT manuscripts only. Legacy manuscripts report
-`available: false` and the GUI disables the toggle with a tooltip.
+the third lineage.
 
 ```text
 app/input_manuscripts/<manuscript>/active_learning/craft/
@@ -945,94 +888,76 @@ pending jobs); deletion never leaves `active_learning/craft/revisions/`.
 
 **Training gate.** A job is queued only if the toggle is on, the detection is
 `supervision_usable`, and the page has at least one effective node edit: an edit
-its training target keeps under the runtime recipe (`effective_edit_count`, from
-`craft_finetuning.targets.build_page_target` on the snapshot). A move (below)
-is not one; a drawn box always is. A save without one records a revision and
-queues nothing. A revision without `effective_edit_count` (recorded by an older
-version of the app) counts its raw added plus deleted nodes
-(`node_edit_count`). Queued CRAFT jobs of the same manuscript that have not
-started are cancelled first, because each step replays every page. Enabling the
-toggle while there are unlearned edited pages queues one job; turning it off
-cancels the manuscript's queued CRAFT jobs, a job that starts while it is off
-does nothing, and a job that was already training discards its candidate if the
-toggle is off when it would promote. The toggle gates training only: detection
-always uses the latest promoted checkpoint. The CRAFT save hook runs after the
-OCR hook and before the layout hook, so its job is queued ahead of the GNN job.
+its training target keeps under the recipe (`effective_edit_count`, from
+`craft_finetuning.targets.build_page_target` on the snapshot; the raw added plus
+deleted count `node_edit_count` if the target cannot be built). A drawn box is
+always one; an added node without a box (which the GUI cannot produce) is not. A
+save without one records a revision and queues nothing. Queued CRAFT jobs of the
+same manuscript that have not started are cancelled first, because each step
+replays every page. Enabling the toggle while there are unlearned edited pages
+queues one job; turning it off cancels the manuscript's queued CRAFT jobs, a job
+that starts while it is off does nothing, and a job that was already training
+discards its candidate if the toggle is off when it would promote. The toggle
+gates training only: detection always uses the latest promoted checkpoint. The
+CRAFT save hook runs after the OCR hook and before the layout hook, so its job
+is queued ahead of the GNN job.
 
 **The job** (`craft_fine_tune`, isolated child process, `gpu` lease, priority
-`BACKGROUND_TRAINING`, `not_before` head start
-`CRAFT_RUNTIME_TRAINING_START_DELAY_SECONDS`, default 25): resolves the parent
-(the active checkpoint) when it starts; takes the latest usable revision of
-each page with at least one effective node edit, the 24 most recent pages
-(`CRAFT_RUNTIME_MAX_TRAINING_PAGES`); loads each snapshot with `load_page`,
-names it after the manuscript, and keys its stored region score
-`"<manuscript>/<page>"`; then runs `craft_finetuning.train.finetune` with
+`BACKGROUND_TRAINING`, a `not_before` head start of
+`DEFAULT_TRAINING_START_DELAY_SECONDS`, 25 s): resolves the parent (the active
+checkpoint) when it starts; takes the latest usable revision of each page with
+at least one effective node edit, the 24 most recent pages
+(`MAX_TRAINING_PAGES`); loads each snapshot with `load_page`, names it after the
+manuscript, and keys its stored region score `"<manuscript>/<page>"`; then runs
+`craft_finetuning.train.finetune` with
 `init_checkpoint = teacher_checkpoint = parent` (None for the base) and the
-runtime recipe (below). The result is saved to a temp file and renamed to
+recipe (below). The result is saved to a temp file and renamed to
 `checkpoints/<id>/model.pth`, its detection sidecar is written next to it, and
 then, under the registry lock, it is marked, promoted (previous = old active),
 its revisions marked consumed, and unreachable checkpoints pruned (only under
 `active_learning/craft/checkpoints/`; base, active, previous, in-flight and
 pending ones are protected; the pretrained `craft_mlt_25k.pth` is never
 touched). On failure the active checkpoint is unchanged and the candidate and
-training directories are removed. Set
-`CRAFT_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS=0` to keep old checkpoints.
+training directories are removed.
 
-**Runtime recipe: `craft_recipe_4`** (`recipes.RUNTIME_CRAFT_RECIPE` in
-`src/craft_finetuning/recipes.py`; `CRAFT_RUNTIME_RECIPE_REVISION` overrides
-it). A recipe is a set of overrides on `RecipeConfig` / `TargetConfig`.
+**Recipe: `craft_recipe_4`** (`RUNTIME_CRAFT_RECIPE`; the settings are
+`recipe_config()` in `src/craft_finetuning/recipes.py`, a `RecipeConfig` with
+its `TargetConfig`).
 
 - **Optimisation.** The full model, Adam 1e-4 (backbone 1e-5), 150 steps,
   frozen BatchNorm. Outside the edits the model is distilled, over active
-  pixels, to the parent checkpoint run on the same crop, plus a kept-node anchor
-  term over the basins of the nodes the user kept. About half of each batch is
+  pixels, to the parent checkpoint run on the same crop, plus a kept-node term
+  over the basins of the nodes the user kept. About half of each batch is
   rotated by up to ±180 degrees and shifted by up to ±8 px, and the model must
   output the equally transformed target (`aug_prob` 0.5, `aug_rot_deg` 180,
   `aug_shift_px` 8).
-- **Targets** (`craft_finetuning.targets`). Edit targets are built on the
-  page's stored region score (the teacher map), changed only where the user
-  corrected the page: a deleted peak's separate blob becomes a hard negative;
-  a deleted peak sharing a blob with a kept peak becomes one Gaussian at the
-  kept node; an added node inside a kept blob splits it; an added node with no
-  teacher blob is pasted as a Gaussian with the line's median kept-blob shape
-  and peak. An added node within half a peak window of a kept peak is capped at
-  0.85 × that peak, so the kept peak stays the window's maximum (`nms_aware`).
-  A deleted raw peak and an added node without a box within half the peak
-  window are one re-positioned detection, not a negative plus a positive
-  (`move_radius_frac` 0.5).
-- **Drawn boxes are gold labels** (`target.box_mode="replace"`,
-  `target.box_deleted="ignore"`). In Layout Mode a node is added by dragging a
+- **Targets** (`craft_finetuning.targets`). Targets are built on the page's
+  stored region score (the teacher map), changed only where the user corrected
+  the page: a deleted peak's separate blob becomes a hard negative; a deleted
+  peak sharing a blob with a kept peak becomes one Gaussian at the kept node.
+- **Drawn boxes are gold labels.** In Layout Mode a node is added by dragging a
   box around a character (a plain click only shows the hint "Drag a box around
   the character to add a point"); the layout save writes the box to
   `<page>_node_boxes.json`. A box always trains and is never capped: inside its
   rectangle the target is the box's Gaussian (σ = max(1.5 px, side / 4) per
   axis), whatever the teacher had there, and it outranks a kept peak that shares
   its peak window from outside the box. A deleted raw peak the user re-boxed
-  (inside a drawn box, or paired with a boxed node within the move radius)
-  contributes nothing. Pages saved earlier may hold clicked nodes (no box); they
-  follow the target rules above.
-- **Detection: no fusion.** `craft_recipe_4` has no `CRAFT_RECIPE_FUSION` entry,
-  so its sidecar says `fusion.enabled: false` and, once CRAFT is fine-tuned, the
-  fine-tuned checkpoint alone detects each new page ("How a fine-tuned
-  checkpoint detects").
+  (inside a drawn box, or paired with a boxed node within half the peak window,
+  `move_radius_frac` 0.5) contributes nothing. An added node without a box is
+  not a training signal.
 
-Each checkpoint's sidecar decides how it detects, so a lineage continued under a
-different recipe keeps its active checkpoint's detection mode until the next
-fine-tune replaces it. No page is re-detected because the recipe changed.
-
-**Detection sidecar** (`checkpoints/<id>/detection.json`, schema 1). Tells JIT
-detection how to use the checkpoint.
+**Detection sidecar** (`checkpoints/<id>/detection.json`, schema 1). A record of
+how the checkpoint was made; detection does not read it.
 
 - Fields: `checkpoint_id`, `parent_checkpoint_id`, `recipe`, `fusion` (the
-  recipe's `FusionConfig`, from `recipes.fusion_config`), `geometry`
-  (`layout_geometry` of the job's training pages: `pitch`, `line_gap`,
-  `n_nodes`; null with fewer than 10 same-line neighbours), `geometry_pages`,
-  `created_at`.
-- Written before promotion, so no detection sees the checkpoint without it.
-- It lives in the checkpoint's directory: promotion (registry pointers only)
-  keeps it; pruning and failure cleanup remove it with the weights. The
-  registry's checkpoint record names it (`detection_sidecar_path`).
-- Written for every recipe. A checkpoint without one detects alone.
+  constant `recipes.SIDECAR_FUSION`, `enabled: false`: the checkpoint detects
+  alone), `geometry` (`layout_geometry` of the job's training pages: `pitch`,
+  `line_gap`, `n_nodes`; null with fewer than 10 same-line neighbours),
+  `geometry_pages`, `created_at`.
+- Written before promotion. It lives in the checkpoint's directory: promotion
+  (registry pointers only) keeps it; pruning and failure cleanup remove it with
+  the weights. The registry's checkpoint record names it
+  (`detection_sidecar_path`).
 
 **Routes.**
 
@@ -1040,7 +965,8 @@ detection how to use the checkpoint.
   enabled, code, label, active_checkpoint_id, trained_page_count,
   untrained_page_count, pending_jobs}`; reads only.
 - `POST /manuscript/<name>/craft-active-learning` with `{enabled}`: stores the
-  toggle in the CRAFT registry; 409 for a legacy manuscript.
+  toggle in the CRAFT registry and returns the same status plus
+  `queued_job_ids` and `canceled_job_ids`.
 
 `POST /semi-segment/<manuscript>/<page>` accepts `craftDetectionId` and returns
 `craftDetection` (the freeze result), `craftActiveLearning` and
@@ -1086,6 +1012,7 @@ Telemetry includes:
 - unified per-page and per-manuscript human-effort summaries in
   `active_learning/telemetry/human_interventions.json`
 - JIT detection events in `active_learning/telemetry/craft_detection_events.jsonl`
+  and CRAFT save decisions in `active_learning/telemetry/craft_learning_events.jsonl`
 - layout edit metrics such as node additions, node deletions, edge additions,
   edge deletions, reset-heuristic count, text-region annotation deltas,
   reading-direction annotation deltas, and total layout intervention count
@@ -1116,8 +1043,8 @@ backend to append chunked timing records to
 `layout_analysis_output/profiling/layout_save_timings.jsonl` in the manuscript.
 Each record covers `generate_xml_and_images_for_page()` in `app/gnn_inference.py`,
 including graph materialization, connected-component label writing, reading
-direction metadata, baseline PAGE XML, production `Coords` strategy application,
-app line-image export, resized-image copy, and cleanup. Optional
+direction metadata, baseline PAGE XML, text-line strategy application, app
+line-image export, resized-image copy, and cleanup. Optional
 `LAYOUT_SAVE_TIMING_LOG_DIR` and `LAYOUT_SAVE_TIMING_LOG_PATH` override the
 default destination for local profiling runs.
 
@@ -1147,13 +1074,9 @@ The results ZIP route is `GET /download-results/<manuscript>`. The ZIP includes:
 - `images_resized/` for annotated pages
 - `ocr-training-format/` with text-line images and `gt.txt` rows for lines that
   have non-empty PAGE `Unicode` text and a matching saved line image
-- `node_metrics.json` derived from the legacy `node_corrections/` summaries
+- `node_metrics.json` derived from the `node_corrections/` counters
 
 The route returns `404` if no annotated PAGE XML exists for the manuscript.
-
-The overlay export route `POST /save-overlay/<manuscript>/<page>` draws the
-current graph over the original page image when available (else the resized
-page image) and writes `overlay_exports/<page>_overlay.jpg`.
 
 ## Text Recovery After A Layout Change
 
@@ -1266,7 +1189,7 @@ changes no supervision boundary, job, or checkpoint lineage.
   shallow.
 - The runtime records useful telemetry, but there is not yet a checked-in
   evaluator that turns it into human-effort curves.
-- `app/app.py` still mixes route handlers, legacy node-correction logging,
+- `app/app.py` still mixes route handlers, node-correction counting,
   PAGE-XML generation orchestration, OCR recognition startup, and
   active-learning queueing.
 - `app/app.py` still appends `app/recognition` to `sys.path` for local OCR
@@ -1277,106 +1200,107 @@ changes no supervision boundary, job, or checkpoint lineage.
   two CRAFT models cached (the pretrained base and one fine-tuned checkpoint)
   on the GPU it first chose; it does not move between GPUs as their load
   changes. Switching between manuscripts with different fine-tuned checkpoints
-  still reloads that slot. Re-uploading a legacy manuscript's name replaces it
-  with a new JIT manuscript, as any re-upload replaces the directory.
-- A checkpoint whose sidecar enables fusion (not produced by the production
-  recipe) costs two CRAFT passes per page, and its pages' stored detection (raw
-  nodes and `region_score.npz`) is the fused one, which later fine-tuning on
-  those pages uses as its teacher map.
+  still reloads that slot.
+- No GPU end-to-end suite trains CRAFT. CRAFT promotion, detection of the next
+  page with the promoted checkpoint, and a frozen page staying frozen after a
+  promotion are covered only by the CPU unit tests, with a fake detector and a
+  stubbed `finetune` (`test_craft_jit_detection_unit`,
+  `test_craft_active_learning_unit`).
 
 ## Runtime Validation Commands
 
 Run these in the `gnn_layout` environment. In Windows PowerShell, set
 `$env:CONDA_NO_PLUGINS='true'` first. The unit tests need no GPU and clean up
-after themselves.
+after themselves (312 tests, about 15 s on a CPU).
 
-All groups except the CRAFT group run from the repository root.
-
-Job orchestrator, manuscript OCR registry, OCR active-learning runtime, recipe,
-dataset preparation and backend behavior:
-
-```bash
-conda run -n gnn_layout python -m unittest app.tests.test_job_orchestrator_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_manuscript_ocr_registry_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_recognition_active_learning_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_recognition_active_learning_backend_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_ocr_recipe_revisions_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_recognition_finetuning_page_plus_history_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_ocr_batch_size_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_pagexml_line_dataset_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_text_alphabet_unit -v
-```
-
-Telemetry and profiling:
+Run every unit module from `app/` as `tests.<module>`, except the two
+visualization modules at the end, which run from the repository root as
+`app.tests.<module>`:
 
 ```bash
-conda run -n gnn_layout python -m unittest app.tests.test_recognition_telemetry_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_profiling_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_layout_effort_logging_unit -v
+cd app
+# Job orchestrator, OCR registry, OCR active-learning runtime, recipe, dataset preparation, backend:
+conda run -n gnn_layout python -m unittest tests.test_job_orchestrator_unit -v
+conda run -n gnn_layout python -m unittest tests.test_manuscript_ocr_registry_unit -v
+conda run -n gnn_layout python -m unittest tests.test_recognition_active_learning_unit -v
+conda run -n gnn_layout python -m unittest tests.test_recognition_active_learning_backend_unit -v
+conda run -n gnn_layout python -m unittest tests.test_ocr_recipe_revisions_unit -v
+conda run -n gnn_layout python -m unittest tests.test_recognition_finetuning_page_plus_history_unit -v
+conda run -n gnn_layout python -m unittest tests.test_ocr_batch_size_unit -v
+conda run -n gnn_layout python -m unittest tests.test_pagexml_line_dataset_unit -v
+conda run -n gnn_layout python -m unittest tests.test_text_alphabet_unit -v
+# Telemetry and profiling:
+conda run -n gnn_layout python -m unittest tests.test_recognition_telemetry_unit -v
+conda run -n gnn_layout python -m unittest tests.test_profiling_unit -v
+conda run -n gnn_layout python -m unittest tests.test_layout_effort_logging_unit -v
+# Layout active learning and drawn node boxes:
+conda run -n gnn_layout python -m unittest tests.test_layout_active_learning_unit -v
+conda run -n gnn_layout python -m unittest tests.test_layout_node_boxes_unit -v
+# Text-line strategy, baseline topology, crops, auto-orientation:
+conda run -n gnn_layout python -m unittest tests.test_line_segmentation_strategy_unit -v
+conda run -n gnn_layout python -m unittest tests.test_baseline_normalization_unit -v
+conda run -n gnn_layout python -m unittest tests.test_strategy_aware_ocr_crops_unit -v
+conda run -n gnn_layout python -m unittest tests.test_auto_orientation_unit -v
+# Read Mode previews, line regions, export, text recovery:
+conda run -n gnn_layout python -m unittest tests.test_read_mode_line_image_previews_unit -v
+conda run -n gnn_layout python -m unittest tests.test_read_mode_line_regions_unit -v
+conda run -n gnn_layout python -m unittest tests.test_download_results_export_unit -v
+conda run -n gnn_layout python -m unittest tests.test_text_recovery_unit -v
+# CRAFT's GPU selection:
+conda run -n gnn_layout python -m unittest tests.test_least_used_gpu_unit -v
+# CRAFT just-in-time detection, CRAFT active learning, the recipe and its targets
+# (a fake detector and a stubbed finetune stand in for CRAFT; these run only from app/):
+conda run -n gnn_layout python -m unittest tests.test_craft_jit_detection_unit -v
+conda run -n gnn_layout python -m unittest tests.test_craft_active_learning_unit -v
+conda run -n gnn_layout python -m unittest tests.test_craft_finetuning_unit -v
 ```
 
-Layout active learning and drawn node boxes. The unit tests are fast and need no
-GPU; the two end-to-end suites train for real. The layout suite needs the
-pretrained GNN checkpoint and the paper's ground-truth graphs in the local
-`dataset_release/` folder (not part of the repository); the joint suite needs
-the base OCR checkpoint and a local source manuscript (`SOURCE_MANUSCRIPT` in the
-test). They skip cleanly when those are absent:
-
-```bash
-conda run -n gnn_layout python -m unittest app.tests.test_layout_active_learning_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_layout_node_boxes_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_layout_active_learning_e2e -v
-conda run -n gnn_layout python -m unittest app.tests.test_active_learning_joint_e2e -v
-```
-
-`test_layout_active_learning_e2e` checks that fine-tuning works, in two
-directions. It trains on the three pages of the released `circular_layout`
-fold_1 and requires held-out text-line F1 on the fold's six other pages (scored
-on their ground-truth node set) to rise. It also corrects one page under a
-deliberately absurd convention (every node isolated, no edges) and requires the
-model to stop connecting nodes on a different, never-seen page (predicted
-positive-edge rate below 0.01). Observed on an RTX 6000 Ada: text-line F1 0.7962
-to 0.9063 (incremental) and 0.9086 (pooled backfill); positive-edge rate 0.1083
-to 0.0001.
-
-Production strategy, baseline topology, crop behavior, auto-orientation, and
-adoption:
-
-```bash
-conda run -n gnn_layout python -m unittest app.tests.test_line_segmentation_strategy_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_baseline_normalization_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_strategy_role_config_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_strategy_adoption_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_strategy_aware_ocr_crops_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_auto_orientation_unit -v
-```
-
-Read Mode previews, line regions, export behavior and text recovery:
-
-```bash
-conda run -n gnn_layout python -m unittest app.tests.test_read_mode_line_image_previews_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_read_mode_line_regions_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_download_results_export_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_text_recovery_unit -v
-```
-
-Pipeline visualizations, the headless layout-correction overlay, and CRAFT's GPU
-selection:
+Pipeline visualizations and the headless layout-correction overlay, from the
+repository root:
 
 ```bash
 conda run -n gnn_layout python -m unittest app.tests.test_pipeline_visualization_unit -v
 conda run -n gnn_layout python -m unittest app.tests.test_layout_correction_visualization_unit -v
-conda run -n gnn_layout python -m unittest app.tests.test_least_used_gpu_unit -v
 ```
 
-CRAFT just-in-time detection, anchored detection, training targets and CRAFT
-active learning. Fast, no GPU: a fake detector and a monkeypatched `finetune`
-stand in for CRAFT. Run from `app/`:
+Frontend, from the repository root: the Read Mode typing tests
+(`TYPING_TESTING.md`), the type-check, and the build:
 
 ```bash
-conda run -n gnn_layout python -m unittest tests.test_craft_jit_detection_unit -v
-conda run -n gnn_layout python -m unittest tests.test_craft_active_learning_unit -v
-conda run -n gnn_layout python -m unittest tests.test_craft_anchored_detection_unit -v
-conda run -n gnn_layout python -m unittest tests.test_craft_fusion_unit -v
-conda run -n gnn_layout python -m unittest tests.test_craft_experiment_d_unit -v
+npm --prefix app/frontend run test:typing
+npm --prefix app/frontend run type-check
+npm --prefix app/frontend run build
 ```
+
+The two GPU end-to-end suites train for real. They read the corrected pages of
+two local `toy_*` manuscripts in `app/input_manuscripts/` (not part of the
+repository; read only, every test works on a copy under `app/tests/logs/`),
+need the base checkpoints, and skip cleanly when any of these is absent. Run
+them from `app/` on a free GPU:
+
+```bash
+cd app
+conda run -n gnn_layout python -m unittest tests.test_layout_active_learning_e2e -v
+conda run -n gnn_layout python -m unittest tests.test_active_learning_joint_e2e -v
+```
+
+`test_layout_active_learning_e2e` (`toy_circular_layout`, pretrained GNN)
+checks that layout fine-tuning works, in two directions. It trains on three
+corrected pages (11, 14, 28) and requires text-line F1 on two held-out
+corrected pages (35, 56, scored on their corrected node set) to rise, both
+incrementally and with a pooled backfill. It also corrects one page under a
+deliberately absurd convention (every node isolated, no edges) and requires the
+model to stop connecting nodes on a different, never-seen page (predicted
+positive-edge rate below 0.01). Two further tests check that layout training
+reuses its snapshots and leaves OCR state untouched, and that Replace With New
+Layout re-predicts without touching saved files.
+
+`test_active_learning_joint_e2e` (`toy_dense_layout`, pretrained GNN and base
+OCR checkpoint) queues an OCR and a layout fine-tune from the same page on one
+real orchestrator and checks that both promote without writing into each
+other's registry, that a page load never waits on the queued training, and that
+the next page is predicted and read with the promoted checkpoints.
+
+Observed on an RTX 6000 Ada: held-out text-line F1 0.7313 to 0.8750
+(incremental) and 0.8531 (pooled backfill); positive-edge rate 0.1064 to 0.0009; the
+layout suite takes about 3 minutes, the joint suite about 2.

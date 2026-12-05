@@ -1,17 +1,14 @@
-"""Just-in-time CRAFT detection for manuscripts uploaded in JIT mode.
+"""Just-in-time CRAFT detection.
 
-Legacy manuscripts were detected in bulk at upload (`segment_graph.images2points`)
-and keep exactly that behaviour: every function here is a strict no-op for them
-and never reads or writes anything beyond `processing_settings.json`.
-
-A manuscript is in JIT mode when its `processing_settings.json` carries
+Upload only resizes the pages and records
 
     "craft_detection": {"mode": "jit", "schema_version": 1}
 
-which the upload route writes. For such a manuscript a page is detected when it
-is first needed -- a page open, or a background prefetch of the likely next
-page -- with the manuscript's active CRAFT checkpoint at that moment
-(`manuscript_craft_registry`; no registry means the pretrained base).
+in `processing_settings.json` (`jit_marker`). A page is detected when it is
+first needed -- a page open, or a background prefetch of the likely next page --
+with the manuscript's active CRAFT checkpoint at that moment
+(`manuscript_craft_registry`; no registry means the pretrained base). A
+fine-tuned checkpoint detects alone, exactly as the base does.
 
 Rules:
 
@@ -23,19 +20,12 @@ Rules:
   re-detected on open. Prefetch never re-detects a page served in the last
   `PREFETCH_RECENTLY_SERVED_SECONDS`, so a page someone is correcting is not
   swapped underneath them.
-* A detection whose inputs (page image, `min_distance`, JIT marker) change while
-  it runs -- a re-upload replacing the manuscript -- is never published.
-* The live files are exactly the four that upload used to write, byte for byte
-  (`craft_finetuning.artifacts`), so everything downstream is unchanged.
-* Anchored detection: when the active checkpoint is fine-tuned and its
-  detection sidecar (`checkpoints/<id>/detection.json`) enables fusion, the
-  pretrained base still detects the page and the fine-tuned model only deletes
-  and adds nodes (`craft_finetuning.fusion`, with the sidecar's layout
-  geometry). The fused map and nodes are published like any detection, and
-  the provenance records the fusion. The base checkpoint, and a fine-tuned one
-  without such a sidecar, detect exactly as before.
+* A detection whose inputs (page image, `min_distance`) change while it runs --
+  a re-upload replacing the manuscript -- is never published.
+* The live files are exactly the four `src/gnn_inference/segmentation/segment_graph.images2points` writes,
+  byte for byte (`craft_finetuning.artifacts`).
 
-On disk, per page (JIT manuscripts only):
+On disk, per page:
 
     craft_detection/pages/<page>.json                 provenance (the live detection)
     craft_detection/store/<page>/<detection_id>/      region_score.npz (fp16) + the 4 files
@@ -65,16 +55,13 @@ import traceback
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import Callable
 
 import filelock
 import numpy as np
 
 from manuscript_craft_registry import (
-    BASE_CHECKPOINT_ID,
     BASE_CHECKPOINT_PATH,
-    checkpoint_sidecar_path,
-    read_checkpoint_sidecar,
     read_registry,
     replace_atomic_with_retry,
     shared_file_lock,
@@ -83,19 +70,13 @@ from manuscript_craft_registry import (
 )
 from telemetry import append_jsonl
 
-if TYPE_CHECKING:  # imported lazily at run time: it pulls in torch and CRAFT
-    from craft_finetuning.fusion import FusionConfig
-
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _SRC_ROOT = REPO_ROOT / "src"
 if str(_SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(_SRC_ROOT))
 
-PROCESSING_SETTINGS_FILENAME = "processing_settings.json"
-DETECTION_SETTINGS_KEY = "craft_detection"
 JIT_MODE = "jit"
-LEGACY_MODE = "legacy"
 MARKER_SCHEMA_VERSION = 1
 PROVENANCE_SCHEMA_VERSION = 1
 PREFETCH_RECENTLY_SERVED_SECONDS = 600.0
@@ -113,7 +94,7 @@ LIVE_FILES = {
     "dims": ("gnn-dataset/{p}_dims.txt", "dims.txt"),
 }
 
-DETECTION_STATUSES = ("legacy", "frozen", "current", "detected", "redetected", "skipped")
+DETECTION_STATUSES = ("frozen", "current", "detected", "redetected", "skipped")
 
 
 # ---------------------------------------------------------------------------
@@ -122,44 +103,16 @@ DETECTION_STATUSES = ("legacy", "frozen", "current", "detected", "redetected", "
 
 
 def jit_marker() -> dict:
+    """The `processing_settings.json` entry the upload writes."""
     return {"mode": JIT_MODE, "schema_version": MARKER_SCHEMA_VERSION}
 
 
-def detection_mode(manuscript_root: str | Path) -> str:
-    """``"jit"`` only when the upload wrote the marker; anything else is legacy."""
-    path = Path(manuscript_root) / PROCESSING_SETTINGS_FILENAME
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return LEGACY_MODE
-    marker = payload.get(DETECTION_SETTINGS_KEY) if isinstance(payload, dict) else None
-    if isinstance(marker, dict) and marker.get("mode") == JIT_MODE:
-        return JIT_MODE
-    return LEGACY_MODE
-
-
-def is_jit_manuscript(manuscript_root: str | Path) -> bool:
-    return detection_mode(manuscript_root) == JIT_MODE
-
-
 def list_manuscript_page_ids(manuscript_root: str | Path) -> list[str] | None:
-    """The manuscript's pages in display order, or None if it has none yet.
-
-    Legacy manuscripts list the pages detected at upload (`gnn-dataset/*_dims.txt`),
-    exactly as before. JIT manuscripts list every resized image, detected or not.
-    """
-    root = Path(manuscript_root)
-    if is_jit_manuscript(root):
-        image_dir = root / "images_resized"
-        if not image_dir.is_dir():
-            return None
-        return sorted(
-            path.stem for path in image_dir.glob("*.jpg") if path.is_file() and not path.name.startswith(".")
-        )
-    dataset_path = root / "gnn-dataset"
-    if not dataset_path.exists():
+    """Every resized page image in display order, detected or not; None without `images_resized`."""
+    image_dir = Path(manuscript_root) / "images_resized"
+    if not image_dir.is_dir():
         return None
-    return sorted([f.name.replace("_dims.txt", "") for f in dataset_path.glob("*_dims.txt")])
+    return sorted(path.stem for path in image_dir.glob("*.jpg") if path.is_file() and not path.name.startswith("."))
 
 
 def next_page_id(manuscript_root: str | Path, page_id: str | None) -> str | None:
@@ -194,7 +147,7 @@ class PageDetection:
 
 @dataclass
 class DetectionFreeze:
-    status: str  # legacy | frozen | already_frozen
+    status: str  # frozen | already_frozen
     detection_id: str | None = None
     checkpoint_id: str | None = None
     supervision_usable: bool | None = None
@@ -336,9 +289,9 @@ def resolve_active_checkpoint(manuscript_root: str | Path) -> tuple[str, Path]:
 # ---------------------------------------------------------------------------
 
 _INFERENCE_LOCK = threading.Lock()
-# Two slots, so anchored detection (the base and the fine-tuned model on every
-# page) never evicts one model to load the other. The pretrained base always
-# uses its own slot; a CUDA out-of-memory clears both (`_clear_model_cache`).
+# Two slots: the pretrained base always uses its own, so a manuscript that is
+# still on the base does not evict another manuscript's fine-tuned model. A CUDA
+# out-of-memory clears both (`_clear_model_cache`).
 _MODEL_CACHE: dict = {"key": None, "model": None}  # the manuscript's fine-tuned checkpoint
 _BASE_MODEL_CACHE: dict = {"key": None, "model": None}  # the pretrained base
 
@@ -348,8 +301,8 @@ class InferenceBusy(RuntimeError):
 
 
 class DetectionInputsChanged(RuntimeError):
-    """The page image, `min_distance` or JIT marker changed while detecting
-    (typically a re-upload replacing the manuscript); nothing was published."""
+    """The page image or `min_distance` changed while detecting (typically a
+    re-upload replacing the manuscript); nothing was published."""
 
 
 def _detection_inputs(paths: "_PagePaths") -> dict:
@@ -358,11 +311,7 @@ def _detection_inputs(paths: "_PagePaths") -> dict:
         image_sha256 = _file_sha256(paths.image)
     except OSError:
         image_sha256 = None
-    return {
-        "image_sha256": image_sha256,
-        "min_distance": _manuscript_min_distance(paths.root),
-        "mode": detection_mode(paths.root),
-    }
+    return {"image_sha256": image_sha256, "min_distance": _manuscript_min_distance(paths.root)}
 
 
 def _provenance_matches_inputs(provenance: dict, inputs: dict) -> bool:
@@ -411,7 +360,7 @@ def _clear_model_cache() -> None:
 
 def _preferred_device(checkpoint_path: Path):
     """Keep the cached model's device while the checkpoint is unchanged;
-    otherwise pick the least-used visible GPU, as upload detection did."""
+    otherwise pick the least-used visible GPU."""
     cached = _cache_slot(checkpoint_path).get("key")
     if cached is not None and cached[:2] == _checkpoint_key(checkpoint_path):
         return cached[2]
@@ -434,78 +383,16 @@ def _model_for(checkpoint_path: Path, device, cache: bool = True):
     return slot["model"]
 
 
-def _detect_fn(
-    checkpoint_path: Path, image_path: Path, min_distance: int, device, cache_model: bool = True, tta_shift: int = 0
-):
+def _detect_fn(checkpoint_path: Path, image_path: Path, min_distance: int, device, cache_model: bool = True):
     """Detect one page in memory: ``(score, raw_points, normalized, dims_text)``.
 
-    fp32, no autocast: byte-identical to `segment_graph.images2points` for the
-    same checkpoint. ``tta_shift`` > 0 phase-averages the score (anchored
-    detection's editor only; callers pass it only when it is > 0). Tests replace
-    this function with a fake detector.
+    fp32, no autocast: byte-identical to `src/gnn_inference/segmentation/segment_graph.images2points` for the
+    same checkpoint. Tests replace this function with a fake detector.
     """
     from craft_finetuning.artifacts import compute_page_artifacts
 
     model = _model_for(checkpoint_path, device, cache=cache_model)
-    return compute_page_artifacts(model, image_path, min_distance, device, tta_shift=tta_shift)
-
-
-@dataclass(frozen=True)
-class FusionPlan:
-    """Anchored detection with a fine-tuned checkpoint, from its sidecar."""
-
-    config: FusionConfig
-    geometry: dict | None
-    sidecar_path: str
-
-
-def fusion_plan_for(checkpoint_id: str, checkpoint_path: Path) -> FusionPlan | None:
-    """None (plain detection with the checkpoint) for the base checkpoint and for
-    a fine-tuned one whose sidecar is missing or does not enable fusion."""
-    if str(checkpoint_id) == BASE_CHECKPOINT_ID or _is_base_checkpoint_path(checkpoint_path):
-        return None
-    sidecar = read_checkpoint_sidecar(checkpoint_path)
-    fusion = (sidecar or {}).get("fusion")
-    if not isinstance(fusion, dict) or not fusion.get("enabled"):
-        return None
-    from craft_finetuning.fusion import FusionConfig, geometry_pitch
-
-    geometry = sidecar.get("geometry")
-    return FusionPlan(
-        config=FusionConfig.from_dict(fusion),
-        geometry=dict(geometry) if geometry_pitch(geometry) else None,
-        sidecar_path=str(checkpoint_sidecar_path(checkpoint_path)),
-    )
-
-
-def _detect_page(
-    checkpoint_path: Path, image_path: Path, min_distance: int, device, fusion: FusionPlan | None, cache_model: bool = True
-):
-    """One page: ``((score, raw_points, normalized, dims_text), fusion_stats)``.
-
-    Without a fusion plan this is exactly ``_detect_fn`` with the checkpoint
-    (stats None). With one, the pretrained base detects the page and the
-    checkpoint only edits that detection (``fusion.fuse_with_config``); both
-    run on ``device``, and the fused map and points are returned in the same
-    form as a plain detection.
-    """
-    if fusion is None:
-        return _detect_fn(checkpoint_path, image_path, min_distance, device, cache_model=cache_model), None
-    from craft_finetuning.fusion import fuse_with_config
-
-    base_score, _, _, dims_text = _detect_fn(BASE_CHECKPOINT_PATH, image_path, min_distance, device, cache_model=cache_model)
-    tta = {"tta_shift": int(fusion.config.editor_tta_shift)} if fusion.config.editor_tta_shift else {}
-    editor_score = _detect_fn(checkpoint_path, image_path, min_distance, device, cache_model=cache_model, **tta)[0]
-    score, raw_points, stats = fuse_with_config(
-        np.asarray(base_score, dtype=np.float32),
-        np.asarray(editor_score, dtype=np.float32),
-        min_distance,
-        fusion.config,
-        fusion.geometry,
-    )
-    longest = max(score.shape)
-    normalized = raw_points / longest if longest > 0 else raw_points
-    return (score, raw_points, normalized, dims_text), stats
+    return compute_page_artifacts(model, image_path, min_distance, device)
 
 
 def _preempt_running_training(orchestrator) -> str | None:
@@ -523,30 +410,19 @@ def _preempt_running_training(orchestrator) -> str | None:
     return job_id
 
 
-def _run_detection(
-    checkpoint_path: Path,
-    image_path: Path,
-    min_distance: int,
-    *,
-    reason: str,
-    orchestrator=None,
-    fusion: FusionPlan | None = None,
-):
-    """Returns ``((score, raw_points, normalized, dims_text), device_name, note, fusion_stats)``.
+def _run_detection(checkpoint_path: Path, image_path: Path, min_distance: int, *, reason: str, orchestrator=None):
+    """Returns ``((score, raw_points, normalized, dims_text), device_name, note)``.
 
     One detection at a time per process. A page open waits for the slot; a
     prefetch does not. On CUDA OOM a page open preempts the running training
     job (it is requeued), retries, then falls back to CPU; a prefetch gives up.
-    Every attempt goes through ``_detect_page``, so a fused detection stays
-    fused on the retry and on the CPU.
     """
     if not _INFERENCE_LOCK.acquire(blocking=reason != "prefetch"):
         raise InferenceBusy("another detection is running")
     try:
         device = _preferred_device(checkpoint_path)
         try:
-            result, stats = _detect_page(checkpoint_path, image_path, min_distance, device, fusion)
-            return result, str(device), None, stats
+            return _detect_fn(checkpoint_path, image_path, min_distance, device), str(device), None
         except Exception as exc:
             if str(device) == "cpu" or not _is_cuda_oom(exc):
                 raise
@@ -557,8 +433,8 @@ def _run_detection(
         preempted = _preempt_running_training(orchestrator)
         _release_cuda()
         try:
-            result, stats = _detect_page(checkpoint_path, image_path, min_distance, device, fusion)
-            return result, str(device), f"cuda_oom_retried_after_preempting:{preempted}", stats
+            result = _detect_fn(checkpoint_path, image_path, min_distance, device)
+            return result, str(device), f"cuda_oom_retried_after_preempting:{preempted}"
         except Exception as exc:
             if not _is_cuda_oom(exc):
                 raise
@@ -566,10 +442,8 @@ def _run_detection(
             _release_cuda()
         import torch
 
-        result, stats = _detect_page(
-            checkpoint_path, image_path, min_distance, torch.device("cpu"), fusion, cache_model=False
-        )
-        return result, "cpu", f"cuda_oom_cpu_fallback_after_preempting:{preempted}", stats
+        result = _detect_fn(checkpoint_path, image_path, min_distance, torch.device("cpu"), cache_model=False)
+        return result, "cpu", f"cuda_oom_cpu_fallback_after_preempting:{preempted}"
     finally:
         _release_cuda()
         _INFERENCE_LOCK.release()
@@ -623,10 +497,9 @@ def _detect_and_publish(
     # never land in the new manuscript.
     inputs = _detection_inputs(paths)
     min_distance = inputs["min_distance"]
-    fusion = fusion_plan_for(checkpoint_id, checkpoint_path)
     started = time.perf_counter()
-    (score, raw_points, normalized, dims_text), device_name, note, fusion_stats = _run_detection(
-        checkpoint_path, paths.image, min_distance, reason=reason, orchestrator=orchestrator, fusion=fusion
+    (score, raw_points, normalized, dims_text), device_name, note = _run_detection(
+        checkpoint_path, paths.image, min_distance, reason=reason, orchestrator=orchestrator
     )
     seconds = time.perf_counter() - started
     score = np.asarray(score, dtype=np.float32)
@@ -635,7 +508,7 @@ def _detect_and_publish(
         current = _detection_inputs(paths)
         if current != inputs:
             _log_event(paths, "detection_discarded_inputs_changed", stage=stage, before=inputs, after=current)
-            raise DetectionInputsChanged(f"{paths.page}: page image, min_distance or JIT marker changed during detection")
+            raise DetectionInputsChanged(f"{paths.page}: page image or min_distance changed during detection")
 
     _assert_inputs_unchanged("before_store")
     detection_id = _new_detection_id(checkpoint_id)
@@ -690,17 +563,6 @@ def _detect_and_publish(
         "note": note,
         "previous_detection_id": (previous or {}).get("detection_id"),
     }
-    if fusion is not None:  # absent for plain detections, so their provenance is unchanged
-        provenance["fusion"] = {
-            "enabled": True,
-            "config": fusion.config.to_dict(),
-            "geometry": fusion.geometry,
-            "geometry_used": bool(fusion.config.geometry and fusion.geometry),
-            "stats": fusion_stats,
-            "base_checkpoint_id": BASE_CHECKPOINT_ID,
-            "base_checkpoint_path": str(BASE_CHECKPOINT_PATH),
-            "sidecar_path": fusion.sidecar_path,
-        }
     write_json_atomic(store_dir / STORE_PROVENANCE_FILENAME, provenance)
     try:
         _assert_inputs_unchanged("before_publish")
@@ -726,7 +588,6 @@ def _detect_and_publish(
         node_count=provenance["node_count"],
         note=note,
         pruned_detection_ids=pruned,
-        **({"fusion": fusion_stats} if fusion is not None else {}),
     )
     _notify_detected(paths, provenance)
     return provenance
@@ -781,16 +642,13 @@ def ensure_page_detected(
     reason: str = "open",
     orchestrator=None,
 ) -> PageDetection:
-    """Make sure a JIT page has raw CRAFT artifacts from the active checkpoint.
+    """Make sure a page has raw CRAFT artifacts from the active checkpoint.
 
     ``reason`` is ``"open"`` (a page open: waits for locks, records ``served_at``)
     or ``"prefetch"`` (background: never waits, never touches a page served in
-    the last ten minutes). Legacy manuscripts return ``status="legacy"`` and are
-    never touched.
+    the last ten minutes).
     """
     root = Path(manuscript_root)
-    if not is_jit_manuscript(root):
-        return PageDetection("legacy")
     paths = _PagePaths(root, page_id)
     if reason == "open":
         _remember_opened(root, paths.page)
@@ -885,7 +743,7 @@ def freeze_page_detection(
     *,
     orchestrator=None,
 ) -> DetectionFreeze:
-    """Freeze a JIT page's raw detection at a layout-writing save.
+    """Freeze a page's raw detection at a layout-writing save.
 
     ``client_detection_id`` is the detection the GUI loaded the page with. If it
     is still live, it is frozen as-is; if it was replaced since (a re-detection
@@ -895,8 +753,6 @@ def freeze_page_detection(
     raw-versus-corrected difference would not be the user's edit.
     """
     root = Path(manuscript_root)
-    if not is_jit_manuscript(root):
-        return DetectionFreeze("legacy")
     paths = _PagePaths(root, page_id)
     client = str(client_detection_id).strip() if client_detection_id else None
     lock = shared_file_lock(paths.lock)
@@ -1023,10 +879,10 @@ def _prefetch_worker() -> None:
 def queue_prefetch(manuscript_root: str | Path, page_id: str | None, orchestrator=None) -> bool:
     """Detect ``page_id`` in the background if it is not already current.
 
-    No-op (and no thread) for legacy manuscripts or a missing page.
+    No-op (and no thread) without a page.
     """
     global _PREFETCH_THREAD
-    if not page_id or not is_jit_manuscript(manuscript_root):
+    if not page_id:
         return False
     key = (str(Path(manuscript_root).resolve()), str(page_id))
     with _PREFETCH_GUARD:
@@ -1042,8 +898,6 @@ def queue_prefetch(manuscript_root: str | Path, page_id: str | None, orchestrato
 
 def queue_prefetch_after(manuscript_root: str | Path, page_id: str | None, orchestrator=None) -> str | None:
     """Prefetch the page after ``page_id`` in display order; returns that page."""
-    if not is_jit_manuscript(manuscript_root):
-        return None
     target = next_page_id(manuscript_root, page_id)
     if target and queue_prefetch(manuscript_root, target, orchestrator=orchestrator):
         return target

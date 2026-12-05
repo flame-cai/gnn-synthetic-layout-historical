@@ -32,8 +32,8 @@ from ocr_active_learning_runtime import (
     summarize_manuscript_active_learning,
     summarize_page_active_learning,
     _prepare_revision_pages,
-    _runtime_recipe,
 )
+from recognition.active_learning_recipe import RUNTIME_OCR_RECIPE
 
 
 class _StubOrchestrator:
@@ -126,8 +126,8 @@ class RecognitionActiveLearningBackendUnitTest(unittest.TestCase):
 
         self.assertEqual(len(orchestrator.jobs), 1)
         self.assertEqual(orchestrator.jobs[0].job_type, JobType.OCR_FINE_TUNE.value)
-        # the job carries the GUI's runtime recipe
-        self.assertEqual(orchestrator.jobs[0].payload["recipe"], _runtime_recipe().to_dict())
+        # the job carries the runtime recipe
+        self.assertEqual(orchestrator.jobs[0].payload["recipe"], RUNTIME_OCR_RECIPE.to_dict())
         self.assertNotIn("verifier_revision_refs", orchestrator.jobs[0].payload)
         self.assertEqual(result["revision"]["revision_number"], 1)
         self.assertTrue(result["entered_active_learning"])
@@ -1333,6 +1333,7 @@ class RecognitionActiveLearningBackendUnitTest(unittest.TestCase):
                     "parent_checkpoint_path": str(base_checkpoint),
                     "training_revision_ref": {"page_id": "233_0001", "revision_number": 1},
                     "history_revision_refs": [],
+                    "recipe": RUNTIME_OCR_RECIPE.to_dict(),
                 }
             )
 

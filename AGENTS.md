@@ -29,8 +29,6 @@ first. The code is the source of truth; when a document disagrees with it, trust
   runtimes and registries. `app/tests/`: unit and end-to-end tests.
 - `benchmark_adapter/`: runs the production app as one method of the external benchmark
   (see "Evaluation").
-- `scripts/adopt_text_line_strategy_for_app.py`: changes the production text-line strategy
-  pin in `app/recognition/line_segmentation/strategy_config.py`.
 - Local only, never committed: `app/input_manuscripts/` (uploaded manuscripts and their
   state), `app/tests/logs/` (run outputs), `experiments/` (research scratch area),
   `dataset_release/` (the paper's dataset), and the base OCR checkpoints
@@ -46,8 +44,8 @@ The app segments text lines (Layout Mode), recognizes them (Read Mode), and expo
 PAGE-XML and line images. It can fine-tune all three models on one manuscript from the
 user's corrections; each lineage is a separate opt-in in the GUI:
 
-- **CRAFT** (character detection), from the character boxes drawn in Layout Mode. A drawn
-  box is always a positive label. Code: `app/craft_detection.py`,
+- **CRAFT** (character detection), from the character boxes drawn and the nodes deleted in
+  Layout Mode. A drawn box is always a positive label. Code: `app/craft_detection.py`,
   `app/craft_active_learning_runtime.py`, `app/manuscript_craft_registry.py`,
   `src/craft_finetuning/` (import it; do not fork it).
 - **GNN** (layout), from corrected graphs in Layout Mode commit saves. Code:
@@ -65,23 +63,25 @@ Behaviour to preserve:
 - Inference outranks training: a page load never waits on a training job, and interactive
   local OCR defers queued layout training (`app/job_orchestrator.py`,
   `app/device_leases.py`).
-- New uploads are **JIT** manuscripts (`processing_settings.json` has
-  `"craft_detection": {"mode": "jit"}`): upload only resizes, and each page is detected
-  when first opened or prefetched, with the manuscript's active CRAFT checkpoint alone. A
-  page's raw detection freezes at its first Layout Mode save. Manuscripts without the
-  marker (uploaded before JIT detection existed) are **legacy**: they were detected in bulk
-  at upload and are never re-detected; the JIT and CRAFT fine-tuning code is a no-op for
-  them.
+- Every manuscript is detected just in time: upload only resizes the images and writes
+  `"craft_detection": {"mode": "jit"}` into `processing_settings.json`, and each page is
+  detected when first opened or prefetched, with the manuscript's active CRAFT checkpoint
+  alone (a promoted fine-tuned checkpoint detects by itself, without the base). A page's
+  raw detection freezes at its first Layout Mode save. Only manuscripts made this way are
+  supported.
 - In Layout Mode a node is added by drawing a box around the character, not by a click.
-- Text-line crops use the production strategy pinned in `strategy_config.py`
-  (`local_polygons_stable_unwrap_v3`): over a character with a drawn box the line polygon
-  follows the box. OCR fine-tuning skips lines traced through fewer than
-  `MIN_FINETUNE_BASELINE_NODE_COUNT` nodes (`app/recognition/pagexml_line_dataset.py`).
-- The fine-tuning settings production runs are defined in code:
-  `_runtime_recipe()` in `app/ocr_active_learning_runtime.py` (OCR) and
-  `RUNTIME_CRAFT_RECIPE` in `src/craft_finetuning/recipes.py` (CRAFT). The environment
-  variables `OCR_RUNTIME_RECIPE_REVISION` and `CRAFT_RUNTIME_RECIPE_REVISION` override them
-  for experiments only; the benchmark adapter refuses overrides.
+- Text-line polygons and crops use the one strategy `local_polygons_stable_unwrap_v3`
+  (`app/recognition/line_segmentation/strategy_config.py`): over a character with a drawn
+  box the line polygon follows the box. OCR fine-tuning skips lines traced through fewer
+  than `MIN_FINETUNE_BASELINE_NODE_COUNT` nodes (`app/recognition/pagexml_line_dataset.py`).
+- The app is one fixed configuration, defined in code: `RUNTIME_OCR_RECIPE`
+  (`improved_recipe_6`) in `app/recognition/active_learning_recipe.py`, `recipe_config()`
+  (`RUNTIME_CRAFT_RECIPE = "craft_recipe_4"`) in `src/craft_finetuning/recipes.py`,
+  `app/pretrained_gnn/gnn_active_learning.yaml`, and the text-line strategy above. Stored
+  state and benchmark results record these names. There is no registry of alternatives
+  and no environment variable that selects one: an alternative recipe or strategy is
+  another candidate method, developed on its own branch or worktree and compared on the
+  benchmark (see "Evaluation").
 - Fine-tuned checkpoints live under each manuscript's `active_learning/` folder; the base
   checkpoints are never modified.
 
@@ -120,7 +120,8 @@ cd app && python -m unittest tests.test_job_orchestrator_unit -v
 ```
 
 `test_layout_correction_visualization_unit` and `test_pipeline_visualization_unit` run from
-the repository root as `app.tests.<module>`. The `*_e2e.py` suites train on a GPU; see
+the repository root as `app.tests.<module>`. The two `*_e2e.py` suites train on a GPU, on
+copies of the local `toy_circular_layout` and `toy_dense_layout` manuscripts; see
 `PRODUCTION.md`, "Runtime Validation Commands".
 
 ## Documentation map

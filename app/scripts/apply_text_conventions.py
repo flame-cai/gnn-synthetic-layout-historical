@@ -6,13 +6,13 @@ touched):
   |   ASCII pipe typed as a danda      -> ।  (U+0964)
   ZWNJ ZWJ zero-width joiners          -> deleted (U+200C, U+200D; the OCR cannot write them)
   ।।  two adjacent dandas              -> ॥  (U+0965), paired from the left: ।।। -> ॥।,
-                                          ।।।। -> ॥॥ (convention since 2026-11-14; || -> ॥)
+                                          ।।।। -> ॥॥ (|| -> ॥)
   S s Latin letter typed as avagraha   -> ऽ  (U+093D), only directly after a Devanagari
                                           character and not inside a Latin word
   x   lowercase form of the X marker   -> X, only in a line with Devanagari and not
                                           inside a Latin word
 
-How a page is changed, as in the earlier double-danda fix:
+How a page is changed:
 
   * a page with a committed ground truth gets a Read Mode commit of the corrected
     text through the app's own save route (a new ground-truth revision; active

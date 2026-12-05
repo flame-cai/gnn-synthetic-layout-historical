@@ -59,8 +59,7 @@
           </div>
 
           <div class="learning-toggles" role="group" aria-labelledby="learning-toggles-heading">
-            <!-- Characters (CRAFT): server-side state; unavailable for manuscripts
-                 detected in bulk at upload (legacy). -->
+            <!-- Characters (CRAFT): the switch state is stored on the server. -->
             <label
               class="learning-toggle"
               :class="[`tone-${characterLearningTone}`, { 'is-unavailable': !craftActiveLearningMeta.available, 'has-own-model': characterHasOwnModel }]"
@@ -265,13 +264,6 @@
               Save & Next Page
             </button>
           </span>
-          <!-- EXPORT IMAGE BUTTON COMMENTED OUT
-          <span class="control-shell" :class="{ 'is-disabled': exportImageDisabled }" :title="exportImageButtonTitle">
-            <button class="action-btn secondary-action" @click="saveOverlay" :disabled="exportImageDisabled" style="padding: 6px 12px; min-height: 32px; font-size: 0.85rem;">
-              Export Image
-            </button>
-          </span>
-          -->
           <span class="control-shell action-slot" :class="{ 'is-disabled': downloadResultsDisabled }" :title="downloadResultsButtonTitle">
             <button class="action-btn secondary-action" @click="downloadResults" :disabled="downloadResultsDisabled">
               Download Manuscript
@@ -380,7 +372,6 @@
           :width="scaledWidth"
           :height="scaledHeight"
           class="manuscript-image"
-          @load="imageLoaded = true"
         />
         <div
           v-else
@@ -390,7 +381,7 @@
           No image available
         </div>
 
-        <!-- NEW: Wrapper to hide everything when 'v' is pressed -->
+        <!-- Hides every overlay while 'v' is held -->
         <div :style="{ opacity: isVKeyPressed ? 0 : 1, transition: 'opacity 0.1s' }">
             
             <!-- SVG Graph Layer (Visible in Layout Mode) -->
@@ -553,13 +544,6 @@
               >
                 Open Page Layout
               </button>
-              <!-- <button
-                class="action-btn primary"
-                @click="runRecognitionAction"
-                :disabled="loading || isProcessingSave || recognitionInFlight || !canRecognizePage"
-              >
-                {{ recognizeButtonLabel }}
-              </button> -->
             </div>
 
             <!-- Recognition Input Overlay Layer -->
@@ -629,7 +613,6 @@
       
       <!-- Mode Tabs (Always Visible) -->
       <div class="mode-tabs">
-          <!-- REMOVED: View Mode Button -->
           <button 
            class="mode-tab" 
            :class="{ active: layoutModeActive }"
@@ -798,12 +781,6 @@
 
         <!-- RECOGNITION MODE HELP -->
         <div v-if="recognitionModeActive" class="help-section">
-           <!-- <div class="media-container">
-             <div class="webm-placeholder" style="flex-direction:column; gap:10px;">
-              <span>Text Review</span>
-              <span v-if="devanagariModeEnabled" style="color:#4CAF50; font-size:0.8rem;">Devanagari keyboard on</span>
-            </div>
-           </div> -->
            <div class="instructions-container">
              <h3>Text Review</h3>
              <p>{{ effectivePageWorkflow.hint }}</p>
@@ -818,8 +795,6 @@
                {{ (textRecoveryResult.unrecovered_line_ids || []).length }} line{{ (textRecoveryResult.unrecovered_line_ids || []).length === 1 ? '' : 's' }} (red) need manual review.
              </p>
              <ul>
-               <!-- <li><strong>Read Text:</strong> Press <code>R</code> to read the page or read it again.</li> -->
-               <!-- <li><strong>Save:</strong> Press <code>S</code> to save, or <code>Shift+S</code>/<code>Ctrl+Enter</code> to save and open the next page.</li> -->
                <li><strong>Navigate:</strong> Press <code>Tab</code> for the next line: through the lines of the current text region, then on to the next region. <code>Shift+Tab</code> goes back.</li>
                <li><strong>Keyboard:</strong> Press <code>Ctrl+K</code> to switch between the Devanagari and English keyboard without leaving the line you are typing.</li>
                <li v-if="devanagariModeEnabled"><strong>Keys:</strong> Type phonetically (for example, <code>k</code> gives <code>क</code>). Use <code>q</code> for halant.</li>
@@ -833,10 +808,6 @@
                  <span class="recognition-status-label">Current Text Source</span>
                  <strong>{{ effectivePageWorkflow.prediction.source_label || 'Not read yet' }}</strong>
                </div>
-               <!-- <div class="recognition-status-card">
-                 <span class="recognition-status-label">Read Again Using</span>
-                 <strong>{{ nextRecognitionSourceLabel }}</strong>
-               </div> -->
              </div>
 
            </div>
@@ -865,10 +836,7 @@
 <script setup>
   
 import { ref, onMounted, onBeforeUnmount, computed, watch, reactive, nextTick, toRaw } from 'vue'
-import { generateLayoutGraph } from '../layout-analysis-utils/LayoutGraphGenerator.js'
 import { removeNode, restoreNode } from '../layout-analysis-utils/graphNodeEdits.js'
-import { useRouter } from 'vue-router'
-// Assuming these imports exist in your project structure
 import edgeWebm from '../tutorial/_edge.webm'
 import regionWebm from '../tutorial/_textbox.webm'
 import nodeWebm from '../tutorial/_node.webm'
@@ -884,7 +852,6 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['page-changed', 'back'])
-const router = useRouter()
 const PAGE_ENTRY_LAYOUT = 'layout'
 const PAGE_ENTRY_RECOGNITION_IF_COMMITTED_TEXT = 'recognition_if_committed_text'
 const RECOGNITION_READER_LABELS = {
@@ -926,11 +893,8 @@ const setMode = (mode) => {
   }
 }
 
-
-const isEditModeFlow = computed(() => !!props.manuscriptName && !!props.pageName)
-
 // --- DATA ---
-const layoutModeActive = ref(true) // Default to true now
+const layoutModeActive = ref(true)
 const recognitionModeActive = ref(false)
 
 const localManuscriptName = ref('')
@@ -940,11 +904,9 @@ const loading = ref(true)
 const isProcessingSave = ref(false)
 const error = ref(null)
 const imageData = ref('')
-const imageLoaded = ref(false)
 
 // Graph Data
 const dimensions = ref([0, 0])
-const points = ref([])
 const graph = ref({ nodes: [], edges: [] })
 const workingGraph = reactive({ nodes: [], edges: [] })
 const modifications = ref([])
@@ -956,7 +918,7 @@ const tempEndPoint = ref(null)
 const isDKeyPressed = ref(false)
 const isAKeyPressed = ref(false)
 const isEKeyPressed = ref(false) 
-const isVKeyPressed = ref(false) // NEW for Visibility
+const isVKeyPressed = ref(false) // held: hide the overlays
 const isOKeyPressed = ref(false)
 
 const hoveredNodesForMST = reactive(new Set())
@@ -992,7 +954,6 @@ const emptyLayoutEffortSession = () => ({
   firstEditAt: null,
   lastEditAt: null,
   editCount: 0,
-  leftClickAddNodeEdits: 0,
   keyHoldEditCount: 0,
   keyHoldEditCounts: { a: 0, d: 0, e: 0, q: 0 },
   keyHoldDurationMs: { a: 0, d: 0, e: 0, q: 0 },
@@ -1021,13 +982,12 @@ const resetLayoutEffortSession = () => {
   Object.assign(layoutEffortSession, emptyLayoutEffortSession())
 }
 
-const recordInstantLayoutEffortEdit = (kind) => {
+const recordInstantLayoutEffortEdit = () => {
   if (!layoutEffortLoggingEnabled || !layoutModeActive.value || recognitionModeActive.value) return
   const nowMs = layoutEffortNowMs()
   const nowIso = new Date().toISOString()
   touchLayoutEffortWindow(nowMs, nowMs, nowIso, nowIso)
   layoutEffortSession.editCount += 1
-  if (kind === 'left_click_add_node') layoutEffortSession.leftClickAddNodeEdits += 1
 }
 
 const startLayoutEffortKeyHold = (key) => {
@@ -1088,7 +1048,8 @@ const buildLayoutEffortPayloadForSave = () => {
     raw_first_to_last_ms: rawFirstToLastMs,
     first_edit_at: layoutEffortSession.firstEditAt,
     last_edit_at: layoutEffortSession.lastEditAt,
-    left_click_add_node_edits: layoutEffortSession.leftClickAddNodeEdits,
+    // Points are only added by drawing a box, never by a click; the field keeps the telemetry format.
+    left_click_add_node_edits: 0,
     key_hold_edit_count: layoutEffortSession.keyHoldEditCount,
     key_hold_edit_counts: { ...layoutEffortSession.keyHoldEditCounts },
     key_hold_duration_ms: keyHoldDurationMs,
@@ -1232,12 +1193,12 @@ const pageWorkflow = reactive({
   },
 })
 
-// NEW: Persist keys/settings to local storage
+// Persist settings to local storage
 watch(autoRecogEnabled, (val) => localStorage.setItem('auto_prepare_next_page', String(val)))
 watch(activeLearningEnabled, (val) => localStorage.setItem('active_learning_enabled', String(val)))
 watch(layoutActiveLearningEnabled, (val) => localStorage.setItem('layout_active_learning_enabled', String(val)))
 const localTextConfidence = reactive({}) 
-const autoSaveInterval = ref(null) // NEW
+const autoSaveInterval = ref(null)
 let activeLearningPollTimeoutId = null
 let activeLearningPollInFlight = false
 let suppressRecognitionEngineWatcher = false
@@ -1434,9 +1395,6 @@ const findFrontendTextlineMatchForComponent = (componentNodeIndices, fallbackLin
   }
   return null
 }
-
-const findFrontendTextlineForComponent = (componentNodeIndices, fallbackLineId = null) =>
-  findFrontendTextlineMatchForComponent(componentNodeIndices, fallbackLineId)?.lineId ?? null
 
 const shouldPreferReadingDirectionAnnotation = (candidate, existing) => {
   if (!existing) return true
@@ -1913,9 +1871,8 @@ const craftActiveLearningStatus = computed(() => {
 const craftActiveLearningExplainer = computed(() => {
   if (!craftActiveLearningMeta.available) {
     return (
-      'Character learning is not available for this manuscript: its characters were ' +
-      'detected all at once when it was uploaded. Upload the manuscript again to detect each ' +
-      'page when it is opened and learn the character detector from your node corrections.'
+      'Character learning is not available until this manuscript\'s character-learning ' +
+      'status has loaded from the server.'
     )
   }
   return (
@@ -2211,27 +2168,6 @@ const showRecognitionGuardCard = computed(() =>
   !textRecoveryInFlight.value
 )
 
-const workflowStateClass = computed(() => `state-${effectivePageWorkflow.value.state}`)
-const workflowPanelEyebrow = computed(() => {
-  if (layoutModeActive.value) return 'Step 1'
-  if (recognitionModeActive.value) return 'Step 2'
-  return 'Page Progress'
-})
-const workflowPanelHint = computed(() => {
-  if (layoutModeActive.value) {
-    if (hasUnsavedLayoutChanges.value) {
-      return 'Save your page layout changes here before opening Text Review.'
-    }
-    return 'Check the lines and page structure here first. Then open Text Review to work on the text.'
-  }
-  if (recognitionModeRequiresLayoutReturn.value) {
-    return effectivePageWorkflow.value.hint
-  }
-  if (recognitionModeActive.value && effectivePageWorkflow.value.needs_recognition) {
-    return 'Choose a text-reading method here, then read the page.'
-  }
-  return effectivePageWorkflow.value.hint
-})
 const recognizeButtonLabel = computed(() => {
   if (hasUnsavedLayoutChanges.value) return 'Save Layout & Read Text'
   if (layoutModeActive.value) {
@@ -2240,14 +2176,6 @@ const recognizeButtonLabel = computed(() => {
   }
   if (effectivePageWorkflow.value.needs_recognition) return 'Read Text'
   return 'Replace With New Reading'
-})
-const recognitionEngineDescription = computed(() => {
-  if (recognitionEngine.value === 'gemini') {
-    return canRecognizePage.value
-      ? 'Uses Gemini to read the text on this page.'
-      : recognitionEngineUnavailableMessage('gemini')
-  }
-  return localCheckpointDescriptor.value.detailLabel
 })
 const topBarActionState = computed(() => {
   if (recognitionInFlight.value) {
@@ -2378,7 +2306,6 @@ const recoverTextDisabled = computed(() =>
 )
 const commitActionDisabled = computed(() => loading.value || isProcessingSave.value || recognitionInFlight.value || textRecoveryInFlight.value || recognitionModeRequiresLayoutReturn.value)
 const commitAndNextDisabled = computed(() => loading.value || isProcessingSave.value || recognitionInFlight.value || textRecoveryInFlight.value || recognitionModeRequiresLayoutReturn.value)
-const exportImageDisabled = computed(() => loading.value || isProcessingSave.value || recognitionInFlight.value || textRecoveryInFlight.value || recognitionModeActive.value)
 const downloadResultsDisabled = computed(() => loading.value || isProcessingSave.value || recognitionInFlight.value || textRecoveryInFlight.value)
 
 const previousPageButtonTitle = computed(() => {
@@ -2440,13 +2367,6 @@ const commitAndNextButtonTitle = computed(() => {
   if (busyReason) return busyReason
   if (isLastPage.value) return 'Save the current page. This manuscript is already on its last page.'
   return 'Save the current page and open the next one (Shift+S).'
-})
-
-const exportImageButtonTitle = computed(() => {
-  const busyReason = getBusyDisabledReason('Export Image')
-  if (busyReason) return busyReason
-  if (recognitionModeActive.value) return 'Export Image is only available in Page Layout.'
-  return 'Save an image of the current page with the layout overlay.'
 })
 
 const downloadResultsButtonTitle = computed(() => {
@@ -3466,7 +3386,7 @@ const focusNextLine = (reverse = false) => {
 }
 
 
-// --- EXISTING GRAPH LOGIC ---
+// --- GRAPH EDITING ---
 
 // Node edits keep what their undo needs on the modification itself, in a non-enumerable field
 // so it never reaches the save payload (the backend only counts modification types).
@@ -3478,9 +3398,9 @@ const pushNodeModification = (type, undo) => {
 
 const sameNode = (a, b) => toRaw(a) === toRaw(b)
 
-// A plain click no longer adds a point (deprecated 2026-11-19): every added point must come
-// with a box drawn around its character (`addNodeWithBox`), because the box is the character's
-// exact extent for CRAFT fine-tuning. A click on the page background shows this hint instead.
+// A plain click does not add a point: every added point comes with a box drawn around its
+// character (`addNodeWithBox`), because the box is the character's exact extent for CRAFT
+// fine-tuning. A click on the page background shows this hint instead.
 const POINT_ADD_HINT_MS = 2200
 const pointAddHint = ref(null)
 let pointAddHintTimeoutId = null
@@ -3619,7 +3539,7 @@ const addNodeWithBox = (box) => {
   const node = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, s: 0, box: [x0, y0, x1, y1] }
   workingGraph.nodes.push(node)
   pushNodeModification('node_add', { node })
-  recordInstantLayoutEffortEdit('drag_box_add_node')
+  recordInstantLayoutEffortEdit()
 }
 
 const nodeBoxOutlines = computed(() => {
@@ -3742,18 +3662,9 @@ const fetchPageData = async (manuscript, page, isRefresh = false, autoPrepareRec
     if (data.craftActiveLearning) applyCraftActiveLearningState(data.craftActiveLearning)
 
     if (data.image) imageData.value = data.image;
-    points.value = data.points.map((p) => ({ coordinates: [p[0], p[1]], segment: null }))
 
     if (data.graph) {
       graph.value = data.graph
-    } else if (data.points?.length > 0) {
-      graph.value = generateLayoutGraph(data.points)
-      // Save generated graph silently
-      await fetch(`${import.meta.env.VITE_BACKEND_URL}/save-graph/${manuscript}/${page}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ graph: graph.value }),
-      }).catch(e => console.error(e))
     }
     
     const normalizedTextboxLabels = normalizeTextboxLabelList(data.textbox_labels)
@@ -4046,15 +3957,6 @@ const isEdgeSelected = (edge) => {
 const resetSelection = () => {
   selectedNodes.value = []
   tempEndPoint.value = null
-}
-
-const imagePointFromMouseEvent = (event) => {
-  if (!svgOverlayRef.value) return null
-  const rect = svgOverlayRef.value.getBoundingClientRect()
-  return [
-    (event.clientX - rect.left) / scaleFactor,
-    (event.clientY - rect.top) / scaleFactor,
-  ]
 }
 
 const distancePointToSegmentRaw = (px, py, x1, y1, x2, y2) => {
@@ -4401,30 +4303,6 @@ const onEdgeClick = (edge, event) => {
   selectedNodes.value = [edge.source, edge.target]
 }
 
-const saveOverlay = async () => {
-    // Add visual loading feedback to cursor
-    const originalCursor = document.body.style.cursor;
-    document.body.style.cursor = 'wait';
-    
-    try {
-        const payload = { graph: workingGraph };
-        const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/save-overlay/${localManuscriptName.value}/${localCurrentPage.value}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        });
-        
-        if (!res.ok) throw new Error((await res.json()).error || "Failed to save overlay to backend");
-        
-        alert(`✅ Image saved successfully to backend for page ${localCurrentPage.value}!`);
-    } catch (err) {
-        console.error("Error saving overlay:", err);
-        alert(`❌ Error saving overlay: ${err.message}`);
-    } finally {
-        document.body.style.cursor = originalCursor;
-    }
-}
-
 const onBackgroundClick = (event) => {
     if (recognitionModeActive.value) return; 
     if (suppressNextBackgroundClick) {
@@ -4624,7 +4502,7 @@ const handleGlobalKeyDown = (e) => {
   }
   if (key === 'escape' && recognitionModeActive.value && isInput) { e.preventDefault(); focusedLineId.value = null; return }
   
-  // NEW: Visibility Hotkey 'v'
+  // Hold 'v' to hide the overlays
   if (key === 'v' && !isInput) {
       isVKeyPressed.value = true
       return
@@ -4871,7 +4749,7 @@ const saveModifications = async (background = false, options = {}) => {
     readingDirectionAnnotations: readingDirectionAnnotationsToSend,
     textContent: textContentForSave,
     runRecognition: false,
-    recognitionEngine: recognitionEngine.value, // <--- NEW PARAMETER
+    recognitionEngine: recognitionEngine.value,
     activeLearningEnabled: activeLearningEnabled.value,
     layoutActiveLearningEnabled: layoutActiveLearningEnabled.value,
     craftDetectionId: craftDetectionId.value,
@@ -4902,7 +4780,6 @@ const saveModifications = async (background = false, options = {}) => {
     )
     if (!res.ok) throw new Error((await res.json()).error || 'Save failed')
 
-    // If auto-recog was run, update text
     const data = await res.json()
     if (data.activeLearning) applyActiveLearningState(data.activeLearning)
     if (data.layoutActiveLearning) applyLayoutActiveLearningState(data.layoutActiveLearning)
@@ -5113,13 +4990,12 @@ const handlePageSelect = (event) => {
     navigateToPageWithPolicy(selectedPage, { exitAction: 'prompt' });
 }
 
-// NEW: Save current page logic (no nav)
+// Save the current page without navigating
 const saveCurrentPage = async () => {
   if (loading.value || isProcessingSave.value || recognitionInFlight.value || textRecoveryInFlight.value || recognitionModeRequiresLayoutReturn.value) return
   isProcessingSave.value = true
   try {
     await saveCurrentPageForCurrentMode()
-    // Optional: Flash a small 'Saved' toast
   } catch (err) { alert(`Save failed: ${err.message}`) } 
   finally { isProcessingSave.value = false }
 }
@@ -5137,15 +5013,6 @@ const saveAndGoNext = async () => {
     } catch (err) { alert(`Save failed: ${err.message}`) }
     finally { isProcessingSave.value = false }
   }
-}
-
-const runHeuristic = () => {
-  if(!points.value.length) return;
-  const rawPoints = points.value.map(p => [p.coordinates[0], p.coordinates[1], 0]); 
-  const heuristicGraph = generateLayoutGraph(rawPoints);
-  workingGraph.edges = heuristicGraph.edges.map(e => ({ source: e.source, target: e.target, label: e.label, modified: true }));
-  modifications.value.push({ type: 'reset_heuristic' }); 
-  computeTextlines();
 }
 
 // Auto-Save Logic
@@ -5175,13 +5042,10 @@ onMounted(async () => {
     localManuscriptName.value = props.manuscriptName
     localCurrentPage.value = props.pageName
     
-    // Fetch pages AND the last edited page
+    // Fetch the page list and the last edited page; open the last edited page
+    // if it differs from the requested one.
     const lastEdited = await fetchPageList(props.manuscriptName)
-    
-    // Logic: If props.pageName is default (1st page) but a lastEdited exists, 
-    // we might want to jump there? The prompt says "When user loads a manuscript... load the page which has been most recently edited".
-    // Since App.vue usually passes pageName=pages[0], we override it here if available.
-    
+
     if (lastEdited && lastEdited !== props.pageName) {
          localCurrentPage.value = lastEdited
          emit('page-changed', lastEdited) // Sync with parent
@@ -5279,7 +5143,6 @@ watch(recognitionModeActive, (val) => {
 }
 
 /* Top Bar */
-/* Replace existing .top-bar */
 .top-bar {
   display: grid;
   /* The centre card is sized by its content, which is fixed (three labelled
@@ -5364,29 +5227,12 @@ watch(recognitionModeActive, (val) => {
   color: #8cb8a7;
 }
 
-.page-title-row {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-
 .page-title {
   font-size: 1rem;
   color: #fff;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.page-divider {
-  color: #5f5f5f;
-}
-
-.page-current {
-  font-size: 0.86rem;
-  color: #cfd9ff;
-  white-space: nowrap;
 }
 
 .page-controls {
@@ -5432,7 +5278,6 @@ watch(recognitionModeActive, (val) => {
   color: #e7e7e7;
 }
 
-.separator { width: 1px; height: 24px; background-color: #555; margin: 0 4px; }
 button { border: none; cursor: pointer; border-radius: 4px; font-size: 0.9rem; transition: all 0.2s; }
 .nav-btn { background: transparent; color: #aaa; padding: 8px 12px; display: flex; align-items: center; }
 .nav-btn:hover:not(:disabled) { background: rgba(255,255,255,0.1); color: #fff; }
@@ -5466,76 +5311,6 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   border-radius: 12px;
   min-width: 0;
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.03);
-}
-
-.workflow-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-}
-
-.workflow-eyebrow {
-  font-size: 0.68rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: #8cb8a7;
-}
-
-.workflow-pill-row {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-.workflow-pill {
-  display: inline-flex;
-  align-items: center;
-  min-height: 26px;
-  padding: 0 10px;
-  border-radius: 999px;
-  font-size: 0.78rem;
-  border: 1px solid #4d4d4d;
-  background: rgba(255,255,255,0.06);
-  color: #f4f4f4;
-}
-
-.workflow-pill.subtle {
-  color: #d3d3d3;
-  background: rgba(255,255,255,0.04);
-}
-
-.workflow-pill.state-ready,
-.workflow-pill.state-manual_only {
-  background: rgba(64, 145, 108, 0.2);
-  border-color: rgba(97, 201, 149, 0.45);
-  color: #bff0d7;
-}
-
-.workflow-pill.state-layout_dirty,
-.workflow-pill.state-stale_layout {
-  background: rgba(191, 111, 59, 0.18);
-  border-color: rgba(240, 152, 94, 0.4);
-  color: #ffd2b6;
-}
-
-.workflow-pill.state-missing_page_xml,
-.workflow-pill.state-refreshing_ocr,
-.workflow-pill.state-recovering_text {
-  background: rgba(48, 116, 170, 0.18);
-  border-color: rgba(108, 181, 240, 0.4);
-  color: #c8e8ff;
-}
-
-.workflow-hint {
-  color: #bababa;
-  font-size: 0.78rem;
-  line-height: 1.25;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .workflow-toggle-group {
@@ -5970,52 +5745,10 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   font-weight: 400;
 }
 
-.action-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .action-title {
   color: #fff;
   font-size: 0.98rem;
   font-weight: 600;
-}
-
-.action-badge {
-  display: inline-flex;
-  align-items: center;
-  min-height: 22px;
-  padding: 0 9px;
-  border-radius: 999px;
-  background: rgba(97, 201, 149, 0.14);
-  border: 1px solid rgba(97, 201, 149, 0.32);
-  color: #c6f5da;
-  font-size: 0.72rem;
-}
-
-.action-hint {
-  color: #bababa;
-  font-size: 0.78rem;
-  line-height: 1.35;
-}
-
-.recognition-engine-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.recognition-engine-select {
-  min-width: 132px;
-}
-
-.recognition-engine-hint {
-  color: #c6d7e6;
-  font-size: 0.76rem;
-  line-height: 1.3;
 }
 
 .top-bar-right .action-group {
@@ -6051,15 +5784,6 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .control-shell > button:disabled {
   pointer-events: none;
-}
-
-.primary-actions {
-  justify-content: flex-end;
-}
-
-.secondary-actions {
-  justify-content: flex-end;
-  gap: 10px;
 }
 
 .top-bar-right .action-btn {
@@ -6459,13 +6183,11 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 /* Help Area */
 .help-content-area { padding: 16px 24px; display: flex; gap: 24px; height: 100%; overflow: hidden; }
 .help-section { display: flex; gap: 24px; flex-grow: 1; height: 100%; }
-.media-container { width: 200px; height: 200px; background: #000; border: 1px solid #444; flex-shrink: 0; position: relative; }
 .tutorial-video { width: 100%; height: 100%; object-fit: contain; }
 .instructions-container { flex-grow: 1; max-width: 700px; overflow-y: auto; color: #ccc; }
 .instructions-container h3 { color: #fff; margin-top: 0; }
 .instructions-container h4 { color: #ddd; margin-bottom: 5px; margin-top: 0; }
 code { background: #424242; color: #ffb74d; padding: 2px 4px; border-radius: 3px; font-family: monospace; }
-.webm-placeholder { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: #777; background: #3a3a3a; }
 
 .recognition-status-grid {
   display: grid;
@@ -6587,16 +6309,6 @@ input:checked + .slider:before { transform: translateX(14px); }
   background: #2a2a2a;
 }
 
-.media-container-small {
-  width: 100%;
-  height: 110px; 
-  background: #000;
-  border-bottom: 1px solid #333;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
 .card-text {
   padding: 12px;
   text-align: center;
@@ -6711,14 +6423,6 @@ input:checked + .slider:before { transform: translateX(14px); }
     grid-template-areas:
       "nav learn"
       "actions actions";
-  }
-
-  .primary-actions {
-    justify-content: flex-start;
-  }
-
-  .secondary-actions {
-    justify-content: flex-start;
   }
 
   .recognition-status-grid {

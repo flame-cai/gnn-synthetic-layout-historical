@@ -1,10 +1,10 @@
 """Character boxes drawn in Layout Mode, kept beside the saved graph.
 
-In Layout Mode a user can drag a rectangle around one character; the GUI adds
-a node at the rectangle's centroid and keeps the rectangle on that node as
+In Layout Mode a node is added by dragging a rectangle around one character; the
+GUI adds the node at the rectangle's centroid and keeps the rectangle on it as
 ``node["box"] = [x0, y0, x1, y1]`` in GUI image coordinates. The box is the
-character's exact extent, which CRAFT fine-tuning uses instead of guessing the
-size from neighbouring nodes (``src/craft_finetuning/pages.py`` reads it).
+character's exact extent: CRAFT fine-tuning trains on it
+(``src/craft_finetuning/pages.py`` reads it) and the text-line strategy follows it.
 
 Every layout save writes the boxes to a sidecar next to the node files:
 
@@ -15,7 +15,7 @@ Every layout save writes the boxes to a sidecar next to the node files:
 The node index is the row in ``<page>_inputs_unnormalized.txt`` and the
 coordinates are heatmap pixels, converted from image coordinates with the same
 factor the save applies to node x/y. Only nodes with a box appear; a save with
-no boxes removes the sidecar, so a page without one behaves exactly as before.
+no boxes removes the sidecar.
 """
 from __future__ import annotations
 

@@ -457,22 +457,6 @@ class LayoutActiveLearningUnitTests(unittest.TestCase):
         self.assertTrue(self.base_checkpoint.is_file())
         self.assertEqual(registry.active_checkpoint_id(), "c4")
 
-    def test_pruning_can_be_disabled_for_debugging(self):
-        registry = load_registry(self.manuscript_root, base_checkpoint_path=self.base_checkpoint)
-        for index in (1, 2, 3):
-            checkpoint_id = f"d{index}"
-            path = registry.checkpoints_root / checkpoint_id / "model.pt"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"checkpoint")
-            registry.mark_candidate({"candidate_id": checkpoint_id, "checkpoint_path": path})
-            registry.promote_candidate(checkpoint_id, {"passed": True})
-        with mock.patch.dict(
-            os.environ, {"LAYOUT_RUNTIME_PRUNE_OBSOLETE_CHECKPOINTS": "0"}, clear=False
-        ):
-            summary = runtime._prune_obsolete_checkpoints(registry)
-        self.assertFalse(summary["enabled"])
-        self.assertTrue((registry.checkpoints_root / "d1").is_dir())
-
     # ---- isolation from the OCR lineage -----------------------------------
 
     def test_layout_state_lives_beside_ocr_state_and_routes_its_own_events(self):

@@ -86,7 +86,7 @@ class ReadModeLineImagePreviewsUnitTest(unittest.TestCase):
             json.dumps(
                 {
                     "schema_version": 1,
-                    "strategy_name": "local_polygons_stable_unwrap_v1",
+                    "strategy_name": "local_polygons_stable_unwrap_v3",
                     "line_metadata": [
                         {"line_numeric_id": 1, "line_kind": "horizontal_straight"},
                         {"line_numeric_id": 2, "line_kind": "curved_open"},

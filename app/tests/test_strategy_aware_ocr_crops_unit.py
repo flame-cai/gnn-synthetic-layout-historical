@@ -112,7 +112,7 @@ class StrategyAwareOcrCropsUnitTest(unittest.TestCase):
 
         self.assertEqual(loaded, {})
 
-    def test_legacy_metadata_uses_masked_crop(self):
+    def test_strategy_without_unwrap_uses_masked_crop(self):
         image, record = self._image_and_record()
 
         result = crop_line_record_for_ocr(
@@ -126,78 +126,18 @@ class StrategyAwareOcrCropsUnitTest(unittest.TestCase):
         self.assertFalse(result.metadata["used_unwrap"])
         self.assertIsNone(result.metadata["fallback_reason"])
 
-    def test_local_tangent_metadata_unwraps(self):
-        image, record = self._image_and_record()
-
-        result = crop_line_record_for_ocr(
-            image,
-            record,
-            strategy_name="local_tangent_band_v1",
-            strategy_line_metadata={"line_numeric_id": 7, "crop_model": "local_tangent_band"},
-        )
-
-        self.assertTrue(result.metadata["used_unwrap"])
-        self.assertEqual(result.metadata["crop_model"], "local_tangent_band")
-        self.assertEqual(result.metadata["unwrap_strategy"], "baseline_local_tangent")
-        self.assertGreater(result.image.shape[1], result.image.shape[0])
-
-    def test_local_polygon_metadata_unwraps(self):
-        image, record = self._image_and_record()
-
-        result = crop_line_record_for_ocr(
-            image,
-            record,
-            strategy_name="local_polygons_v1",
-            strategy_line_metadata={"line_numeric_id": 7, "crop_model": "local_polygon_unwrap"},
-        )
-
-        self.assertTrue(result.metadata["used_unwrap"])
-        self.assertEqual(result.metadata["crop_model"], "local_polygon_unwrap")
-        self.assertEqual(result.metadata["unwrap_strategy"], "baseline_local_tangent")
-        self.assertIn("median_background_fraction", result.metadata)
-        self.assertGreater(result.image.shape[1], result.image.shape[0])
-
-    def test_horizontal_straight_fit_crop_model_uses_vectorized_fit(self):
-        image = np.full((96, 128), 240, dtype=np.uint8)
-        image[42:54, 18:110] = 20
-        record = SimpleNamespace(
-            page_id="unit_page",
-            region_custom="textbox_label_0",
-            line_id="region_0_line_0",
-            line_custom="structure_line_id_7",
-            line_numeric_id=7,
-            text="test",
-            polygon_points=[[16, 38], [112, 38], [112, 58], [16, 58]],
-            baseline_points=[[18, 49], [48, 47], [78, 50], [110, 48]],
-        )
-
-        result = crop_line_record_for_ocr(
-            image,
-            record,
-            strategy_name="local_polygons_hstraight_smooth_unwrap_v1",
-            strategy_line_metadata={
-                "line_numeric_id": 7,
-                "crop_model": "local_polygon_horizontal_straight_fit_unwrap",
-                "local_s_min": -2.0,
-                "local_s_max": 96.0,
-                "local_n_min": -10.0,
-                "local_n_max": 10.0,
-            },
-        )
-
-        self.assertTrue(result.metadata["used_unwrap"])
-        self.assertEqual(result.metadata["unwrap_strategy"], "horizontal_straight_fit_tangent")
-        self.assertTrue(result.metadata["horizontal_straight_fit"]["eligible"])
-        self.assertTrue(result.metadata["horizontal_straight_fit"]["vectorized_map"])
-        self.assertGreater(result.image.shape[1], result.image.shape[0])
-
     def test_stable_crop_model_uses_general_vectorized_unwrap(self):
+        """Pages saved under the production name and under local_polygons_stable_unwrap_v2."""
         image, record = self._image_and_record()
 
+        for strategy_name in ("local_polygons_stable_unwrap_v3", "local_polygons_stable_unwrap_v2"):
+            self._assert_stable_unwrap(image, record, strategy_name)
+
+    def _assert_stable_unwrap(self, image, record, strategy_name):
         result = crop_line_record_for_ocr(
             image,
             record,
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name=strategy_name,
             strategy_line_metadata={
                 "line_numeric_id": 7,
                 "crop_model": "local_polygon_stable_unwrap",
@@ -231,7 +171,7 @@ class StrategyAwareOcrCropsUnitTest(unittest.TestCase):
             stable = crop_line_record_for_ocr(
                 image,
                 record,
-                strategy_name="local_polygons_stable_unwrap_v1",
+                strategy_name="local_polygons_stable_unwrap_v3",
                 strategy_line_metadata={
                     "line_numeric_id": 7,
                     "crop_model": "local_polygon_stable_unwrap",
@@ -268,7 +208,7 @@ class StrategyAwareOcrCropsUnitTest(unittest.TestCase):
         result = crop_line_record_for_ocr(
             image,
             record,
-            strategy_name="local_polygons_stable_unwrap_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_line_metadata={
                 "line_numeric_id": 7,
                 "crop_model": "local_polygon_stable_unwrap",
@@ -291,16 +231,16 @@ class StrategyAwareOcrCropsUnitTest(unittest.TestCase):
         self.assertGreater(result.metadata["output_width_px"], result.metadata["output_height_px"])
         self.assertGreater(result.image.shape[1], result.image.shape[0])
 
-    def test_local_polygon_reading_direction_annotation_reaches_unwrap(self):
+    def test_reading_direction_annotation_reaches_unwrap(self):
         image, record = self._image_and_record()
 
         result = crop_line_record_for_ocr(
             image,
             record,
-            strategy_name="local_polygons_v1",
+            strategy_name="local_polygons_stable_unwrap_v3",
             strategy_line_metadata={
                 "line_numeric_id": 7,
-                "crop_model": "local_polygon_unwrap",
+                "crop_model": "local_polygon_stable_unwrap",
                 "reading_direction_annotation": {
                     "reading_direction": [0, -1],
                     "cut_midpoint": [48, 48],
@@ -313,26 +253,31 @@ class StrategyAwareOcrCropsUnitTest(unittest.TestCase):
         self.assertEqual(result.metadata["orientation"]["reading_cut_point"], [48, 48])
         self.assertEqual(result.metadata["orientation"]["reason"], "reversed_to_annotated_reading_direction")
 
-    def test_local_tangent_delegate_uses_masked_crop(self):
+    def test_other_crop_models_use_masked_crop(self):
         image, record = self._image_and_record()
 
-        result = crop_line_record_for_ocr(
-            image,
-            record,
-            strategy_name="local_tangent_band_v1",
-            strategy_line_metadata={"line_numeric_id": 7, "crop_model": "legacy_axis_bound_delegate"},
-        )
+        for crop_model, reason in (
+            ("local_polygon_unwrap", "unsupported_crop_model:local_polygon_unwrap"),
+            (None, "non_unwrapped_crop_model:missing"),
+        ):
+            result = crop_line_record_for_ocr(
+                image,
+                record,
+                strategy_name="local_polygons_stable_unwrap_v3",
+                strategy_line_metadata={"line_numeric_id": 7, "crop_model": crop_model},
+            )
 
-        np.testing.assert_array_equal(result.image, masked_line_crop(image, record.polygon_points))
-        self.assertFalse(result.metadata["used_unwrap"])
-        self.assertEqual(result.metadata["fallback_reason"], "non_unwrapped_crop_model:legacy_axis_bound_delegate")
+            np.testing.assert_array_equal(result.image, masked_line_crop(image, record.polygon_points))
+            self.assertFalse(result.metadata["used_unwrap"])
+            self.assertEqual(result.metadata["crop_model"], "axis_aligned_masked_crop")
+            self.assertEqual(result.metadata["fallback_reason"], reason)
 
     def test_pagexml_coords_preparation_uses_sibling_metadata_without_heatmap_or_xml_mutation(self):
         tmp_root = self._tmp_root("pagexml_coords_metadata")
         metadata = {
-            "strategy_name": "local_tangent_band_v1",
+            "strategy_name": "local_polygons_stable_unwrap_v2",
             "line_metadata": [
-                {"line_numeric_id": 7, "crop_model": "local_tangent_band"},
+                {"line_numeric_id": 7, "crop_model": "local_polygon_stable_unwrap"},
             ],
         }
         _, xml_path, image_path = self._write_page(tmp_root, metadata=metadata)
@@ -346,17 +291,17 @@ class StrategyAwareOcrCropsUnitTest(unittest.TestCase):
         )
 
         self.assertEqual(xml_path.read_text(encoding="utf-8"), original_xml)
-        self.assertEqual(prepared.line_segmentation_strategy_name, "local_tangent_band_v1")
+        self.assertEqual(prepared.line_segmentation_strategy_name, "local_polygons_stable_unwrap_v2")
         self.assertTrue(Path(prepared.line_segmentation_metadata_path).exists())
         self.assertTrue(prepared.records[0].crop_metadata["used_unwrap"])
-        self.assertEqual(prepared.records[0].crop_metadata["unwrap_strategy"], "baseline_local_tangent")
+        self.assertEqual(prepared.records[0].crop_metadata["unwrap_strategy"], "stable_arclength_tangent")
 
     def test_local_ocr_crop_extraction_discovers_sibling_metadata_and_falls_back_when_absent(self):
         with_meta_root = self._tmp_root("local_ocr_with_metadata")
         metadata = {
-            "strategy_name": "local_tangent_band_v1",
+            "strategy_name": "local_polygons_stable_unwrap_v2",
             "line_metadata": [
-                {"line_numeric_id": 7, "crop_model": "local_tangent_band"},
+                {"line_numeric_id": 7, "crop_model": "local_polygon_stable_unwrap"},
             ],
         }
         _, xml_path, image_path = self._write_page(with_meta_root, metadata=metadata)

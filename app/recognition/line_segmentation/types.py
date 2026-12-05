@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping, Protocol
+from typing import Mapping
 
 
 @dataclass(frozen=True)
@@ -28,13 +28,3 @@ class TextLineSegmentationResult:
     prepared_line_count: int
     line_metadata: list[dict]
     geometry_summary: dict
-
-
-class TextLineSegmentationStrategy(Protocol):
-    name: str
-
-    def apply(self, request: TextLineSegmentationRequest) -> TextLineSegmentationResult:
-        ...
-
-
-StrategyFactory = Callable[[], TextLineSegmentationStrategy]

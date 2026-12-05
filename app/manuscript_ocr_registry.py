@@ -575,11 +575,6 @@ def load_registry(manuscript_root: str | Path, base_checkpoint_path: str | Path 
     registry_path = runtime_root / "registry.json"
     if registry_path.exists():
         data = json.loads(registry_path.read_text(encoding="utf-8"))
-        if "last_successful_promotion_summary" not in data and "last_successful_verification_summary" in data:
-            data["last_successful_promotion_summary"] = data.pop("last_successful_verification_summary")
-        for checkpoint in (data.get("checkpoints") or {}).values():
-            if "promotion_summary" not in checkpoint and "verifier_summary" in checkpoint:
-                checkpoint["promotion_summary"] = checkpoint.pop("verifier_summary")
         registry = ManuscriptOcrRegistry(manuscript_root, data)
         registry.active_checkpoint()
         registry.save()

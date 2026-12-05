@@ -1,11 +1,8 @@
+"""The upload step: resize every uploaded page image. CRAFT detection runs later,
+page by page (craft_detection.ensure_page_detected)."""
 import os
-import argparse
-import gc
+
 from PIL import Image
-import torch
-
-from segmentation.segment_graph import images2points
-
 
 
 def resize_manuscript_images(manuscript_path, target_longest_side=3500):
@@ -102,55 +99,3 @@ def resize_manuscript_images(manuscript_path, target_longest_side=3500):
             continue
 
     return written_page_ids
-
-
-def process_new_manuscript(manuscript_path, target_longest_side=3500, min_distance=20, run_detection=True):
-    """Resize the uploaded images and, unless ``run_detection`` is False, run
-    CRAFT over every page at once (the legacy bulk path).
-
-    The app uploads with ``run_detection=False``: pages are then detected just
-    in time by ``craft_detection.ensure_page_detected``.
-    """
-    if resize_manuscript_images(manuscript_path, target_longest_side=target_longest_side) is None:
-        return
-    if not run_detection:
-        return
-    resized_images_path = os.path.join(manuscript_path, "images_resized")
-
-    # Point the inference function to the new resized/processed folder
-    print("Running images2points on processed folder...")
-    # --- MODIFIED: Pass min_distance ---
-    images2points(resized_images_path, min_distance=min_distance) 
-    
-    # Cleanup resources
-    torch.cuda.empty_cache()
-    gc.collect()
-
-    print("Processing complete.")
-
-
-
-
-
-# if __name__ == "__main__":
-#     # 1. Parse standard CLI arguments4
-#     parser = argparse.ArgumentParser(description="GNN Layout Analysis Inference")
-#     parser.add_argument("--manuscript_path", type=str, default="./input_manuscripts/sample_manuscript_1", help="Path to the manuscript directory")
-#     args = parser.parse_args()
-
-#     # the data preparation.yaml is tied to the model_checkpoint used.
-#     args.model_checkpoint = "./pretrained_gnn/v2.pt"
-#     args.dataset_config_path = "./pretrained_gnn/gnn_preprocessing_v2.yaml"
-
-#     # -- Hyperparameters
-#     args.visualize = True
-#     args.BINARIZE_THRESHOLD = 0.5098
-#     args.BBOX_PAD_V = 0.7
-#     args.BBOX_PAD_H = 0.5
-#     args.CC_SIZE_THRESHOLD_RATIO = 0.4
-
-#     process_new_manuscript(args.manuscript_path)
-#     run_gnn_inference(args)
-
-
-

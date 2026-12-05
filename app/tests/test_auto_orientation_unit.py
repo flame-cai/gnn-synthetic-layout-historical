@@ -23,7 +23,6 @@ if str(APP_ROOT) not in sys.path:
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from recognition.active_learning import run_checkpoint_on_prepared_pages
 from recognition.auto_orientation import (
     ROTATE_180_TRANSFORM,
     auto_orientation_custom_metadata,
@@ -32,11 +31,7 @@ from recognition.auto_orientation import (
     select_orientation_from_predictions,
     should_auto_orient_from_predictions,
 )
-from recognition.pagexml_line_dataset import (
-    PreparedLineRecord,
-    PreparedPageDataset,
-    prepare_page_line_dataset,
-)
+from recognition.pagexml_line_dataset import prepare_page_line_dataset
 from recognition.recognize_manuscript_text_v2_pretrained import process_page_xml
 
 
@@ -228,65 +223,6 @@ class AutoOrientationUnitTest(unittest.TestCase):
         self.assertEqual(result["auto_orientation_rotated_line_count"], 0)
         self.assertEqual(line_elem.findtext("TextEquiv/Unicode"), WRONG_ORIENTATION_TEXT)
         self.assertIsNone(line_elem.find("TextEquiv").get("custom"))
-
-    def test_experiment_inference_uses_the_same_selection_rule(self):
-        root = TESTS_ROOT / "_tmp_auto_orientation_unit" / "experiment"
-        test_root = root / "prepared" / "finetune_dataset" / "test"
-        test_root.mkdir(parents=True, exist_ok=True)
-        image_path = test_root / "word_0001.png"
-        cv2.imwrite(str(image_path), np.arange(800, dtype=np.uint8).reshape(20, 40))
-
-        record = PreparedLineRecord(
-            page_id="page",
-            region_id="region",
-            region_custom="textbox_label_0",
-            line_id="line_1",
-            line_custom="structure_line_id_1",
-            line_numeric_id=1,
-            text=CORRECT_ORIENTATION_TEXT,
-            polygon_points=[[0, 0], [39, 0], [39, 19], [0, 19]],
-            y_center=10.0,
-            x_min=0.0,
-            flat_image_rel_path="test/word_0001.png",
-            crop_metadata=_crop_metadata("closed_circular"),
-        )
-        prepared_page = PreparedPageDataset(
-            page_id="page",
-            image_filename="page.jpg",
-            source_xml_path=str(root / "page.xml"),
-            source_image_path=str(root / "page.jpg"),
-            output_root=str(root / "prepared"),
-            image_format_dir=str(root / "prepared" / "image-format"),
-            finetune_dataset_dir=str(root / "prepared" / "finetune_dataset"),
-            gt_path=str(root / "prepared" / "finetune_dataset" / "gt.txt"),
-            manifest_path=str(root / "prepared" / "manifest.json"),
-            records=[record],
-        )
-        inference_results = [
-            [{"image_path": str(image_path), "predicted_label": WRONG_ORIENTATION_TEXT}],
-            [{"image_path": str(image_path), "predicted_label": CORRECT_ORIENTATION_TEXT}],
-        ]
-
-        with patch(
-            "recognition.active_learning.load_inference_model",
-            return_value=(object(), object(), SimpleNamespace(), torch.device("cpu")),
-        ), patch(
-            "recognition.active_learning.run_line_image_inference_from_loaded_model",
-            side_effect=inference_results,
-        ) as inference_mock, patch("recognition.active_learning.write_prediction_pagexml"):
-            result = run_checkpoint_on_prepared_pages(
-                root / "checkpoint.pth",
-                [prepared_page],
-                output_root=root / "predictions",
-            )
-
-        self.assertEqual(inference_mock.call_count, 2)
-        line_result = result.per_line_predictions[0]
-        self.assertEqual(line_result["predicted_text"], CORRECT_ORIENTATION_TEXT)
-        self.assertEqual(
-            line_result["auto_orientation"]["selected_transform"],
-            ROTATE_180_TRANSFORM,
-        )
 
     def test_finetune_preparation_applies_persisted_transform_to_training_image(self):
         root = TESTS_ROOT / "_tmp_auto_orientation_unit" / "finetune_orientation"
