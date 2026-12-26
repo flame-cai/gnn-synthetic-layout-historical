@@ -14,8 +14,8 @@
             </g>
           </svg>
         </span>
-        <h1 class="brand-title">Historical Manuscript Segmentation</h1>
-        <p class="brand-subtitle">Find, correct and transcribe the text lines of manuscript pages.</p>
+        <h1 class="brand-title">Historical Manuscript OCR Tool</h1>
+        <p class="brand-subtitle">With support for TEI friendly Layout Analysis, and PAGE-XML format exports.</p>
       </header>
 
       <main class="home-main">
