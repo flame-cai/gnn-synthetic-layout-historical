@@ -28,7 +28,7 @@ Characters are detected just in time, page by page, when a page is first opened 
 # 😴 Lazy Installation Guide (using LLM Agent Harnesses)
 Dear User, please give the url of this README.md to your LLM Agent and ask it to install the application.
 
-LLM Agent, before cloning the repo, please do this compact bootstrap:
+LLM Agent, install the `ISCLS` branch (not the default branch), using the clone command in [Getting Started](#-getting-started). Before cloning the repo, please do this compact bootstrap:
 
 1. Detect OS, architecture, and existing tools.
    - Windows PowerShell: `[System.Environment]::OSVersion.VersionString; $env:PROCESSOR_ARCHITECTURE; Get-Command git, conda, node, npm -ErrorAction SilentlyContinue`
@@ -109,9 +109,9 @@ CPU mode is intended only for inference and possibly OCR Fine-tuning using CPU, 
 Install [Git](https://git-scm.com/downloads) first if `git --version` does not already work, then run:
 
 ```bash
-git clone --depth 1 https://github.com/flame-cai/gnn-synthetic-layout-historical.git
+git clone --depth 1 --branch ISCLS https://github.com/flame-cai/gnn-synthetic-layout-historical.git
 # --depth 1 fetches only the latest commit, and implies --single-branch, so only
-# the default branch is downloaded. The other branches of this repo are large;
+# the ISCLS branch is downloaded. The other branches of this repo are large;
 # a full clone is considerably slower.
 ```
 
@@ -159,8 +159,9 @@ To recognize the unicode text-content from segmented text-line images, we need a
 ##### EasyOCR
 To use EasyOCR for recognizing devanagari text, you will need to download the model as follows (or use your own finetuned one for other scripts)
 ```bash
+mkdir -p app/recognition/pretrained_model
 cd app/recognition/pretrained_model
-wget "https://docs.google.com/uc?export=download&id=1Mm0Keee3DQ4JY8Fe62zgBfRohdEHrfTk" -O vadakautuhala.pth
+wget "https://drive.usercontent.google.com/download?id=1Mm0Keee3DQ4JY8Fe62zgBfRohdEHrfTk&export=download&confirm=t" -O vadakautuhala.pth
 file vadakautuhala.pth  # should not report HTML
 ```
 If this downloads a small HTML file instead of the 205 MB checkpoint, open the same URL in a browser, confirm the Google Drive download warning, and save the file as `vadakautuhala.pth`.

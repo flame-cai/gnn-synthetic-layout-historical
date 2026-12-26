@@ -5,7 +5,8 @@ first. The code is the source of truth; when a document disagrees with it, trust
 
 ## Environment and jobs
 
-- Use the conda environment `gnn_layout` (see `README.md` for installation).
+- Use the conda environment `gnn_layout` (see `README.md` for installation
+  of this branch, `ISCLS`).
 - Long-running jobs (training, benchmark runs, sweeps) run in detached tmux sessions that
   log to a file, never in the interactive shell.
 - GPUs may be shared: check `nvidia-smi` first and never use a card another user's or
